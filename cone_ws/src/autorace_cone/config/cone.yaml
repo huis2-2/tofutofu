@@ -23,7 +23,7 @@ cone_node:
     min_hits: 2            # 이만큼 본 콘만 경로에 사용 (오검출 1프레임 무시)
     link_max: 0.7          # 같은 줄 콘 간격 최대 (실제 간격 + 여유). TODO 콘 배치 보고 조정
     max_turn_deg: 75.0     # 줄을 이을 때 허용하는 꺾임
-    lookahead: 0.6
+    lookahead: 0.5         # tools/sim/cone_sim.py 로 0.4~0.8 비교 → 0.5 가 콘과 가장 멀었음
     half_gap: 0.25         # 한 줄만 보일 때 그 줄에서 안쪽으로 띄우는 거리 (통로 폭/2)
     min_cones: 2
     exit_distance: 0.6     # 앞쪽 콘이 이 거리 동안 없으면 종료 → 차선 주행

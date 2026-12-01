@@ -240,7 +240,7 @@ def pursue(path, lookahead, wheelbase, max_steer):
 
 class ConeCourse:
 
-    def __init__(self, wheelbase=0.26, roi_x=(-0.3, 2.0), roi_y=1.2, lookahead=0.6,
+    def __init__(self, wheelbase=0.26, roi_x=(-0.3, 2.0), roi_y=1.2, lookahead=0.5,
                  half_gap=0.25, min_cones=2, exit_distance=0.6, speed=0.5, max_steer=0.349,
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None):
@@ -306,9 +306,12 @@ class ConeCourse:
 
         self.left, self.right = build_chains(known, self.link_max, self.max_turn_deg)
         self.path = center_path(self.left, self.right, self.half_gap)
+        delta = None
         if self.path is not None:
             delta, tgt = pursue(self.path, self.lookahead, self.L, self.max_steer)
             if delta is not None:
                 self.target = tgt
-                self.steer += self.steer_filter * (delta - self.steer)
+        if delta is None:
+            delta = 0.0   # 앞에 콘이 없음 (마지막 콘 통과) → 꺾은 채로 나가지 말고 직진으로 풀기
+        self.steer += self.steer_filter * (delta - self.steer)
         return self.speed, self.steer

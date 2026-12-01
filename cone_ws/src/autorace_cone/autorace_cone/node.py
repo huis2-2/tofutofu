@@ -51,7 +51,7 @@ class ConeNode(Node):
         self.core = ConeCourse(
             wheelbase=wheelbase,
             roi_x=(float(d('roi_x_min', -0.3).value), float(d('roi_x_max', 2.0).value)),
-            roi_y=float(d('roi_y', 1.2).value), lookahead=float(d('lookahead', 0.6).value),
+            roi_y=float(d('roi_y', 1.2).value), lookahead=float(d('lookahead', 0.5).value),
             half_gap=float(d('half_gap', 0.25).value), min_cones=int(d('min_cones', 2).value),
             exit_distance=float(d('exit_distance', 0.6).value), speed=float(d('speed', 0.5).value),
             max_steer=float(d('max_steer', 0.349).value),
