@@ -2,15 +2,20 @@
 
 순서: **① 카메라 고정·캘리브레이션 → ② 지금 모델로 실차 인식 확인(+rosbag) → ③ 데이터 확충 → ④ 재학습 → ⑤ 비교·배포**
 
-## 지금 모델 (2026-11-26, `tofu_v3` version 4)
+## 지금 모델 (2026-12-01, `tofu_v3` version 7) — `yolo_ws/model/best.pt`
 
 | 항목 | 값 |
 |---|---|
-| 모델 | yolo11n-seg, imgsz 640, 94 epoch (patience 30), AdamW |
-| 성능 | box mAP50 0.92 / mask mAP50 0.91, mask mAP50-95 0.63 |
-| 문제 1 | **`fliplr: 0.5`** (좌우 뒤집기) → Go_A/Go_B 혼동 가능. 재학습 때 반드시 0 |
-| 문제 2 | 라벨 0개인 옛 클래스 `A`, `B`, `slow_sign`, `tofu-v3` 가 남아 있음 (코드는 이름 정규화로 동작) |
-| 문제 3 | val seg_loss 가 20 epoch 부근부터 상승 → 과적합. 데이터 확충으로 해결 |
+| 모델 | yolo11n-seg, imgsz 640, 100 epoch (patience 40), mosaic 0.5, close_mosaic 20 |
+| 데이터 | train 3510 / valid 147 / test 145 (Roboflow 증강 3x, Flip 없음) |
+| 성능 (그래프 기준 최고값, 약) | box mAP50 0.92 / mask mAP50 0.90, mask mAP50-95 0.67 |
+| 좌우 뒤집기 | **`fliplr: 0.0`** → 혼동표에서 Go_A / Go_B 각각 1.00, 서로 혼동 없음 |
+| 약점 1 | 오탐(배경)의 67% 가 `yellow_line` → 라벨 누락일 가능성. 실차에서 `/lane/debug` 로 확인 |
+| 약점 2 | `parking_line` 12%, `Parking` 8% 놓침 / `zigzag_line` 5% 를 `yellow_line` 으로 봄 |
+| 약점 3 | val loss 가 25~45 epoch 부터 상승 → 과적합. 다음엔 epoch 60 정도면 충분, 데이터 확충 필요 |
+| 데이터 주의 | version 7 에 박스 라벨이 섞인 이미지 10장(`000304`, `000309`, `frame_00044` 등) → 학습 전 박스를 사각형 폴리곤으로 바꿔야 함. Roboflow 에서 폴리곤으로 다시 그리기 |
+
+이전 모델 (2026-11-26, version 4): mask mAP50 0.91 / mAP50-95 0.63, `fliplr: 0.5` 로 학습되어 교체함.
 
 ## ① 카메라 고정 + 캘리브레이션
 
