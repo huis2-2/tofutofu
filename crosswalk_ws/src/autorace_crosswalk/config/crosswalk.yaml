@@ -1,15 +1,19 @@
 crosswalk_node:
   ros__parameters:
-    trigger_dist: 1.0     # 앞바퀴→횡단보도 이 거리 안에서 미션 시작
-    stop_before: 0.05     # 횡단보도 앞 가장자리에서 이만큼 앞에 앞바퀴 정지 (정지선 위치 맞춰 튜닝)
-    use_stop_line: false  # true: horizontal_line(정지선)이 횡단보도보다 가까우면 그 선 기준
+    # 교수님 규칙 5번: 4번 서행 구간 → 횡단보도 정지선 5 cm 이내 완전 정지 → 3초 정지 후 출발
+    trigger_dist: 1.0     # 앞바퀴→정지선 이 거리 안에서 미션 시작
+    min_trigger: 0.15     # 이보다 가까운 선(이미 밟고 있는 선)으로는 시작 안 함
+    stop_before: 0.02     # 정지선 앞 2 cm 에 앞바퀴 정지 (넘으면 -5점이라 앞쪽으로 여유. 실측 튜닝)
+    use_stop_line: true   # 횡단보도 앞 정지선(horizontal_line) 기준
+    stopline_gap: 0.04    # TODO(실측 중요) 정지선 앞 가장자리 → 줄무늬 앞 가장자리. 정지선 거리는 이 값 ±6 cm 안일 때만 사용
     decel: 1.5            # 감속 프로파일 m/s^2 (ESC 브레이크 성능에 맞게)
     creep_speed: 0.12
     creep_dist: 0.10
     tolerance: 0.01
     max_measure: 1.2      # 이보다 먼 측정은 오차가 커서 무시
-    hold_sec: 3.5         # 규정 3초 이상
+    hold_sec: 3.3         # 완전 정지 확인 후 3초 (+여유)
     pass_distance: 0.8    # 출발 후 이 거리 동안 다시 안 섬
-    max_count: 1          # 보행자 미션 횡단보도는 1개 (0 = 무제한)
+    max_count: 1          # 5번 횡단보도 1개 (10번은 signal 담당)
     signal_ignore_sec: 4.0
+    stages: [3, 4, 5]     # 코스 구간 (course_ws). 코스 노드가 없으면 무시
     lane_timeout: 0.3

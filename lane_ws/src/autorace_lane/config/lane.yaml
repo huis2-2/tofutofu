@@ -1,18 +1,23 @@
-lane_node:
+# 카메라 설정은 lane_node 와 cone_node(라바콘 박스 → 바닥 좌표)가 같이 쓴다 → /** (모든 노드) 블록
+/**:
   ros__parameters:
     # 캘리브레이션 파일 (tools/calibrate_camera.py → calibrate_ground.py 결과). 비우면 아래 핀홀 근사
+    # TODO(캘리브레이션) 카메라를 40도로 고정한 뒤 바닥 캘리브레이션 다시 → 그 파일 경로
     calib_file: ''
     image_width: 640
     image_height: 480
     # 카메라 장착: 뒷바퀴 축에서 앞으로 cam_x, 바닥에서 높이 cam_h, 아래로 pitch_deg
     cam_x: 0.33            # 실측: 앞바퀴 축(0.26)에서 앞으로 0.07
     cam_h: 0.115           # 실측: 바닥 → 렌즈 아래 끝 (렌즈 중심은 조금 더 높음)
-    pitch_deg: 57.0        # 실측: 수평에서 아래로 57도
+    pitch_deg: 40.0        # 수평에서 아래로 40도로 고정 (표지판·신호등도 보임)
     hfov_deg: 100.0        # 어안 렌즈라 핀홀 근사는 부정확 → 캘리브레이션(calib_file) 필수
-    lane_width: 0.55
+
+lane_node:
+  ros__parameters:
+    lane_width: 0.50       # 도면: 차선 500 mm (지그재그 구간은 450~690). TODO 실측
     wheelbase: 0.26        # 실측 축거
     x_min: 0.32            # 화면 맨 아래 ≈ 카메라 바로 앞 바닥 (뒷바퀴 기준)
-    x_max: 1.20            # BEV 앞쪽 끝. pitch 57도면 실제로 ~0.6~1.0m 까지만 보임 (덜 숙이면 늘어남 → 고속에 유리)
+    x_max: 1.50            # BEV 앞쪽 끝. 40도면 더 멀리 보이지만 멀수록 오차 ↑ (캘리브레이션 후 조정)
     x_ref: 0.55
     y_max: 1.5
     bin_size: 0.08
@@ -21,6 +26,8 @@ lane_node:
     start_window: 0.35
     stride: 2              # 마스크 픽셀 샘플링 간격
     fork_hold_distance: 3.0  # A/B 표지 후 이 거리(m) 동안 한쪽 경계만 추종
+    fork_stages: [5, 6, 7]   # 코스 구간 (course_ws) 5~7 에서만 A/B 표지 사용
+    offset_timeout: 0.5      # /lane/offset 유효 시간
     publish_debug: false   # /lane/debug BEV 그림
 
 controller_node:
@@ -34,8 +41,9 @@ controller_node:
     steer_filter: 0.6
     v_max: 1.2             # 직선 최고 속도 (튜닝하면서 올리기)
     v_min: 0.35
-    v_boost: 1.6           # no_speed_limit 표지 후 boost_distance 동안
+    v_boost: 1.6           # 3번 자유 속도 구간 (또는 no_speed_limit 표지 후 boost_distance 동안)
     boost_distance: 3.0
+    boost_stages: [3]      # 3번 자유 속도 구간에서 v_boost (곡선은 a_lat_max 가 알아서 감속)
     a_lat_max: 1.6         # 커브 횡가속도 한계 → R0.6 커브에서 약 0.98 m/s
     accel: 1.5
     heading_speed_gain: 0.6

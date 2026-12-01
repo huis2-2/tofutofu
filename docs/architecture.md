@@ -9,6 +9,25 @@
 - 차량 출력이 `/cmd_vel`(LIMO base)이 아니라 `drive_ws`의 `drive_node`(PCA9685 서보/ESC + 엔코더 속도 PID)
 - 차선은 HSV/U-Net 대신 **YOLO-seg 하나**의 차선 마스크 → BEV → 중앙 경로 → Pure Pursuit (PID 대신)
 - 정지 위치(±5cm)는 카메라 거리 + **엔코더 누적 거리**로 맞춤 (참고 레포는 흰색 ROI + 시간 지연)
+- 트랙 순서가 고정이라 `course_ws` 가 **지금 몇 번 구간인지**(`/course/stage`)를 내고, 미션은 자기 구간에서만 시작
+
+## 교수님 규칙 구간 ↔ 노드
+
+| 구간 | 내용 (배점) | 담당 |
+|---|---|---|
+| 1 출발 (5) | 내려놓고 5초 안에 출발 | `wait_start:=true` + `tools/start.sh` |
+| 2 서행 (10) | 흰 선 진입부터 3초 안에 50% 감속, 3번 전까지 | slow_ws |
+| 3 자유 속도 | 가속 | lane_ws controller `v_boost` (`boost_stages`) |
+| 4 서행 (10) | 흰 선부터 50% 감속, 횡단보도 전까지 | slow_ws |
+| 5 횡단보도 (10) | 정지선 5 cm 이내 완전 정지 → 3초 후 출발 | crosswalk_ws |
+| 6 장애물 (15) | 박스 5개 회피, 충돌 1회 -5 | objavoid_ws |
+| 7 갈림길 (10) | 표지판 방향 A(왼쪽)/B(오른쪽) | objavoid_ws (바깥 차선으로 변경) + lane_ws (bias) |
+| 8 라바콘 (15) | 차선 무시, S자 콘 사이 | cone_ws (카메라 + LiDAR) |
+| 9 서행 (10) | 흰 선부터 감속 → 정지선 5 cm 이내 완전 정지 | slow_ws + signal_ws |
+| 10 신호등 (10) | 초록 후 5초 안에 출발 (1초당 -2) | signal_ws |
+| 11 주차 (10) | '주차' 칸(윗줄 가운데), 선 겹칠 때마다 -3 | parking_ws |
+| 시간 (15) | 순위별 15/12/9/6 | lane `v_max`, `v_boost` |
+| 기타 | 차선 이탈 1회 -3 | — |
 
 ## 흐름
 
@@ -24,6 +43,10 @@ camera_node ─/camera/image_raw─► yolo_node ─/yolo/lane_mask─► lane_n
                      lane_node /lane/target (횡단보도 거리) ─► crosswalk_node /mission/crosswalk/command_01 ────────────────────┤
                                                                                                                               ▼
 encoder_node ─/encoder/speed, /encoder/distance─► (controller, 미션들, drive)                        mux_node ─/drive/cmd─► drive_node ─► PCA9685
+
+미션 상태 (/slow/active, /crosswalk/state, /objavoid/active, /yolo/LR_sign, /cone/active, /signal/state, /parking/state)
+  ─► course_node ─/course/stage─► (모든 미션, lane_node 갈림길, controller boost)
+parking_node ─/lane/offset─► lane_node      cone_node ◄─/yolo/detections (콘 박스 → 지면), /drive/cmd (자기 위치)
 ```
 
 ## 미션 우선순위 (mux)
@@ -41,6 +64,7 @@ encoder_node ─/encoder/speed, /encoder/distance─► (controller, 미션들, 
 - 모든 명령 타입: `ackermann_msgs/AckermannDriveStamped` (speed m/s, steering_angle rad, + = 왼쪽)
 - 미션은 **활성일 때만 발행**. mux는 0.25초 안에 들어온 명령 중 우선순위가 가장 높은 것을 선택, 정지 중인 미션은 속도 0을 계속 발행해서 제어권 유지
 - 아무 명령이 없으면 mux가 속도 0, drive_node는 0.3초간 명령이 없으면 중립
+- crosswalk / signal 은 서행 중이면 `/mission/slow/command_04` 속도를 기준으로 정지선까지 감 (서행 유지)
 
 ## 토픽
 
@@ -52,7 +76,7 @@ encoder_node ─/encoder/speed, /encoder/distance─► (controller, 미션들, 
 | `/encoder/distance` | Float64 | encoder_node | 누적 거리 m (미션 거리 기준) |
 | `/scan` | LaserScan | sllidar_node | |
 | `/yolo/lane_mask` | Image mono8 320x240 | yolo_node | 1 yellow, 2 dashed, 3 horizontal, 4 zigzag, 5 cross_walk, 6 parking_line, 7 diamond |
-| `/yolo/detections` | Float32MultiArray | yolo_node | `[class_idx, conf, x1, y1, x2, y2] * N` |
+| `/yolo/detections` | Float32MultiArray | yolo_node | `[class_idx, conf, x1, y1, x2, y2] * N` (정규화, class_idx = `classes.SIGN_NAMES` 순서) |
 | `/yolo/slow_sign` `/yolo/parking_sign` `/yolo/no_speed_limit` `/yolo/cone` `/yolo/fixed_obstacle` | Bool | yolo_node | 매 프레임 (연속 2프레임 확인) |
 | `/yolo/LR_sign` | Int8 | yolo_node | +1 A(왼쪽) / -1 B(오른쪽) |
 | `/yolo/signal` | Int8 | yolo_node | 0 빨강 / 1 노랑 / 2 초록 |
@@ -60,12 +84,16 @@ encoder_node ─/encoder/speed, /encoder/distance─► (controller, 미션들, 
 | `/lane/target` | Float32MultiArray | lane_node | 아래 표 |
 | `/lane/zigzag` | UInt8 | lane_node | 0 / 1 한쪽 / 2 양쪽 |
 | `/lane/change` | Int8 | objavoid_node | +1 왼쪽 / -1 오른쪽 차선으로 |
+| `/lane/offset` | Float32 | parking_node | 경로를 옆으로 (m, + 왼쪽), 0.5초 유효 |
+| `/course/stage` | Int8 | course_node | 교수님 규칙 구간 1~11, 12 = 완료 (10 Hz) |
+| `/course/name` | String | course_node | 구간 이름 (바뀔 때) |
+| `/course/set_stage` | Int8 | (사용자) | 구간 수동 지정 (시험용) |
 | `/drive/cmd` | AckermannDriveStamped | mux_node | 최종 명령 |
 | `/mux/active_source` | String | mux_node | 지금 제어 중인 미션 |
 | `/drive/steering_us` `/drive/throttle_us` | Int32 | drive_node | 실제 PWM (drive_record.py 와 같은 토픽) |
 | `/drive/steering` | Float32 | drive_node | -1 오른쪽 ~ +1 왼쪽 |
 | `/drive/estop` | Bool | (사용자) | true = 즉시 정지 |
-| `/mux/enable` | Bool | (사용자) | false = 정지 |
+| `/mux/enable` | Bool | (사용자) | false = 정지, true = 출발 (`tools/start.sh`) |
 
 ### `/lane/target` 인덱스 (`lane_core.T_*`)
 

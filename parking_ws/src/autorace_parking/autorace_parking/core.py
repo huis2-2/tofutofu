@@ -1,16 +1,26 @@
-"""T자 주차 (전면 주차, 오른쪽 주차 구역의 윗줄 가운데 칸). ROS 무관.
+"""T자 주차 (교수님 규칙 11번). ROS 무관.
 
-트랙: 주차 구역(2줄 x 3칸)은 마지막 직선 구간 오른쪽에 붙어 있고, 윗줄이 차로 쪽.
-차로를 따라가며 오른쪽에 처음 보이는 주차선 = 구역 시작 가장자리 (grid_start).
-가운데 칸 중심 = grid_start + 1.5 * slot_width.
+트랙: 마지막 직선(가운데 줄 차로, 동쪽으로 진행) 오른쪽에 주차 구역 2줄 x 3칸 (도면 칸 500 x 600).
+목표 = '주차' 글씨가 있는 **윗줄 가운데 칸**. 그 칸의 왼쪽·오른쪽 칸과 바로 아래 칸에는
+투명 박스(parking_obstacle)가 있다 → 3면이 막힌 칸에 전면으로 들어가 선을 밟지 않고 선다.
 
-동작 (엔코더 거리 s 기준, 뒷바퀴 원점):
-  ARMED   : P 표지 확인 후 approach_speed 로 lane 추종, 주차선 거리로 grid_start 추정
-  APPROACH: 뒷바퀴가 turn_s = 칸중심 - turn_radius + turn_offset 에 오면
-  TURN    : 오른쪽 최대 조향으로 원호 (turn_radius * pi/2 * turn_scale) 만큼 전진 → 90도 회전
-  ENTER   : 직진 enter_distance (칸 안으로)
-  PARKED  : 정지 유지 (대회 끝)
-turn_radius 는 최대 조향으로 원을 그려 실측 (지름/2). turn_offset 으로 미세 조정.
+차로를 따라가며 오른쪽에 처음 보이는 주차선 = 구역 시작 가장자리 (grid_s).
+가운데 칸 중심 = grid_s + slot_index * slot_width.
+
+기하 (차로 중앙 기준 깊이 = 오른쪽으로 들어간 거리):
+  - 오른쪽 최대 조향 원호(반지름 R)로 90도 돌면 뒷바퀴 축이 R - pre_shift 만큼 깊어진다.
+  - 그래서 회전 전에 차로 왼쪽으로 pre_shift 만큼 붙는다 (/lane/offset).
+  - 칸 깊이 안에 차 전체(뒷바퀴 축 - car_rear ~ + car_front)가 들어가야 한다.
+    R = 0.613, pre_shift 0.12, car_front 0.33 이면 앞 끝 깊이 0.82 < 칸 끝 0.85 (여유 3 cm).
+    → car_front / car_rear 실측 필수. 여유가 없으면 후면 주차(후진)가 필요하다 (geometry() 경고).
+
+동작 (엔코더 거리 s, 뒷바퀴 원점):
+  ARMED   : 신호등 통과(코스 11번) 또는 P 표지 → approach_speed 로 lane 추종 + 왼쪽으로 pre_shift,
+            주차선 거리로 grid_s 추정
+  APPROACH: 뒷바퀴가 turn_s = 칸중심 - R + turn_offset 에 오면
+  TURN    : 오른쪽 최대 조향으로 원호 (R * pi/2 * turn_scale) 전진 → 90도 회전
+  ENTER   : 직진 enter_distance (음수 설정이면 기하로 자동 계산, 0 이하면 생략)
+  PARKED  : 정지 유지 (주행 끝)
 """
 
 import math
@@ -19,17 +29,17 @@ import math
 class Parking:
     IDLE, ARMED, APPROACH, TURN, ENTER, PARKED = 'IDLE', 'ARMED', 'APPROACH', 'TURN', 'ENTER', 'PARKED'
 
-    def __init__(self, wheelbase=0.26, slot_width=0.50, slot_index=1.5, turn_radius=0.613,
-                 turn_offset=0.0, turn_scale=1.0, enter_distance=0.35, approach_speed=0.3,
+    def __init__(self, wheelbase=0.26, slot_width=0.52, slot_index=1.5, turn_radius=0.613,
+                 turn_offset=0.0, turn_scale=1.0, enter_distance=-1.0, approach_speed=0.3,
                  maneuver_speed=0.25, max_steer=0.401, side=-1, min_measure=0.05, max_measure=1.2,
-                 arm_timeout_dist=6.0):
+                 arm_timeout_dist=6.0, pre_shift=0.12, lane_to_slot=0.27, slot_depth=0.58,
+                 car_front=0.33, car_rear=0.08, depth_margin=0.02):
         self.L = wheelbase
         self.slot_width = slot_width
         self.slot_index = slot_index
         self.R = turn_radius
         self.turn_offset = turn_offset
         self.turn_scale = turn_scale
-        self.enter_distance = enter_distance
         self.approach_speed = approach_speed
         self.maneuver_speed = maneuver_speed
         self.max_steer = max_steer
@@ -37,15 +47,44 @@ class Parking:
         self.min_measure = min_measure
         self.max_measure = max_measure
         self.arm_timeout_dist = arm_timeout_dist
+        self.pre_shift = pre_shift
+        self.lane_to_slot = lane_to_slot
+        self.slot_depth = slot_depth
+        self.car_front = car_front
+        self.car_rear = car_rear
+        self.depth_margin = depth_margin
+        self.geo = self.geometry()
+        self.enter_distance = self.geo['enter_auto'] if enter_distance < 0 else enter_distance
         self.state = self.IDLE
         self.grid_s = None   # 구역 시작 가장자리의 s (뒷바퀴 기준)
         self.mark_s = None
         self.arm_s = None
 
-    def on_sign(self, s):
+    def geometry(self):
+        """차로 중앙 기준 깊이 계산 (m). ok=False 면 칸 안에 못 들어감 → 실측/후진 주차 검토."""
+        d_turn = self.R - self.pre_shift                       # 회전 후 뒷바퀴 축 깊이
+        slot_near = self.lane_to_slot
+        slot_far = self.lane_to_slot + self.slot_depth
+        center = 0.5 * (slot_near + slot_far)
+        want = center - 0.5 * (self.car_front - self.car_rear)  # 차 중심이 칸 중심에 오는 축 깊이
+        enter = max(0.0, want - d_turn)
+        axle = d_turn + enter
+        front, rear = axle + self.car_front, axle - self.car_rear
+        ok = front <= slot_far - self.depth_margin and rear >= slot_near + self.depth_margin
+        return {'turn_depth': d_turn, 'enter_auto': enter, 'front': front, 'rear': rear,
+                'slot_near': slot_near, 'slot_far': slot_far,
+                'front_margin': slot_far - front, 'rear_margin': rear - slot_near, 'ok': ok}
+
+    def arm(self, s):
         if self.state == self.IDLE:
             self.state = self.ARMED
             self.arm_s = s
+
+    on_sign = arm
+
+    def shifting(self):
+        """지금 /lane/offset 으로 왼쪽에 붙어야 하는지."""
+        return self.state in (self.ARMED, self.APPROACH)
 
     def observe(self, s, parking_dist):
         """parking_dist: 앞바퀴→주차선(오른쪽) 가장 가까운 거리."""

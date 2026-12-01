@@ -5,6 +5,8 @@
   주행 후: ./tools/upload_bag.sh --all  (검사 → GitHub Release 업로드 → 목록 커밋)
   ros2 launch autorace_bringup autorace.launch.py drive:=false    # 바퀴 출력 없이 인식만 확인
   ros2 launch autorace_bringup autorace.launch.py missions:=false # 차선 주행만 (속도 튜닝)
+  ros2 launch autorace_bringup autorace.launch.py wait_start:=true # 대회: 미리 띄워 두고 ./tools/start.sh 로 출발
+  ros2 launch autorace_bringup autorace.launch.py start_stage:=8   # 8번(라바콘)부터 시험
 
 각 패키지 설정은 <패키지>/config/*.yaml. 이 launch 는 그 파일들을 그대로 쓴다.
 """
@@ -35,6 +37,7 @@ RECORD_TOPICS = [
     '/mission/lane', '/mux/active_source',
     '/crosswalk/state', '/signal/state', '/parking/state',
     '/slow/active', '/objavoid/active', '/cone/active',
+    '/course/stage', '/lane/offset', '/lane/change',
 ]
 
 
@@ -45,10 +48,12 @@ def generate_launch_description():
     lidar = LaunchConfiguration('lidar')
     debug = LaunchConfiguration('debug')
     bag_dir = LaunchConfiguration('bag_dir')
+    wait_start = LaunchConfiguration('wait_start')
+    start_stage = LaunchConfiguration('start_stage')
     sensors = cfg('autorace_bringup', 'sensors.yaml')
 
     def node(pkg, exe, config, condition=None, extra=None):
-        params = [config] + ([extra] if extra else [])
+        params = (config if isinstance(config, list) else [config]) + ([extra] if extra else [])
         return Node(package=pkg, executable=exe, name=exe, output='screen',
                     parameters=params, condition=condition)
 
@@ -62,6 +67,10 @@ def generate_launch_description():
                               description='YOLO/lane 디버그 영상 발행'),
         DeclareLaunchArgument('bag_dir', default_value=os.path.expanduser(
             f'~/tofutofu/datasets/bags/run_{stamp}')),
+        DeclareLaunchArgument('wait_start', default_value='false',
+                              description='true: /mux/enable 받을 때까지 정지 (tools/start.sh)'),
+        DeclareLaunchArgument('start_stage', default_value='1',
+                              description='코스 구간 1~11 (그 구간부터 시험)'),
 
         # sensor_ws
         node('camera_node', 'camera_node', sensors,
@@ -76,6 +85,11 @@ def generate_launch_description():
              extra={'publish_debug': ParameterValue(debug, value_type=bool)}),
         node('autorace_lane', 'controller_node', cfg('autorace_lane', 'lane.yaml')),
 
+        # course_ws: 지금 몇 번 구간인지 → 미션마다 자기 구간에서만 동작
+        node('autorace_course', 'course_node', cfg('autorace_course', 'course.yaml'),
+             IfCondition(missions),
+             extra={'start_stage': ParameterValue(start_stage, value_type=int)}),
+
         # 미션 ws
         node('autorace_crosswalk', 'crosswalk_node', cfg('autorace_crosswalk', 'crosswalk.yaml'),
              IfCondition(missions)),
@@ -87,11 +101,14 @@ def generate_launch_description():
              IfCondition(missions)),
         node('autorace_objavoid', 'objavoid_node', cfg('autorace_objavoid', 'objavoid.yaml'),
              IfCondition(PythonExpression(["'", missions, "' == 'true' and '", lidar, "' == 'true'"]))),
-        node('autorace_cone', 'cone_node', cfg('autorace_cone', 'cone.yaml'),
-             IfCondition(PythonExpression(["'", missions, "' == 'true' and '", lidar, "' == 'true'"]))),
+        node('autorace_cone', 'cone_node',   # 카메라 위주라 LiDAR 없어도 실행
+             [cfg('autorace_lane', 'lane.yaml'), cfg('autorace_cone', 'cone.yaml')],
+             IfCondition(missions)),
 
         # mux_ws, drive_ws
-        node('autorace_mux', 'mux_node', cfg('autorace_mux', 'mux.yaml')),
+        node('autorace_mux', 'mux_node', cfg('autorace_mux', 'mux.yaml'),
+             extra={'start_enabled': ParameterValue(
+                 PythonExpression(["'false' if '", wait_start, "' == 'true' else 'true'"]), value_type=bool)}),
         node('autorace_drive', 'drive_node', cfg('autorace_drive', 'drive.yaml'), IfCondition(drive)),
 
         ExecuteProcess(

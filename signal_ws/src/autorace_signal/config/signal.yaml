@@ -1,16 +1,25 @@
 signal_node:
   ros__parameters:
-    stop_before: 0.05     # 정지선 앞 가장자리에서 이만큼 앞에 앞바퀴 정지 (±5cm 판정, 실측 튜닝)
-    use_stop_line: true   # horizontal_line(정지선)이 횡단보도보다 가까우면 정지선 기준
+    # 교수님 규칙 9·10번: 9번 흰 선부터 서행 → 신호등 앞 정지선 5 cm 이내 완전 정지
+    #                    → 빨강이 초록으로 바뀌면 5초 이내 출발 (늦으면 1초당 -2점)
+    always_stop: true     # 초록이어도 정지선에서 일단 완전 정지 (9번 점수)
+    min_stop_sec: 0.5     # 완전 정지로 보이게 최소 정지 시간 (이미 초록일 때)
+    trigger_dist: 1.0     # 정지선(줄무늬 기준)이 이 거리 안이면 시작. 빨강을 먼저 봐도 여기까지는 9번 서행만
+    min_trigger: 0.15     # 이보다 가까운 선(9번 시작선을 밟는 중)으로는 시작 안 함
+    stop_before: 0.02     # 정지선 앞 2 cm 에 앞바퀴 정지 (넘으면 -5점. 실측 튜닝)
+    use_stop_line: true   # 정지선(horizontal_line) 기준
+    stopline_gap: 0.04    # TODO(실측 중요) 정지선 앞 가장자리 → 줄무늬 앞 가장자리. 정지선 거리는 이 값 ±6 cm 안일 때만 사용
     decel: 1.5
     creep_speed: 0.12
     creep_dist: 0.10
     tolerance: 0.01
     max_measure: 1.2
     approach_speed: 0.35  # 빨간불 봤는데 정지선이 아직 안 보일 때
-    blind_stop_sec: 4.0   # 그래도 이 시간 동안 정지선을 못 보면 그 자리 정지
+    blind_stop_sec: 4.0   # 그래도 이 시간 동안 정지선을 못 보면 그 자리 정지 (0 = 안 함)
     signal_timeout: 1.0
-    green_confirm: 2      # 초록 연속 N회 확인 후 출발 (방해 모니터 오검출 대비)
+    green_confirm: 2      # 초록 연속 N회 확인 후 출발 (오검출 대비, 30fps 면 약 0.07초)
     pass_distance: 1.0
     max_count: 1
+    stages: [8, 9, 10]             # 코스 구간 (course_ws). 코스 노드가 없으면 빨간불을 보면 시작
+    line_trigger_stages: [8, 9, 10] # 이 구간에서 신호등 횡단보도 정지선이 trigger_dist 안에 오면 시작
     lane_timeout: 0.3

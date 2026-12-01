@@ -19,14 +19,16 @@ LANE_IDS = {
 LANE_DRAW_ORDER = ['parking_line', 'cross_walk', 'diamond', 'horizontal_line',
                    'dashed_line', 'zigzag_line', 'yellow_line']
 
-# 박스로 쓰는 클래스 (표지판·신호등·장애물)
+# 박스로 쓰는 클래스 (표지판·신호등·장애물). /yolo/detections 의 class_idx = 이 목록의 순서
+# → 새 클래스는 **맨 뒤에만** 추가 (cone_node 등이 번호를 씀)
 SIGN_NAMES = ['slow', 'go_a', 'go_b', 'parking', 'red_light', 'yellow_light',
-              'green_light', 'cone', 'fixed_obstacle', 'no_speed_limit']
+              'green_light', 'cone', 'fixed_obstacle', 'no_speed_limit',
+              'parking_obstacle',  # 주차 칸 옆·아래 투명 박스
+              'slow_down']         # 방지턱/서행 표지판 (서행 판단은 노면 slow 글씨·diamond 로 → 사용 안 함)
 
 ALIASES = {
     'crosswalk': 'cross_walk',
     'slow_sign': 'slow',
-    'slow_down': 'slow',   # Roboflow tofu_v3 에 slow 와 따로 있는 클래스 (방지턱 표지) → 둘 다 서행
     'a': 'go_a',
     'b': 'go_b',
     'parking_sign': 'parking',

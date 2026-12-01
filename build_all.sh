@@ -3,7 +3,7 @@
 set -eo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source /opt/ros/jazzy/setup.bash
-all=(sensor_ws yolo_ws lane_ws crosswalk_ws signal_ws slow_ws objavoid_ws cone_ws parking_ws mux_ws drive_ws bringup_ws)
+all=(sensor_ws yolo_ws lane_ws course_ws crosswalk_ws signal_ws slow_ws objavoid_ws cone_ws parking_ws mux_ws drive_ws bringup_ws)
 if [[ $# -gt 0 ]]; then targets=("$@"); else targets=("${all[@]}"); fi
 for ws in "${targets[@]}"; do
   echo "=== $ws"

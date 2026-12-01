@@ -4,6 +4,8 @@
   /yolo/lane_mask    sensor_msgs/Image mono8 (값 = 클래스, yolo_ws 참고)
   /yolo/LR_sign      std_msgs/Int8   +1 A(왼쪽) / -1 B(오른쪽) → fork_hold_distance 동안 bias
   /lane/change       std_msgs/Int8   +1 왼쪽 / -1 오른쪽 차선 변경 요청 (objavoid)
+  /lane/offset       std_msgs/Float32 경로를 옆으로 옮김 (m, + 왼쪽, offset_timeout 동안 유효. parking)
+  /course/stage      std_msgs/Int8   갈림길 표지는 fork_stages 에서만 사용
   /encoder/distance  std_msgs/Float64 (갈림길 bias 유지 거리 계산)
 출력
   /lane/path         nav_msgs/Path    중앙 경로 (base_link, 뒷바퀴 원점)
@@ -22,7 +24,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
-from std_msgs.msg import Float32MultiArray, Float64, Int8, UInt8
+from std_msgs.msg import Float32, Float32MultiArray, Float64, Int8, UInt8
 
 from .ground import GroundModel
 from .lane_core import LaneEstimator, LaneParams
@@ -42,11 +44,13 @@ class LaneNode(Node):
         self.image_height = int(d('image_height', 480).value)
         self.cam_x = float(d('cam_x', 0.33).value)
         self.cam_h = float(d('cam_h', 0.115).value)
-        self.pitch_deg = float(d('pitch_deg', 57.0).value)
+        self.pitch_deg = float(d('pitch_deg', 40.0).value)
         self.hfov_deg = float(d('hfov_deg', 100.0).value)
         self.y_max = float(d('y_max', 1.5).value)
         self.stride = int(d('stride', 2).value)
         self.fork_hold_distance = float(d('fork_hold_distance', 3.0).value)
+        self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
+        self.offset_timeout = float(d('offset_timeout', 0.5).value)
         self.publish_debug = bool(d('publish_debug', False).value)
         self.frame_id = d('frame_id', 'base_link').value
 
@@ -59,12 +63,17 @@ class LaneNode(Node):
         self.distance = 0.0
         self.bias = 0
         self.bias_until = -1.0
+        self.stage = -1
+        self.offset = 0.0
+        self.offset_t = -1e9
 
         qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT,
                          history=HistoryPolicy.KEEP_LAST, depth=1)
         self.create_subscription(Image, '/yolo/lane_mask', self.on_mask, qos)
         self.create_subscription(Int8, '/yolo/LR_sign', self.on_lr, 10)
         self.create_subscription(Int8, '/lane/change', self.on_change, 10)
+        self.create_subscription(Float32, '/lane/offset', self.on_offset, 10)
+        self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.create_subscription(Float64, '/encoder/distance', self.on_distance, 10)
         self.path_pub = self.create_publisher(Path, '/lane/path', 10)
         self.target_pub = self.create_publisher(Float32MultiArray, '/lane/target', 10)
@@ -81,7 +90,13 @@ class LaneNode(Node):
             self.get_logger().info('갈림길 bias 해제')
             self.bias = 0
 
+    def on_offset(self, msg):
+        self.offset = float(msg.data)
+        self.offset_t = time.monotonic()
+
     def on_lr(self, msg):
+        if self.stage >= 0 and self.stage not in self.fork_stages:
+            return  # 갈림길 구간 밖의 A/B 오검출 무시
         b = 1 if msg.data > 0 else -1
         if b != self.bias:
             self.get_logger().info(f'갈림길 표지: {"A(왼쪽)" if b > 0 else "B(오른쪽)"}')
@@ -110,7 +125,8 @@ class LaneNode(Node):
         ok = np.isfinite(xy[:, 0])
         xy, cls = xy[ok].astype(np.float64), cls[ok]
 
-        res = self.est.update(xy, cls, self.bias)
+        offset = self.offset if time.monotonic() - self.offset_t < self.offset_timeout else 0.0
+        res = self.est.update(xy, cls, self.bias, offset)
 
         path = Path()
         path.header.stamp = msg.header.stamp

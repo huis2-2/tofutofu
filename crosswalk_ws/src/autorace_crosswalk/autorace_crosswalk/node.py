@@ -1,7 +1,8 @@
-"""보행자 표지/횡단보도 미션 → /mission/crosswalk/command_01.
+"""횡단보도 정지 (교수님 규칙 5번: 정지선 5 cm 이내 완전 정지 → 3초 후 출발) → /mission/crosswalk/command_01.
 
-입력: /mission/lane, /lane/target (T_CROSS = 앞바퀴→횡단보도 거리), /encoder/distance, /encoder/speed,
-      /yolo/signal (신호등이 보이면 그 횡단보도는 signal 미션 담당이라 무시)
+입력: /mission/lane, /lane/target (T_CROSS 횡단보도 / T_STOP 정지선 거리), /encoder/distance, /encoder/speed,
+      /yolo/signal (신호등이 보이면 그 횡단보도는 signal 미션 담당이라 무시),
+      /mission/slow/command_04 (4번 서행 중이면 그 속도로 다가감), /course/stage (stages 에서만 시작)
 출력: /mission/crosswalk/command_01  (활성일 때만 발행. lane 조향 그대로, 속도만 바꿈)
       /crosswalk/state (std_msgs/String)
 """
@@ -25,23 +26,30 @@ class CrosswalkNode(Node):
     def __init__(self):
         super().__init__('crosswalk_node')
         d = self.declare_parameter
-        stop = StopAtLine(stop_before=float(d('stop_before', 0.05).value),
+        stop = StopAtLine(stop_before=float(d('stop_before', 0.02).value),
                           decel=float(d('decel', 1.5).value),
                           creep_speed=float(d('creep_speed', 0.12).value),
                           creep_dist=float(d('creep_dist', 0.10).value),
                           tolerance=float(d('tolerance', 0.01).value),
                           max_measure=float(d('max_measure', 1.2).value))
-        self.use_stop_line = bool(d('use_stop_line', False).value)
+        self.stopline_gap = float(d('stopline_gap', 0.04).value)
+        self.use_stop_line = bool(d('use_stop_line', True).value)
         self.mission = CrosswalkMission(
             stop, trigger_dist=float(d('trigger_dist', 1.0).value),
-            hold_sec=float(d('hold_sec', 3.5).value),
+            hold_sec=float(d('hold_sec', 3.3).value),
             pass_distance=float(d('pass_distance', 0.8).value),
             max_count=int(d('max_count', 1).value),
-            signal_ignore_sec=float(d('signal_ignore_sec', 4.0).value))
+            signal_ignore_sec=float(d('signal_ignore_sec', 4.0).value),
+            min_trigger=float(d('min_trigger', 0.15).value))
+        self.stages = [int(x) for x in d('stages', [3, 4, 5]).value]
+        self.stage = -1
+        self.slow = None
+        self.slow_t = 0.0
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
         self.lane = None
         self.lane_t = 0.0
         self.dist = -1.0
+        self.cw_raw = -1.0
         self.s = 0.0
         self.v = 0.0
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/crosswalk/command_01', 10)
@@ -51,6 +59,8 @@ class CrosswalkNode(Node):
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
         self.create_subscription(Float32, '/encoder/speed', lambda m: setattr(self, 'v', m.data), 10)
         self.create_subscription(Int8, '/yolo/signal', lambda m: self.mission.on_signal(time.monotonic()), 10)
+        self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
+        self.create_subscription(AckermannDriveStamped, '/mission/slow/command_04', self.on_slow, 10)
         self.create_timer(1.0 / 30.0, self.tick)
         self.last_state = None
 
@@ -58,19 +68,35 @@ class CrosswalkNode(Node):
         self.lane = msg
         self.lane_t = time.monotonic()
 
+    def on_slow(self, msg):
+        self.slow = msg.drive.speed
+        self.slow_t = time.monotonic()
+
     def on_target(self, msg):
         if len(msg.data) > T_CROSS:
-            cw = msg.data[T_CROSS]
-            # 정지선(horizontal_line)이 횡단보도 바로 앞에 있으면 그것을 기준으로 할 수도 있다
-            if self.use_stop_line and 0 <= msg.data[T_STOP] < (cw if cw >= 0 else 9):
-                cw = msg.data[T_STOP]
-            self.dist = cw
+            cw = self.cw_raw = msg.data[T_CROSS]
+            stop = msg.data[T_STOP]
+            # 기준 = 횡단보도 줄무늬 거리 - (정지선→줄무늬 간격). 정지선이 그 근처(±6 cm)에 보이면 정지선.
+            # 줄무늬에 묶어 두면 구간 시작선 같은 다른 흰 선을 정지선으로 착각하지 않는다.
+            ref = -1.0
+            if cw >= 0:
+                ref = cw - self.stopline_gap
+                if self.use_stop_line and stop >= 0 and abs(stop - ref) < 0.06:
+                    ref = stop
+            self.dist = ref
 
     def tick(self):
         now = time.monotonic()
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
-        v = self.mission.step(now, self.s, self.v, self.dist, v_lane)
+        if self.slow is not None and now - self.slow_t < self.lane_timeout:
+            v_lane = min(v_lane, self.slow)   # 서행 구간에서 정지선까지 서행 유지
+        allowed = self.stage < 0 or self.stage in self.stages
+        # 시작은 횡단보도 줄무늬가 보일 때만 (다른 흰 선에서 서지 않게). 시작 후에는 정지선 거리로
+        dist = self.dist
+        if self.mission.state == self.mission.WAIT and not (0 <= self.cw_raw <= self.mission.trigger_dist + 0.1):
+            dist = -1.0
+        v = self.mission.step(now, self.s, self.v, dist, v_lane, allowed)
         if self.mission.state != self.last_state:
             self.get_logger().info(f'crosswalk: {self.last_state} → {self.mission.state}')
             self.last_state = self.mission.state

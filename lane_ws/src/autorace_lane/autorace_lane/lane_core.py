@@ -29,7 +29,7 @@ TARGET_LEN = 15
 
 @dataclass
 class LaneParams:
-    lane_width: float = 0.55
+    lane_width: float = 0.50        # 도면: 차선 500 mm
     x_min: float = 0.32          # 카메라에 보이는 가장 가까운 지면 (뒷바퀴 기준)
     x_max: float = 1.20
     bin_size: float = 0.08
@@ -71,7 +71,7 @@ class LaneResult:
     parking: float = -1.0
     diamond: float = -1.0
     zigzag: int = 0
-    width: float = 0.55
+    width: float = 0.50
 
     def target_array(self, bias):
         t = [0.0] * TARGET_LEN
@@ -202,8 +202,9 @@ class LaneEstimator:
         return side
 
     # ----- 메인 -----
-    def update(self, xy, cls, bias=0):
-        """xy: (N, 2) 지면 좌표, cls: (N,) 마스크 클래스 값. bias: +1 A(왼쪽) / -1 B(오른쪽) / 0."""
+    def update(self, xy, cls, bias=0, offset=0.0):
+        """xy: (N, 2) 지면 좌표, cls: (N,) 마스크 클래스 값. bias: +1 A(왼쪽) / -1 B(오른쪽) / 0.
+        offset: 경로를 차선 중앙에서 옆으로 옮김 (m, + 왼쪽). 주차 전 왼쪽으로 붙기 등."""
         p = self.p
         res = LaneResult(width=self.width)
         bmask = np.isin(cls, BOUNDARY_IDS)
@@ -276,6 +277,9 @@ class LaneEstimator:
             res.curvature = float(d2 / (1.0 + d1 * d1) ** 1.5)
 
         self._features(xy, cls, res)
+        if offset and res.valid:
+            res.path = res.path + np.array([0.0, offset])
+            res.lateral_error += offset
         return res
 
     def _features(self, xy, cls, res):

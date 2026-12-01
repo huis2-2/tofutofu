@@ -1,7 +1,7 @@
 """정적 장애물 회피 → /mission/objavoid/command_05 + /lane/change.
 
 입력: /scan (LaserScan), /yolo/fixed_obstacle (Bool), /lane/target (좌/우 점선 여부),
-      /mission/lane, /encoder/distance
+      /mission/lane, /encoder/distance, /yolo/LR_sign (갈림길 방향), /course/stage
 출력: /mission/objavoid/command_05 (활성일 때. lane 조향 + 감속), /lane/change (Int8), /objavoid/active
 """
 
@@ -32,7 +32,7 @@ class ObjAvoidNode(Node):
                           lidar_yaw=float(d('lidar_yaw', 3.14159265).value),
                           flip=bool(d('lidar_flip', False).value))
         self.core = ObjAvoid(
-            lane_width=float(d('lane_width', 0.55).value), front=float(d('front', 0.26).value),
+            lane_width=float(d('lane_width', 0.50).value), front=float(d('front', 0.26).value),
             check_dist=float(d('check_dist', 0.9).value),
             corridor_half=float(d('corridor_half', 0.17).value),
             min_points=int(d('min_points', 4).value),
@@ -42,7 +42,11 @@ class ObjAvoidNode(Node):
             require_dashed=bool(d('require_dashed', True).value),
             prefer=int(d('prefer', 1).value),
             active_timeout_dist=float(d('active_timeout_dist', 2.5).value),
-            require_yolo=bool(d('require_yolo', True).value))
+            require_yolo=bool(d('require_yolo', True).value),
+            fork_distance=float(d('fork_distance', 3.0).value))
+        self.stages = [int(x) for x in d('stages', [5, 6, 7]).value]
+        self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
+        self.stage = -1
         self.dashed_threshold = float(d('dashed_threshold', 0.3).value)
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
         self.lane = None
@@ -58,6 +62,8 @@ class ObjAvoidNode(Node):
         self.create_subscription(Bool, '/yolo/fixed_obstacle', self.on_yolo, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
+        self.create_subscription(Int8, '/yolo/LR_sign', self.on_fork, 10)
+        self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.was_active = False
 
     def on_lane(self, msg):
@@ -67,6 +73,12 @@ class ObjAvoidNode(Node):
     def on_yolo(self, msg):
         if msg.data:
             self.core.on_yolo(self.s)
+
+    def on_fork(self, msg):
+        if self.stage < 0 or self.stage in self.fork_stages:
+            if self.core.fork_side != (1 if msg.data > 0 else -1):
+                self.get_logger().info(f'갈림길 {"A(왼쪽)" if msg.data > 0 else "B(오른쪽)"} → 그쪽 바깥 차선으로')
+            self.core.on_fork(msg.data, self.s)
 
     def on_target(self, msg):
         if len(msg.data) > T_RIGHT_DASHED:
@@ -78,9 +90,11 @@ class ObjAvoidNode(Node):
         now = time.monotonic()
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
-        v, change = self.core.step(self.s, pts, self.left_dashed, self.right_dashed, v_lane)
+        allowed = self.stage < 0 or self.stage in self.stages
+        v, change = self.core.step(self.s, pts, self.left_dashed, self.right_dashed, v_lane,
+                                   allowed, course_known=self.stage >= 0)
         if change:
-            self.get_logger().info(f'장애물 → 차선 변경 {"왼쪽" if change > 0 else "오른쪽"}')
+            self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"}')
             self.change_pub.publish(Int8(data=change))
         active = v is not None
         if active != self.was_active:

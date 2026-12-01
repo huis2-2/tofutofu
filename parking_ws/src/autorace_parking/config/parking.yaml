@@ -1,15 +1,24 @@
 parking_node:
   ros__parameters:
+    # 교수님 규칙 11번: '주차' 글씨 칸(윗줄 가운데)에 선을 밟지 않고 주차. 선 하나 겹칠 때마다 -3점
+    # 그 칸의 왼쪽·오른쪽 칸과 바로 아래 칸에 투명 박스(parking_obstacle) → 3면이 막힘
     wheelbase: 0.26        # 실측
-    slot_width: 0.50       # TODO(실측) 주차 칸 폭 (차 진행 방향 길이)
+    slot_width: 0.52       # 칸 간격 (도면 칸 500 + 선 20 mm). TODO 실측
     slot_index: 1.5        # 1.5 = 3칸 중 가운데 칸 중심
+    lane_to_slot: 0.27     # 차로 중앙 → 칸 안쪽 시작 (차로 반폭 250 + 선 20 mm). TODO 실측
+    slot_depth: 0.58       # 칸 안쪽 깊이 (도면 600 - 선 20 mm). TODO 실측
+    car_front: 0.33        # TODO(실측) 뒷바퀴 축 → 차 앞 끝(범퍼)
+    car_rear: 0.08         # TODO(실측) 뒷바퀴 축 → 차 뒤 끝
+    pre_shift: 0.12        # 회전 전 차로 왼쪽으로 붙는 거리 (차가 깊이 덜 들어가게). 차 폭/2 + 여유가 차로 안에
     turn_radius: 0.613     # = 축거 0.26 / tan(우회전 23도). 실제로 원 그려 재면 그 값으로
     turn_offset: 0.0       # 회전 시작 위치 미세 조정 (+ 늦게)
     turn_scale: 1.0        # 90도가 안 맞으면 조정 (원호 길이 배율)
-    enter_distance: 0.35   # 회전 후 칸 안으로 직진 거리
+    enter_distance: -1.0   # 회전 후 직진 거리. 음수 = 위 치수로 자동 계산 (로그에 앞/뒤 여유 출력)
     approach_speed: 0.3
     maneuver_speed: 0.25
     max_steer: 0.401       # 오른쪽으로 꺾으므로 우회전 최대 23도
     side: -1               # -1 오른쪽 칸
-    arm_timeout_dist: 6.0  # P 표지 후 이 거리 안에 주차선을 못 보면 취소
+    arm_stages: [11]       # 코스가 11번(신호등 통과)이 되면 자동 시작
+    sign_stages: [10, 11]  # P 표지판은 이 구간에서만 (보조)
+    arm_timeout_dist: 6.0  # 시작 후 이 거리 안에 주차선을 못 보면 취소
     lane_timeout: 0.3

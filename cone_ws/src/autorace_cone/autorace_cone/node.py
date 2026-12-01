@@ -1,8 +1,13 @@
-"""라바콘 미션 → /mission/cone/command_06 (자체 조향).
+"""라바콘 미션 (교수님 규칙 8번, 차선 무시 S자) → /mission/cone/command_06 (자체 조향).
 
-입력: /scan, /yolo/cone (Bool), /encoder/distance
+센서 퓨전: 카메라(YOLO cone 박스 바닥 → 지면 좌표) 위주 + LiDAR 콘 군집 보조. core.py 참고.
+입력: /yolo/detections (Float32MultiArray), /scan, /yolo/cone (Bool), /encoder/distance,
+      /drive/cmd (실제 조향 → 자기 위치 적분), /course/stage
 출력: /mission/cone/command_06, /cone/active (Bool)
+카메라 설정은 lane.yaml 의 /** 블록을 같이 읽는다 (launch 에서 lane.yaml + cone.yaml).
 """
+
+import time
 
 import numpy as np
 import rclpy
@@ -11,9 +16,15 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, Float64
+from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8
 
-from .core import ConeCourse, clusters, scan_to_points
+from .core import ConeCourse, ConeMap, boxes_to_pixels, clusters, fuse, scan_to_points
+
+try:
+    from autorace_yolo.classes import SIGN_NAMES
+    CONE_IDX = SIGN_NAMES.index('cone')
+except ImportError:  # yolo_ws 를 source 안 했을 때
+    CONE_IDX = 7
 
 
 class ConeNode(Node):
@@ -26,34 +37,98 @@ class ConeNode(Node):
                           lidar_x=float(d('lidar_x', 0.26).value),
                           lidar_yaw=float(d('lidar_yaw', 3.14159265).value),
                           flip=bool(d('lidar_flip', False).value))
+        self.use_lidar = bool(d('use_lidar', True).value)
+        self.use_lidar_only = bool(d('use_lidar_only', True).value)
+        self.use_camera = bool(d('use_camera', True).value)
         self.cluster_gap = float(d('cluster_gap', 0.08).value)
         self.max_size = float(d('max_cone_size', 0.18).value)
+        self.match_dist = float(d('match_dist', 0.15).value)
+        self.cam_conf = float(d('cam_min_conf', 0.4).value)
+        self.cam_max_range = float(d('cam_max_range', 2.0).value)
+        self.cone_idx = int(d('cone_class', CONE_IDX).value)
+        self.stages = [int(x) for x in d('stages', [7, 8]).value]
+        wheelbase = float(d('wheelbase', 0.26).value)
         self.core = ConeCourse(
-            wheelbase=float(d('wheelbase', 0.26).value),
-            roi_x=(float(d('roi_x_min', 0.05).value), float(d('roi_x_max', 1.6).value)),
-            roi_y=float(d('roi_y', 1.0).value), lookahead=float(d('lookahead', 0.8).value),
-            half_gap=float(d('half_gap', 0.30).value), min_cones=int(d('min_cones', 2).value),
+            wheelbase=wheelbase,
+            roi_x=(float(d('roi_x_min', -0.3).value), float(d('roi_x_max', 2.0).value)),
+            roi_y=float(d('roi_y', 1.2).value), lookahead=float(d('lookahead', 0.6).value),
+            half_gap=float(d('half_gap', 0.25).value), min_cones=int(d('min_cones', 2).value),
             exit_distance=float(d('exit_distance', 0.6).value), speed=float(d('speed', 0.5).value),
             max_steer=float(d('max_steer', 0.349).value),
             steer_filter=float(d('steer_filter', 0.5).value),
             arm_distance=float(d('arm_distance', 3.0).value),
-            require_yolo=bool(d('require_yolo', True).value))
+            require_yolo=bool(d('require_yolo', True).value),
+            link_max=float(d('link_max', 0.7).value),
+            max_turn_deg=float(d('max_turn_deg', 75.0).value),
+            cone_map=ConeMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.12).value),
+                             min_hits=int(d('min_hits', 2).value)))
+
+        # 카메라 → 지면 (lane_ws). lane.yaml 의 /** 블록과 같은 이름
+        self.ground = None
+        if self.use_camera:
+            try:
+                from autorace_lane.ground import GroundModel
+                self.ground = GroundModel(
+                    int(d('image_width', 640).value), int(d('image_height', 480).value),
+                    d('calib_file', '').value, float(d('cam_x', 0.33).value), 0.0,
+                    float(d('cam_h', 0.115).value), float(d('pitch_deg', 40.0).value),
+                    float(d('hfov_deg', 100.0).value))
+            except ImportError:
+                self.get_logger().error('autorace_lane 없음 (lane_ws source) → 카메라 콘 사용 안 함')
+
         self.s = 0.0
+        self.stage = -1
+        self.steer_cmd = None
+        self.cam_cones = np.zeros((0, 2))
+        self.cam_t = 0.0
+        self.lidar_cones = np.zeros((0, 2))
+        self.lidar_t = 0.0
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/cone/command_06', 10)
         self.active_pub = self.create_publisher(Bool, '/cone/active', 10)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(Float32MultiArray, '/yolo/detections', self.on_dets, 10)
         self.create_subscription(Bool, '/yolo/cone', self.on_yolo, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
+        self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
+        self.create_subscription(AckermannDriveStamped, '/drive/cmd',
+                                 lambda m: setattr(self, 'steer_cmd', m.drive.steering_angle), 10)
+        self.create_timer(1.0 / 30.0, self.tick)
         self.was_active = False
 
     def on_yolo(self, msg):
         if msg.data:
             self.core.on_yolo(self.s)
 
+    def on_dets(self, msg):
+        if self.ground is None:
+            return
+        uv = boxes_to_pixels(msg.data, self.cone_idx, self.ground.width, self.ground.height,
+                             self.cam_conf)
+        if len(uv):
+            xy = self.ground.image_to_ground(uv)
+            ok = np.isfinite(xy).all(axis=1) & (np.hypot(xy[:, 0], xy[:, 1]) < self.cam_max_range)
+            xy = xy[ok]
+        else:
+            xy = np.zeros((0, 2))
+        self.cam_cones = xy
+        self.cam_t = time.monotonic()
+
     def on_scan(self, msg):
+        if not self.use_lidar:
+            return
         pts = scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar)
-        cones = clusters(pts, self.cluster_gap, self.max_size)
-        out = self.core.step(self.s, cones)
+        self.lidar_cones = clusters(pts, self.cluster_gap, self.max_size)
+        self.lidar_t = time.monotonic()
+
+    def tick(self):
+        now = time.monotonic()
+        cam = self.cam_cones if now - self.cam_t < 0.2 else np.zeros((0, 2))
+        lid = self.lidar_cones if now - self.lidar_t < 0.12 else np.zeros((0, 2))
+        cones = fuse(cam, lid, self.match_dist, self.use_lidar_only)
+        self.cam_cones = np.zeros((0, 2))   # 같은 관측을 지도에 두 번 넣지 않게
+        allowed = self.stage < 0 or self.stage in self.stages
+        # 시작은 YOLO cone 확인 필수 (갈림길 표지판 기둥 같은 작은 LiDAR 물체로 시작하지 않게)
+        out = self.core.step(self.s, cones, self.steer_cmd, allowed)
         active = out is not None
         if active != self.was_active:
             self.get_logger().info(f'cone {"시작" if active else "종료"}')

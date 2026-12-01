@@ -6,14 +6,16 @@
 
 - 경계선 = yellow_line + dashed_line + zigzag_line
 - 한쪽만 보이면 그 경계에서 **법선 방향**으로 차선폭/2 (커브에서도 정확)
-- 지그재그 쪽은 직선 피팅 → 지그재그를 따라 흔들리지 않고 직진 헤딩 유지 (미션 6)
-- 갈림길: `/yolo/LR_sign` 을 받으면 `fork_hold_distance` 동안 A=왼쪽 경계만 / B=오른쪽 경계만 추종 (미션 2)
-- `/lane/change` (+1/-1) 를 받으면 추적 차선을 옆으로 옮김 (objavoid 미션 7)
+- 지그재그 쪽은 직선 피팅 → 지그재그를 따라 흔들리지 않고 직진 헤딩 유지 (4번 서행 구간)
+- 갈림길(7번): `/yolo/LR_sign` 을 받으면 `fork_hold_distance` 동안 A=왼쪽 경계만 / B=오른쪽 경계만 추종.
+  코스 `fork_stages`(5~7) 밖의 A/B 는 무시. 바깥 차선으로 옮기는 것은 objavoid 가 `/lane/change` 로
+- `/lane/change` (+1/-1) 를 받으면 추적 차선을 옆으로 옮김 (objavoid: 6번 장애물, 7번 갈림길)
+- `/lane/offset` (m, + 왼쪽) 을 받으면 경로를 옆으로 옮김 (parking: 회전 전 왼쪽으로 붙기)
 - 정지선/횡단보도/주차선/마름모까지 **앞바퀴 기준 거리**를 계산해 미션 노드에 제공
 
 ## controller_node
 Pure Pursuit, lookahead `Ld = lookahead_base + lookahead_gain * v` (속도 비례).
-속도 = `min(v_max, sqrt(a_lat_max / κ_max))` (경로 전체 최대 곡률) × 헤딩 오차 감속. `/yolo/no_speed_limit` 이면 `v_boost`.
+속도 = `min(v_max, sqrt(a_lat_max / κ_max))` (경로 전체 최대 곡률) × 헤딩 오차 감속. 코스 3번 자유 속도 구간(`boost_stages`)이면 `v_boost` (`/yolo/no_speed_limit` 표지도 동작).
 가속만 제한, 감속은 즉시. 차선을 놓치면 `lost_hold_sec` 동안 직전 조향으로 서행 후 정지.
 
 ## 캘리브레이션 (아이폰 16 사용)
@@ -45,7 +47,9 @@ python3 calibrate_ground_phone.py --calib ../src/autorace_lane/config/camera_cal
 
 합성 테스트 (`tools/test_phone_tools.py`): 실측 자세(높이 11.5cm, 57°)의 어안 카메라에서 바닥 매핑 오차 1cm 이내.
 
-BEV 앞쪽 범위(`x_max`)를 늘릴수록 lookahead 를 길게 잡을 수 있어 고속에 유리합니다 → 카메라를 높이고 덜 숙이는 것이 좋습니다.
+카메라는 **40° 로 고정** (표지판·신호등도 보임). 각도를 바꿨으면 바닥 캘리브레이션을 다시 하고 `calib_file` 을 바꾸세요.
+카메라 설정(`calib_file`, `cam_x`, `cam_h`, `pitch_deg`, `hfov_deg`)은 `lane.yaml` 맨 위 `/**` 블록 → cone_node 도 같이 씁니다.
+BEV 앞쪽 범위(`x_max`, 지금 1.5 m)를 늘릴수록 lookahead 를 길게 잡을 수 있어 고속에 유리하지만 멀수록 오차가 커집니다.
 
 ## 빌드
 

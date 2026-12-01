@@ -6,6 +6,7 @@
   /encoder/speed        std_msgs/Float32 (m/s) → lookahead
   /encoder/distance     std_msgs/Float64
   /yolo/no_speed_limit  std_msgs/Bool → boost_distance 동안 v_boost
+  /course/stage         std_msgs/Int8 → boost_stages (3번 자유 속도 구간) 동안 v_boost
 출력
   /mission/lane         ackermann_msgs/AckermannDriveStamped (speed m/s, steering_angle rad, + 왼쪽)
 """
@@ -18,7 +19,7 @@ from ackermann_msgs.msg import AckermannDriveStamped
 from nav_msgs.msg import Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64
+from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
 
 from .control_core import ControlParams, LaneController
 from .lane_core import T_HEADING, T_VALID
@@ -34,6 +35,8 @@ class ControllerNode(Node):
         self.ctrl = LaneController(cp)
         self.boost_distance = float(self.declare_parameter('boost_distance', 3.0).value)
         self.input_timeout = float(self.declare_parameter('input_timeout', 0.3).value)
+        self.boost_stages = [int(x) for x in self.declare_parameter('boost_stages', [3]).value]
+        self.stage = -1
 
         self.path = None
         self.speed = 0.0
@@ -48,6 +51,7 @@ class ControllerNode(Node):
         self.create_subscription(Float32, '/encoder/speed', self.on_speed, 10)
         self.create_subscription(Float64, '/encoder/distance', self.on_distance, 10)
         self.create_subscription(Bool, '/yolo/no_speed_limit', self.on_boost, 10)
+        self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.create_timer(0.05, self.watchdog)
 
     def on_speed(self, msg):
@@ -78,7 +82,7 @@ class ControllerNode(Node):
     def publish(self, now, valid, heading):
         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
         self.last_t = now
-        boost = self.distance < self.boost_until
+        boost = self.distance < self.boost_until or self.stage in self.boost_stages
         v, steer, _ = self.ctrl.step(now, dt, valid, self.path if valid else None,
                                      heading, self.speed, boost)
         m = AckermannDriveStamped()

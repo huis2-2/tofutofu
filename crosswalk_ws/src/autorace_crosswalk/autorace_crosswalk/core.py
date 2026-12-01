@@ -56,9 +56,10 @@ class CrosswalkMission:
     WAIT, APPROACH, HOLD, PASS, DONE = 'WAIT', 'APPROACH', 'HOLD', 'PASS', 'DONE'
 
     def __init__(self, stop: StopAtLine, trigger_dist=1.0, hold_sec=3.5, stop_speed=0.02,
-                 pass_distance=0.8, max_count=1, signal_ignore_sec=4.0):
+                 pass_distance=0.8, max_count=1, signal_ignore_sec=4.0, min_trigger=0.15):
         self.stop = stop
         self.trigger_dist = trigger_dist
+        self.min_trigger = min_trigger
         self.hold_sec = hold_sec
         self.stop_speed = stop_speed
         self.pass_distance = pass_distance
@@ -73,12 +74,13 @@ class CrosswalkMission:
     def on_signal(self, t):
         self.last_signal_t = t
 
-    def step(self, t, s, v_meas, crosswalk_dist, v_lane):
-        """반환: 명령 속도 (None = 이 미션 비활성, lane 에 맡김)."""
+    def step(self, t, s, v_meas, crosswalk_dist, v_lane, allowed=True):
+        """v_lane: 기준 속도 (서행 중이면 서행 속도). allowed: 코스 구간상 시작 가능.
+        반환: 명령 속도 (None = 이 미션 비활성, lane 에 맡김)."""
         if self.state == self.WAIT:
             near_signal = t - self.last_signal_t < self.signal_ignore_sec
-            if (self.count < self.max_count or self.max_count <= 0) and not near_signal \
-                    and 0 <= crosswalk_dist <= self.trigger_dist:
+            if allowed and (self.count < self.max_count or self.max_count <= 0) and not near_signal \
+                    and self.min_trigger <= crosswalk_dist <= self.trigger_dist:
                 self.state = self.APPROACH
                 self.stop.reset()
             else:

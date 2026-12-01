@@ -3,20 +3,21 @@
 > **처음이면 [docs/GUIDE.md](docs/GUIDE.md) 부터** — 젯슨 준비, 매일 하는 순서(pull → 주행 → 업로드 → 커밋 → 태그), 지금 할 일 순서가 한 장에 있습니다.
 
 Jetson Orin Nano · ROS 2 Jazzy · RC카 (서보 + ESC + 엔코더) · USB 카메라 · RPLIDAR.
-목표: **최대한 빠르게** 1바퀴 + 8개 미션. 구조는 [2026-AutoRace](https://github.com/Minjea31/2026-AutoRace)처럼
+목표: 교수님 규칙(구간 1~11, [docs/architecture.md](docs/architecture.md#교수님-규칙-구간--노드))을 감점 없이 + 빠르게. 구조는 [2026-AutoRace](https://github.com/Minjea31/2026-AutoRace)처럼
 기능별 워크스페이스로 나누고 mux 가 우선순위로 최종 명령을 고릅니다. 토픽·우선순위 명세: [docs/architecture.md](docs/architecture.md)
 
 | 구분 | 워크스페이스 | 담당 |
 |---|---|---|
 | 공통 | [sensor_ws](sensor_ws/) | 카메라(저지연), 엔코더(+속도 m/s·거리), LiDAR |
 | 공통 | [yolo_ws](yolo_ws/) | YOLO11n-seg TensorRT 하나로 차선 마스크 + 표지판/신호등/콘/장애물 |
-| 공통 | [lane_ws](lane_ws/) | 마스크 → 왜곡 보정·BEV → 중앙 경로 → Pure Pursuit (`/mission/lane`), 갈림길 A/B, 지그재그 직진 |
-| 미션 1 | [signal_ws](signal_ws/) | 신호등 정지선 정지·초록 출발 |
-| 미션 3 | [crosswalk_ws](crosswalk_ws/) | 횡단보도 정지 ±5cm, 3초 대기 |
-| 미션 4 | [parking_ws](parking_ws/) | T자 전면 주차 (윗줄 가운데 칸) |
-| 미션 5·6 | [slow_ws](slow_ws/) | 서행 표지·방지턱·마름모·지그재그 서행 |
-| 미션 7 | [objavoid_ws](objavoid_ws/) | LiDAR 로 LIMO 감지 → 점선 쪽 차선 변경 |
-| 미션 8 | [cone_ws](cone_ws/) | LiDAR 콘 사이 주행 (차선 무시) |
+| 공통 | [lane_ws](lane_ws/) | 마스크 → 왜곡 보정·BEV → 중앙 경로 → Pure Pursuit (`/mission/lane`), 3번 자유 속도 boost |
+| 공통 | [course_ws](course_ws/) | 지금 몇 번 구간인지 (`/course/stage`) → 미션은 자기 구간에서만 |
+| 2·4·9 | [slow_ws](slow_ws/) | 서행: 흰 선 넘는 순간 진입 속도의 45% |
+| 5 | [crosswalk_ws](crosswalk_ws/) | 횡단보도 정지선 2 cm 앞 정지, 3초 후 출발 |
+| 6·7 | [objavoid_ws](objavoid_ws/) | 박스 회피 차선 변경 + 갈림길 A/B 바깥 차선으로 |
+| 8 | [cone_ws](cone_ws/) | 차선 무시, S자 콘 사이 (카메라 + LiDAR 퓨전) |
+| 9·10 | [signal_ws](signal_ws/) | 신호등 정지선 항상 정지 → 초록 출발 |
+| 11 | [parking_ws](parking_ws/) | '주차' 칸(윗줄 가운데) 전면 주차 |
 | 공통 | [mux_ws](mux_ws/) | 미션 우선순위 → `/drive/cmd` |
 | 공통 | [drive_ws](drive_ws/) | PCA9685 서보/ESC + 엔코더 속도 PID |
 | 실행 | [bringup_ws](bringup_ws/) | 전체 launch + rosbag 기록 |
@@ -29,6 +30,7 @@ pip install ultralytics Jetson.GPIO
 cd ~/tofutofu && ./build_all.sh
 source source_all_ws.bash
 ros2 launch autorace_bringup autorace.launch.py     # 주행 + rosbag 기록
+# 대회: wait_start:=true 로 미리 띄워 두고, 차를 출발선에 내려놓은 뒤 ./tools/start.sh (5초 안에 출발)
 ./tools/upload_bag.sh --all                         # 주행 후: 검사 + GitHub 업로드
 ```
 
@@ -40,14 +42,18 @@ ros2 launch autorace_bringup autorace.launch.py     # 주행 + rosbag 기록
 | ~~최대 조향각~~ 좌 20° / 우 23°, ~~축거~~ 0.26 m | `drive.yaml`, `lane.yaml`, `parking.yaml`, `cone.yaml` | 반영 완료 |
 | ~~ESC~~ 정지 1680 / 시작 1765 / 최고 1950 | `drive.yaml`, `drive_record.py` | 반영 완료. `kff` 는 `open_loop: true` 로 시험 |
 | 카메라 렌즈·바닥 캘리브레이션 (어안) | `lane.yaml` `calib_file` | 아이폰 16 화면으로: [lane_ws/README.md](lane_ws/README.md) 캘리브레이션 절 |
+| 카메라 40° 고정 → 바닥 캘리브레이션 다시 | `lane.yaml` `/**` 블록 `calib_file` | 각도 바꾸면 매번 |
 | LiDAR 방향 (`lidar_yaw`) | `objavoid.yaml`, `cone.yaml` | rviz 로 `/scan` 확인 (위치는 앞바퀴 축 위로 반영) |
-| 주차 칸 폭 | `parking.yaml` `slot_width` | 트랙에서 실측 |
+| 차선 폭 (도면 500 mm) | `lane.yaml`, `objavoid.yaml` `lane_width` | 트랙에서 실측 |
+| 정지선 → 횡단보도 줄무늬 간격 | `crosswalk.yaml`, `signal.yaml` `stopline_gap` | 트랙에서 실측 (정지 위치 기준이라 중요) |
+| 차 앞/뒤 끝 (뒷바퀴 축 기준), 주차 칸 치수 | `parking.yaml` `car_front`, `car_rear`, `slot_*` | 줄자. 시작 로그 `주차 기하` 의 앞 여유 확인 |
+| 구간 길이 (fallback) | `course.yaml` `max_stage_dist` | 트랙에서 실측 |
 
 ## 만드는 순서
 1. drive_node + 엔코더 속도 PID (`missions:=false`, 차를 띄워 놓고 먼저 시험)
 2. yolo_node → lane_node → controller_node 로 트랙 주행
 3. 최고속 튜닝 (`lane.yaml` 의 `v_max`, `a_lat_max`, lookahead)
-4. 미션 (배점 큰 것부터: 신호등·서행 유도선·라바콘·주차)
+4. 미션 (배점 큰 것부터: 장애물·라바콘 15, 서행·횡단보도·갈림길·신호등·주차 10). 구간 하나만: `start_stage:=8`
 
 ## 데이터
 - `drive_record.py`: 키보드/조이스틱 수동 주행 + 녹화 (이 스크립트가 카메라를 직접 열기 때문에 camera_node 와 동시 실행 X)

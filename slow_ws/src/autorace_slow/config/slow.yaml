@@ -1,11 +1,15 @@
 slow_node:
   ros__parameters:
-    ratio: 0.45            # lane 속도의 45% (40~50%)
+    ratio: 0.45            # 흰 선 통과 순간 속도의 45% (규칙: 50%, 육안 판정이라 여유)
     max_speed: 0.45        # 서행 상한 m/s
-    min_speed: 0.15        # 방지턱에서 멈추지 않도록
-    hold_distance: 1.2     # 표지/마름모 후 서행 거리 (방지턱 통과까지)
-    zigzag_hold_distance: 0.4
-    diamond_trigger_dist: 0.8
-    use_diamond: true
+    min_speed: 0.15        # 방지턱/지그재그에서 멈추지 않도록
+    line_to_marker: 0.10   # 흰 선 → 마름모 (도면 약 10 cm). 선을 못 봤을 때만 사용
+    match_window: 0.6      # 마름모 앞 이 거리 안의 선만 서행 시작선으로 인정
+    arm_distance: 2.5      # 마름모/글씨를 본 뒤 이 거리 안에 선을 못 넘으면 취소
+    until_line_min: 0.6    # 2번: 시작 후 이 거리 이후에 넘는 흰 선 = 3번 시작선 → 서행 끝
+    until_line_max: 3.0    # 2번: 그 선을 못 봐도 이 거리 후 끝 (도면 2번 구간 약 2.3 m, TODO 실측)
+    handoff_max: 4.0       # 4·9번: 코스 정보 없을 때 서행 최대 거리
+    use_sign: true         # /yolo/slow_sign (노면 '서행/천천히' 글씨 = slow 클래스) 도 준비 신호로
     use_zigzag: true
+    stages: [1, 2, 3, 4, 7, 8, 9, 10]   # 이 구간에서만 새로 시작 (서행 중에는 끝 조건까지 유지). 10 = 신호 미션이 먼저 걸려도 9번 선에서 서행
     lane_timeout: 0.3

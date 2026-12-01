@@ -28,3 +28,27 @@ def test_no_change_over_yellow():
 def test_scan_conversion():
     pts = scan_to_points([1.0], 0.0, 0.01, lidar_x=0.2, lidar_yaw=0.0)
     assert np.allclose(pts, [[1.2, 0.0]])
+
+
+def test_fork_moves_to_outer_lane_on_sign_side():
+    oa = ObjAvoid()
+    oa.on_fork(+1, 0.0)                       # A → 왼쪽
+    empty = np.zeros((0, 2))
+    v, change = oa.step(0.0, empty, True, True, 1.0, course_known=True)
+    assert v is None and change == 1          # 가운데 차선(왼쪽 점선) → 왼쪽으로
+    v, change = oa.step(0.3, empty, True, True, 1.0, course_known=True)
+    assert change == 0                        # cooldown
+    v, change = oa.step(1.0, empty, False, True, 1.0, course_known=True)
+    assert change == 0                        # 왼쪽이 실선 = 바깥 차선 도착
+
+
+def test_blocked_prefers_fork_side():
+    oa = ObjAvoid(prefer=1)
+    oa.on_fork(-1, 0.0)                       # B → 오른쪽
+    v, change = oa.step(0.0, box(0.8, 0.0), True, True, 1.0, course_known=True)
+    assert change == -1
+
+
+def test_not_allowed_outside_stage():
+    oa = ObjAvoid(require_yolo=False)
+    assert oa.step(0.0, box(0.8, 0.0), True, True, 1.0, allowed=False) == (None, 0)

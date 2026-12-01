@@ -31,7 +31,9 @@ git pull
 ros2 launch autorace_bringup autorace.launch.py                       # 주행 + 기록
 ros2 launch autorace_bringup autorace.launch.py drive:=false debug:=true   # 바퀴 출력 없이 인식만 확인
 ros2 launch autorace_bringup autorace.launch.py missions:=false       # 차선 주행만 (속도 튜닝)
+ros2 launch autorace_bringup autorace.launch.py start_stage:=8        # 8번(라바콘) 구간부터 시험
 ```
+지금 구간 확인: `ros2 topic echo /course/name`
 화면 확인 (다른 터미널): `rqt_image_view /yolo/debug/compressed`, `rqt_image_view /lane/debug`
 
 ### 3) 주행 끝: 기록 검사 + 업로드
@@ -57,6 +59,11 @@ git push origin good-1126-lap32
 - 보는 곳: https://github.com/huis2-2/tofutofu/tags
 - 그 버전으로 돌아가기: `git checkout good-1126-lap32 && ./build_all.sh` (최신으로: `git checkout main`)
 - **대회 당일**: 마지막으로 잘 달린 태그로 체크아웃해 두고 출전
+- **출발 (규칙 1번: 내려놓고 5초 안에)**: 모델 로딩이 오래 걸리므로 미리 띄워 둔다
+  ```bash
+  ros2 launch autorace_bringup autorace.launch.py wait_start:=true   # 로그에 'YOLO 시작' 뜰 때까지 기다림
+  ./tools/start.sh                                                    # 차를 출발선에 내려놓은 뒤 바로
+  ```
 
 ---
 
@@ -64,14 +71,15 @@ git push origin good-1126-lap32
 
 | 순서 | 할 일 | 자세히 |
 |---|---|---|
-| 1 | 카메라 각도·위치 **최종 고정** | — |
+| 1 | 카메라 **40°** 로 최종 고정 | `lane.yaml` `pitch_deg: 40` |
 | 2 | 아이폰 캘리브레이션 (렌즈 왜곡 → 바닥 매핑) | [lane_ws/README.md](../lane_ws/README.md) 캘리브레이션 절, 패턴: `lane_ws/tools/phone_patterns/` |
 | 3 | 지금 모델(best.pt) 엔진 변환 → `drive:=false debug:=true` 로 인식 확인 + 기록 | [training_guide.md](training_guide.md) ② |
 | 4 | 안 되는 장면 + 부족한 클래스 데이터 추가, 라벨링 | [training_guide.md](training_guide.md) ③ |
 | 5 | Roboflow 새 version (resize X, 좌우 뒤집기 X) → Colab 재학습 (`fliplr=0`) | [training_guide.md](training_guide.md) ④ |
 | 6 | drive_node 속도 PID 튜닝 (`open_loop: true` 로 `kff` 먼저) | [drive_ws/README.md](../drive_ws/README.md) |
 | 7 | 차선 주행 → 최고속 튜닝 (`lane.yaml` `v_max`, `a_lat_max`) | [lane_ws/README.md](../lane_ws/README.md) |
-| 8 | 미션 붙이기 (배점 큰 것부터: 신호등·서행 유도선·라바콘·주차) | 각 `*_ws/README.md` |
+| 8 | 트랙 실측값 넣기: 차선 폭, `stopline_gap`, 차 앞/뒤 끝, 주차 칸, 구간 길이 | [README.md](../README.md) 처음 할 일 표 |
+| 9 | 구간별 시험 (`start_stage:=N`): 장애물·라바콘(15점) → 서행·횡단보도·신호등 → 갈림길 → 주차 | 각 `*_ws/README.md`, [course_ws](../course_ws/README.md) |
 
 ---
 
@@ -85,5 +93,6 @@ git push origin good-1126-lap32
 | 차가 안 멈춘다 | `ros2 topic pub --once /drive/estop std_msgs/Bool "{data: true}"` 또는 RC 조종기로 |
 | 어떤 미션이 제어 중인지 | `ros2 topic echo /mux/active_source` |
 | 미션 하나만 끄고 시험 | `mux_ws/src/autorace_mux/config/mux.yaml` 의 `disabled_sources: ['cone']` |
+| 미션이 안 걸린다 / 엉뚱한 데서 걸린다 | `ros2 topic echo /course/name` → 구간이 틀렸으면 `ros2 topic pub --once /course/set_stage std_msgs/Int8 "{data: N}"`. 구간 넘김 조건은 [course_ws](../course_ws/README.md) |
 
 더 자세한 규칙: [git_workflow.md](git_workflow.md) · 노드·토픽 구조: [architecture.md](architecture.md)
