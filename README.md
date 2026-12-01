@@ -45,7 +45,7 @@ ros2 launch autorace_bringup autorace.launch.py     # 주행 + rosbag 기록
 | 카메라 40° 고정 → 바닥 캘리브레이션 다시 | `lane.yaml` `/**` 블록 `calib_file` | 각도 바꾸면 매번 |
 | LiDAR 방향 (`lidar_yaw`) | `objavoid.yaml`, `cone.yaml` | rviz 로 `/scan` 확인 (위치는 앞바퀴 축 위로 반영) |
 | 차선 폭 (도면 500 mm) | `lane.yaml`, `objavoid.yaml` `lane_width` | 트랙에서 실측 |
-| 정지선 → 횡단보도 줄무늬 간격 | `crosswalk.yaml`, `signal.yaml` `stopline_gap` | 트랙에서 실측 (정지 위치 기준이라 중요) |
+| ~~정지선 → 횡단보도 줄무늬~~ 0.07 m (정지선 30 + 간격 40 mm) | `crosswalk.yaml`, `signal.yaml` `stopline_gap` | 반영 완료 |
 | 차 앞/뒤 끝 (뒷바퀴 축 기준), 주차 칸 치수 | `parking.yaml` `car_front`, `car_rear`, `slot_*` | 줄자. 시작 로그 `주차 기하` 의 앞 여유 확인 |
 | 구간 길이 (fallback) | `course.yaml` `max_stage_dist` | 트랙에서 실측 |
 

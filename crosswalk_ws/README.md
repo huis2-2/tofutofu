@@ -9,7 +9,7 @@
 - 완전 정지(속도 < 0.02) 확인 시점부터 `hold_sec`(3.3초) 후 출발
 
 상태: WAIT → APPROACH → HOLD → PASS → DONE. `/crosswalk/state` 로 확인.
-튜닝: **`stopline_gap` 실측** (정지선 앞 가장자리 → 줄무늬 앞 가장자리), 실제 정지 위치를 재서 `stop_before`, ESC 브레이크에 맞게 `decel`.
+튜닝: `stopline_gap` = 정지선 앞 가장자리 → 줄무늬 앞 가장자리 (도면 30 + 40 = 0.07 m), 실제 정지 위치를 재서 `stop_before`, ESC 브레이크에 맞게 `decel`.
 
 ## 빌드
 

@@ -31,7 +31,7 @@ class SignalNode(Node):
                           creep_dist=float(d('creep_dist', 0.10).value),
                           tolerance=float(d('tolerance', 0.01).value),
                           max_measure=float(d('max_measure', 1.2).value))
-        self.stopline_gap = float(d('stopline_gap', 0.04).value)
+        self.stopline_gap = float(d('stopline_gap', 0.07).value)
         self.use_stop_line = bool(d('use_stop_line', True).value)
         self.mission = SignalMission(
             stop, approach_speed=float(d('approach_speed', 0.35).value),
