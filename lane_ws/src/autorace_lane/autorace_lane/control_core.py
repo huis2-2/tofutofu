@@ -84,6 +84,38 @@ def curve_speed(path, heading, p: ControlParams, v_cap):
     return float(np.clip(v, p.v_min, v_cap)), kappa
 
 
+class SignGate:
+    """표지판 하나를 '코스상 위치 + 주행당 횟수'로 거른다 (오검출 방지).
+
+    - stages: 이 코스 구간(course_ws /course/stage)에서만 받음
+    - max_uses: 주행 한 번에 몇 번 (같은 표지를 여러 프레임 보는 건 merge_distance 안이면 한 번으로 침)
+    - require_course: 코스 구간을 모르면(코스 노드 없음, missions:=false) 무시
+    """
+
+    def __init__(self, stages=(), max_uses=1, require_course=True, merge_distance=2.0):
+        self.stages = tuple(stages)
+        self.max_uses = max_uses
+        self.require_course = require_course
+        self.merge_distance = merge_distance
+        self.uses = 0
+        self.last_s = None
+
+    def accept(self, stage, s):
+        if stage < 0:
+            if self.require_course:
+                return False
+        elif self.stages and stage not in self.stages:
+            return False
+        if self.last_s is not None and s - self.last_s < self.merge_distance:
+            self.last_s = s          # 같은 표지를 계속 보는 중
+            return True
+        if self.max_uses > 0 and self.uses >= self.max_uses:
+            return False
+        self.uses += 1
+        self.last_s = s
+        return True
+
+
 class LaneController:
 
     def __init__(self, params=None):

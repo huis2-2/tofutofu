@@ -19,6 +19,26 @@
 | 11 | 주차 | 신호등 PASS → parking 자동 시작 |
 | 12 | 완료 | `/parking/state` PARKED |
 
+## 인식 결과를 코스 위치로 거르기 (오검출 방지)
+
+미션 위치가 고정이라, 각 표지판·노면 표시는 **그 구간에서만, 정해진 횟수만** 받습니다.
+
+| 인식 | 받는 구간 | 횟수 | 설정 |
+|---|---|---|---|
+| 마름모 / 노면 `slow` / 지그재그 (서행 준비) | 1~4, 7~10 | 서행 구간마다 (2·4·9번) | `slow.yaml` `stages` |
+| 횡단보도 줄무늬 (3초 정지) | 3~5 | 1번 | `crosswalk.yaml` `stages`, `max_count` |
+| 신호등 / 신호등 앞 정지선 | 8~10 | 1번 | `signal.yaml` `stages`, `line_trigger_stages`, `max_count` |
+| `Go_A` / `Go_B` | 5~7 | 그 구간 동안 | `lane.yaml` `fork_stages`, `objavoid.yaml` `fork_stages` |
+| 장애물 박스 (LiDAR) | 5~7 | 그 구간 동안 | `objavoid.yaml` `stages` |
+| 라바콘 | 7~8 | 그 구간 동안 | `cone.yaml` `stages` |
+| P 표지 (주차 보조) | 10~11 | 1번 (11번이 되면 자동 시작) | `parking.yaml` `sign_stages`, `arm_stages` |
+| `no_speed_limit` (가속) | 2~3 | 1번. 코스 정보 없으면(`missions:=false`) 무시 | `lane.yaml` `sign_boost_*` |
+
+- 같은 표지를 여러 프레임 보는 건 한 번으로 칩니다
+- 구간 밖에서 보이면 로그에 `무시` 로 남습니다 (예: `no_speed_limit 표지 무시 (구간 1, 사용 0회)`)
+
+## 구간 넘김
+
 - 앞으로만 진행. 이벤트를 놓쳐도 한두 구간 건너뛰기를 허용하고, 구간마다 `max_stage_dist` (m) 를 넘으면 다음 구간으로 (fallback)
 - 미션별 구간: 각 `config/*.yaml` 의 `stages`
 - 한 구간만 시험: `ros2 launch autorace_bringup autorace.launch.py start_stage:=8` 또는

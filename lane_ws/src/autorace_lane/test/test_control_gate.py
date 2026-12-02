@@ -1,0 +1,16 @@
+from autorace_lane.control_core import SignGate
+
+
+def test_sign_only_in_its_zone_and_once():
+    g = SignGate(stages=[2, 3], max_uses=1)
+    assert not g.accept(-1, 0.0)        # 코스 모름 (missions:=false) → 무시
+    assert not g.accept(1, 0.5)         # 출발 구간 → 무시
+    assert g.accept(3, 5.0)             # 3번 구간 → 인정
+    assert g.accept(3, 5.3)             # 같은 표지 계속 보는 중
+    assert not g.accept(3, 9.0)         # 같은 주행에서 두 번째 → 무시
+    assert not g.accept(8, 30.0)        # 다른 구간 → 무시
+
+
+def test_sign_without_course_when_allowed():
+    g = SignGate(stages=[2, 3], max_uses=0, require_course=False)
+    assert g.accept(-1, 0.0) and g.accept(-1, 10.0)

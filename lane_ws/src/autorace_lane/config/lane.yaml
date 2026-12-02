@@ -50,6 +50,9 @@ controller_node:
     v_min: 0.35            # m/s 커브·헤딩 감속의 하한 (≈ 1807 µs)
     v_boost: 1.6           # m/s 3번 자유 속도 구간 (≈ 1957 → 상한 1950 µs 에 걸림. kff 실측 후 다시 보기)
     boost_distance: 3.0    # m. no_speed_limit 표지 후 boost 유지 거리
+    sign_boost_stages: [2, 3]     # no_speed_limit 표지는 2번 서행 뒤 ~ 3번 자유 속도 구간에서만 인정
+    sign_boost_max: 1             # 주행 한 번에 1번만 (같은 표지를 여러 프레임 보는 건 한 번으로)
+    sign_boost_need_course: true  # 코스 구간을 모르면(missions:=false) 표지 무시 → 오검출로 튀는 것 방지
     boost_stages: [3]      # 3번 자유 속도 구간에서 v_boost (곡선은 a_lat_max 가 알아서 감속)
     a_lat_max: 1.0         # m/s² 커브 횡가속도 한계 → 커브 속도 = √(a_lat_max × 반지름)
                            #   (1.6 → 1.0) R0.6 커브에서 약 0.77 m/s (≈ 1857 µs)

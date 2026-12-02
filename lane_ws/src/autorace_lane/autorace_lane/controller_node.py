@@ -6,6 +6,7 @@
   /encoder/speed        std_msgs/Float32 (m/s) → lookahead
   /encoder/distance     std_msgs/Float64
   /yolo/no_speed_limit  std_msgs/Bool → boost_distance 동안 v_boost
+                        (sign_boost_stages 구간에서만, 주행당 sign_boost_max 번. 코스 정보 없으면 무시)
   /course/stage         std_msgs/Int8 → boost_stages (3번 자유 속도 구간) 동안 v_boost
 출력
   /mission/lane         ackermann_msgs/AckermannDriveStamped (speed m/s, steering_angle rad, + 왼쪽)
@@ -21,7 +22,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
 
-from .control_core import ControlParams, LaneController
+from .control_core import ControlParams, LaneController, SignGate
 from .lane_core import T_HEADING, T_VALID
 
 
@@ -37,6 +38,11 @@ class ControllerNode(Node):
         self.input_timeout = float(self.declare_parameter('input_timeout', 0.3).value)
         self.boost_stages = [int(x) for x in self.declare_parameter('boost_stages', [3]).value]
         self.stage = -1
+        d = self.declare_parameter
+        self.sign_gate = SignGate(
+            stages=[int(x) for x in d('sign_boost_stages', [2, 3]).value],
+            max_uses=int(d('sign_boost_max', 1).value),
+            require_course=bool(d('sign_boost_need_course', True).value))
 
         self.path = None
         self.speed = 0.0
@@ -61,8 +67,16 @@ class ControllerNode(Node):
         self.distance = msg.data
 
     def on_boost(self, msg):
-        if msg.data:
+        if not msg.data:
+            return
+        first = self.sign_gate.last_s is None or self.distance - self.sign_gate.last_s >= self.sign_gate.merge_distance
+        if self.sign_gate.accept(self.stage, self.distance):
+            if first:
+                self.get_logger().info(f'no_speed_limit 표지 → {self.boost_distance:.1f} m 가속 (구간 {self.stage})')
             self.boost_until = self.distance + self.boost_distance
+        elif first:
+            self.get_logger().info(f'no_speed_limit 표지 무시 (구간 {self.stage}, 사용 {self.sign_gate.uses}회)',
+                                   throttle_duration_sec=2.0)
 
     def on_path(self, msg):
         self.path = np.array([[p.pose.position.x, p.pose.position.y] for p in msg.poses])
