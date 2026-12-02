@@ -41,8 +41,9 @@ ros2 launch autorace_bringup autorace.launch.py     # 주행 + rosbag 기록
 | ~~엔코더~~ 0.00412 m/pulse, 방향 = ESC 명령 | `sensors.yaml` | 반영 완료 |
 | ~~최대 조향각~~ 좌 20° / 우 23°, ~~축거~~ 0.26 m | `drive.yaml`, `lane.yaml`, `parking.yaml`, `cone.yaml` | 반영 완료 |
 | ~~ESC~~ 정지 1680 / 시작 1765 / 최고 1950 | `drive.yaml`, `drive_record.py` | 반영 완료. `kff` 는 `open_loop: true` 로 시험 |
-| 카메라 렌즈·바닥 캘리브레이션 (어안) | `lane.yaml` `calib_file` | 아이폰 16 화면으로: [lane_ws/README.md](lane_ws/README.md) 캘리브레이션 절 |
-| 카메라 40° 고정 → 바닥 캘리브레이션 다시 | `lane.yaml` `/**` 블록 `calib_file` | 각도 바꾸면 매번 |
+| ~~카메라 렌즈 캘리브레이션 (어안)~~ | `camera_calib.yaml` K, D | 반영 완료 (11-26) |
+| ~~카메라 40° 고정 → 바닥 캘리브레이션~~ | `camera_calib.yaml` H, `lane.yaml` `/**` 블록 `calib_file` | 반영 완료 (12-02). 카메라 각도를 바꾸면 다시: [lane_ws/README.md](lane_ws/README.md) 캘리브레이션 절 |
+| ~~LiDAR 통신 속도~~ C1 460800 | `sensors.yaml` | 반영 완료 (12-01) |
 | LiDAR 방향 (`lidar_yaw`) | `objavoid.yaml`, `cone.yaml` | rviz 로 `/scan` 확인 (위치는 앞바퀴 축 위로 반영) |
 | 차선 폭 (도면 500 mm) | `lane.yaml`, `objavoid.yaml` `lane_width` | 트랙에서 실측 |
 | ~~정지선 → 횡단보도 줄무늬~~ 0.07 m (정지선 30 + 간격 40 mm) | `crosswalk.yaml`, `signal.yaml` `stopline_gap` | 반영 완료 |

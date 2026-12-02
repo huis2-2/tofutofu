@@ -71,14 +71,14 @@ git push origin good-1126-lap32
 
 | 순서 | 할 일 | 자세히 |
 |---|---|---|
-| 1 | 카메라 **40°** 로 최종 고정 | `lane.yaml` `pitch_deg: 40` |
-| 2 | 아이폰 캘리브레이션 (렌즈 왜곡 → 바닥 매핑) | [lane_ws/README.md](../lane_ws/README.md) 캘리브레이션 절, 패턴: `lane_ws/tools/phone_patterns/` |
-| 3 | 지금 모델(best.pt) 엔진 변환 → `drive:=false debug:=true` 로 인식 확인 + 기록 | [training_guide.md](training_guide.md) ② |
-| 4 | 안 되는 장면 + 부족한 클래스 데이터 추가, 라벨링 | [training_guide.md](training_guide.md) ③ |
-| 5 | Roboflow 새 version (resize X, 좌우 뒤집기 X) → Colab 재학습 (`fliplr=0`) | [training_guide.md](training_guide.md) ④ |
+| ~~1~~ | ~~카메라 **40°** 로 최종 고정~~ ✅ | `lane.yaml` `pitch_deg: 40` |
+| ~~2~~ | ~~아이폰 캘리브레이션 (렌즈 왜곡 → 바닥 매핑)~~ ✅ 12-02 | [lane_ws/README.md](../lane_ws/README.md) 캘리브레이션 절, 패턴: `lane_ws/tools/phone_patterns/` |
+| 3 | v7 모델 엔진 변환 (`./yolo_ws/train/export_engine.sh`) → `drive:=false debug:=true` 로 인식 확인 + 기록 | [training_guide.md](training_guide.md) ② |
+| ~~4~~ | ~~안 되는 장면 + 부족한 클래스 데이터 추가, 라벨링~~ ✅ v7 (`parking_obstacle` 포함). 실차 확인 후 부족하면 다시 | [training_guide.md](training_guide.md) ③ |
+| ~~5~~ | ~~Roboflow 새 version (resize X, 좌우 뒤집기 X) → Colab 재학습 (`fliplr=0`)~~ ✅ v7 12-01 (`yolo_ws/model/best.pt`) | [training_guide.md](training_guide.md) ④ |
 | 6 | drive_node 속도 PID 튜닝 (`open_loop: true` 로 `kff` 먼저) | [drive_ws/README.md](../drive_ws/README.md) |
 | 7 | 차선 주행 → 최고속 튜닝 (`lane.yaml` `v_max`, `a_lat_max`) | [lane_ws/README.md](../lane_ws/README.md) |
-| 8 | 트랙 실측값 넣기: 차선 폭, `stopline_gap`, 차 앞/뒤 끝, 주차 칸, 구간 길이 | [README.md](../README.md) 처음 할 일 표 |
+| 8 | 트랙 실측값 넣기: 차선 폭, ~~`stopline_gap`~~ ✅, 차 앞/뒤 끝, 주차 칸, 구간 길이 | [README.md](../README.md) 처음 할 일 표 |
 | 9 | 구간별 시험 (`start_stage:=N`): 장애물·라바콘(15점) → 서행·횡단보도·신호등 → 갈림길 → 주차 | 각 `*_ws/README.md`, [course_ws](../course_ws/README.md) |
 
 ---
