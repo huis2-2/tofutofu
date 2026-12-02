@@ -42,6 +42,54 @@ rqt_image_view /lane/debug
 | 표지판 | 노면 서행 글씨(`slow`)·마름모·콘·장애물 박스·갈림길 A/B 를 미션 전에 충분히 먼 거리에서 |
 | 속도 | 노드 로그 `YOLO 평균 ms` ≤ 33 ms (30 fps) |
 
+## 클래스 사전: 무엇을 라벨링하고 어느 코드가 쓰나 (v7, 19개)
+
+YOLO 출력은 두 갈래입니다.
+- **노면 표시 7개** → 마스크 `/yolo/lane_mask` → `lane_node` 가 바닥 좌표로 바꿔서 경로·거리 계산
+- **물체 12개** → 박스 `/yolo/detections` + `/yolo/*` 토픽 → 각 미션 노드
+
+클래스 이름 → 코드 이름 변환(`Dashed_line` → `dashed_line`, `Go_A` → `go_a`, `Parking` → `parking`)과
+마스크 값·박스 번호는 [classes.py](../yolo_ws/src/autorace_yolo/autorace_yolo/classes.py) 에 있습니다.
+
+### 노면 표시 (마스크 → `lane_ws/.../lane_core.py`)
+
+| 클래스 | 무엇 | 어디에 쓰이나 | 라벨링 주의 |
+|---|---|---|---|
+| `yellow_line` | 노란 실선 (트랙 가장자리) | **lane_node**: 좌우 경계 → 중앙 경로 → 조향 | 화면 끝에 잘린 것까지 전부, 테두리를 따라 얇게 |
+| `Dashed_line` | 3차선 구간의 흰 점선 | **lane_node**: 경계 + 점선 비율 → **objavoid**: 점선 쪽으로만 차선 변경 (6번 장애물, 7번 갈림길) | 조각마다 따로 |
+| `zigzag_line` | 4번 구간 지그재그 선 | **lane_node**: 이 경계는 직선으로 맞춰 직진 유지 + `/lane/zigzag` → **slow**: 서행 준비 신호 | 노란 실선과 확실히 구분 |
+| `horizontal_line` | 가로 흰 선 (구간 시작선, 정지선) | **slow**: 이 선을 넘는 순간 서행 시작 (2·4·9번), 2번은 다음 선(3번 시작선)에서 끝 / **crosswalk·signal**: 정지선 위치 보정 (±6 cm) | 구간 시작선·정지선 모두 이 클래스 |
+| `cross_walk` | 횡단보도 줄무늬 | **crosswalk** (5번)·**signal** (10번): 줄무늬가 1 m 안에 보이면 시작, 정지 기준 = 줄무늬 앞 가장자리 − `stopline_gap`(7 cm) | **줄무늬 덩어리만**. 정지선은 넣지 않기 (정지선 = `horizontal_line`) |
+| `parking_line` | 주차 칸 선 | **parking**: 오른쪽에 처음 보이는 주차선 → 칸 위치 계산 | 칸 선 전부 |
+| `diamond` | 노면 마름모 (2·4·9번) | **slow**: 서행 준비 + 흰 선을 못 봤을 때 마름모 − 10 cm 에서 서행 시작 | |
+
+### 표지판·물체 (박스 → 미션 노드)
+
+| 클래스 | 무엇 | 토픽 | 어디에 쓰이나 |
+|---|---|---|---|
+| `slow` | 노면 "서행/천천히" 글씨 | `/yolo/slow_sign` | **slow**: 서행 준비 신호 (마름모와 같은 역할) |
+| `slow_down` | 방지턱/서행 표지판 | `/yolo/detections` 만 | **안 씀** (노면 글씨·마름모가 더 정확) |
+| `Go_A` / `Go_B` | 갈림길 표지판 | `/yolo/LR_sign` (+1 / −1) | **objavoid**: 그 방향 바깥 차선으로 변경 / **lane_node**: 그쪽 경계만 추종 / **course**: 7번 구간으로 |
+| `red_light` / `yellow_light` / `green_light` | 신호등 | `/yolo/signal` (0 / 1 / 2) | **signal**: 초록 연속 2번 확인 후 출발, 빨강이 초록보다 우선 |
+| `fixed_obstacle` | 장애물 박스 (6번) | `/yolo/fixed_obstacle` | **objavoid**: 코스 노드 없이 단독 시험할 때만 시작 조건. 대회 주행은 LiDAR 로 회피 |
+| `cone` | 라바콘 | `/yolo/cone` + 박스 좌표 | **cone**: 시작 조건 + **박스 아래쪽 가운데 = 바닥 위치**로 콘 위치 계산 (가장 중요) |
+| `Parking` | P 표지판 | `/yolo/parking_sign` | **parking**: 보조 시작 신호 (기본은 신호등 통과 후 자동 시작) |
+| `parking_obstacle` | 주차 칸 옆·아래 투명 박스 | `/yolo/detections` 만 | 지금은 **안 씀** (주차는 거리 계산으로만 진입) |
+| `no_speed_limit` | 속도 제한 해제 표지 | `/yolo/no_speed_limit` | controller 가속. 교수님 트랙에는 없음 (3번은 코스 구간으로 처리) |
+
+박스 클래스는 `sign_conf`(0.5) 이상, 연속 `confirm_frames`(2) 프레임 보여야 Bool 토픽이 true ([yolo.yaml](../yolo_ws/src/autorace_yolo/config/yolo.yaml)).
+
+### 코드 때문에 꼭 지킬 것
+
+1. **`cone` 박스는 바닥에 딱 맞게**: 박스 아래 끝 = 콘이 바닥에 닿는 점. 아래로 몇 픽셀만 넘쳐도 콘 위치가 수 cm 틀어짐
+2. **`cross_walk` 와 `horizontal_line` 섞지 않기**: 정지 위치가 "줄무늬 앞 가장자리 − 7 cm" 라서 정지선이 줄무늬 라벨에 섞이면 정지 위치가 어긋남
+3. **좌우 뒤집기 증강 계속 끄기** (`Go_A`/`Go_B` 와 좌우 의미가 있는 클래스)
+4. **신호등 옆 방해 모니터 화면은 라벨링하지 않기**
+5. **새 클래스는 `SIGN_NAMES` 맨 뒤에만 추가**: 순서가 바뀌면 cone_node 가 콘 번호(7)를 못 찾음.
+   모델을 바꾸면 `yolo_ws/model/best.names` (yolo_seg.py / drive_collect.py 용) 도 같은 순서로 갱신
+
+빠진 것: 출발선 체커 무늬는 클래스가 없음 (코스 노드가 출발 구간에서 횡단보도 미션을 막고 있어서 지금은 문제없음).
+
 ## ③ 데이터 확충
 
 ```bash
