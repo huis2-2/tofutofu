@@ -25,6 +25,12 @@ class ControlParams:
     heading_speed_gain: float = 0.6  # 헤딩 오차가 크면 감속
     lost_hold_sec: float = 0.4     # 차선 놓치면 이 시간 동안 직전 조향 유지
     lost_speed: float = 0.3
+    # 차선 신뢰: 차선을 다시 잡은 직후나 차선 위치가 갑자기 바뀌면 (엉뚱한 선을 잡았을 수 있음)
+    # trust_frames 동안 연속으로 안정될 때까지 trust_speed 이하로 (그 사이 추정이 바로잡힐 시간)
+    trust_speed: float = 0.5       # m/s. v_boost 이상이면 사실상 끔
+    trust_frames: float = 10.0     # 연속 안정 프레임 수 (약 30 프레임/초 → 0.33 초)
+    jump_lat: float = 0.10         # m. 한 프레임 사이 횡오차 변화가 이보다 크면 '급변'
+    jump_heading: float = 0.30     # rad (17도). 한 프레임 사이 헤딩 변화가 이보다 크면 '급변'
 
 
 def lookahead_point(path, ld):
@@ -123,13 +129,32 @@ class LaneController:
         self.steer = 0.0
         self.speed_cmd = 0.0
         self.last_valid_t = None
+        self.prev_valid = False
+        self.prev_lat = None
+        self.prev_heading = None
+        self.stable = 0
+        self.distrust = ''           # 마지막으로 신뢰를 잃은 이유 ('재획득' / '급변')
 
-    def step(self, t, dt, valid, path, heading, measured_speed, boost=False):
-        """반환: (speed m/s, steering rad, info dict)."""
+    def _trust(self, lat, heading):
+        """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
+        p = self.p
+        if not self.prev_valid:
+            self.stable, self.distrust = 0, '재획득'
+        elif (lat is not None and self.prev_lat is not None and abs(lat - self.prev_lat) > p.jump_lat) \
+                or (self.prev_heading is not None and abs(heading - self.prev_heading) > p.jump_heading):
+            self.stable, self.distrust = 0, '급변'
+        else:
+            self.stable += 1
+        self.prev_valid, self.prev_lat, self.prev_heading = True, lat, heading
+        return self.stable >= p.trust_frames
+
+    def step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None):
+        """lat: 횡오차 (m, /lane/target). 반환: (speed m/s, steering rad, info dict)."""
         p = self.p
         info = {}
         if valid and path is not None and len(path) >= 2:
             self.last_valid_t = t
+            trusted = self._trust(lat, heading)
             want, target, ld = pure_pursuit(path, measured_speed, p)
             lo, hi = steer_limits(p)
             delta = float(np.clip(want, lo, hi))
@@ -140,10 +165,15 @@ class LaneController:
             if sat < 1.0 and p.sat_slowdown > 0:
                 # 필요한 조향각을 못 내면 회전 반경이 모자람 → 감속해서 바깥으로 밀리는 것 줄이기
                 v = max(p.v_min, v * sat ** p.sat_slowdown)
-            info = {'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat}
+            if not trusted:
+                v = min(v, p.trust_speed)
+            info = {'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat,
+                    'trusted': trusted}
         elif self.last_valid_t is not None and t - self.last_valid_t < p.lost_hold_sec:
+            self.prev_valid = False
             v = min(self.speed_cmd, p.lost_speed)
         else:
+            self.prev_valid = False
             v = 0.0
         # 가속만 제한 (감속은 즉시)
         if v > self.speed_cmd:

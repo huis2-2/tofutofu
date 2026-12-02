@@ -23,7 +23,7 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
 
 from .control_core import ControlParams, LaneController, SignGate
-from .lane_core import T_HEADING, T_VALID
+from .lane_core import T_HEADING, T_LAT, T_VALID
 
 
 class ControllerNode(Node):
@@ -38,6 +38,7 @@ class ControllerNode(Node):
         self.input_timeout = float(self.declare_parameter('input_timeout', 0.3).value)
         self.boost_stages = [int(x) for x in self.declare_parameter('boost_stages', [3]).value]
         self.stage = -1
+        self.trusted = None
         d = self.declare_parameter
         self.sign_gate = SignGate(
             stages=[int(x) for x in d('sign_boost_stages', [2, 3]).value],
@@ -86,19 +87,28 @@ class ControllerNode(Node):
         self.last_input = now
         valid = len(msg.data) > T_VALID and msg.data[T_VALID] > 0.5
         heading = msg.data[T_HEADING] if valid else 0.0
-        self.publish(now, valid, heading)
+        lat = msg.data[T_LAT] if valid else None
+        self.publish(now, valid, heading, lat)
 
     def watchdog(self):
         now = time.monotonic()
         if now - self.last_input > self.input_timeout:
             self.publish(now, False, 0.0)  # 마스크가 끊기면 정지 쪽으로
 
-    def publish(self, now, valid, heading):
+    def publish(self, now, valid, heading, lat=None):
         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
         self.last_t = now
         boost = self.distance < self.boost_until or self.stage in self.boost_stages
-        v, steer, _ = self.ctrl.step(now, dt, valid, self.path if valid else None,
-                                     heading, self.speed, boost)
+        v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
+                                        heading, self.speed, boost, lat)
+        trusted = info.get('trusted')
+        if trusted is not None and trusted != self.trusted:
+            if trusted:
+                self.get_logger().info('차선 안정 → 속도 제한 해제')
+            else:
+                self.get_logger().info(f'차선 {self.ctrl.distrust} → {self.ctrl.p.trust_speed:.2f} m/s 이하로 '
+                                       f'(연속 {int(self.ctrl.p.trust_frames)} 프레임 안정될 때까지)')
+            self.trusted = trusted
         m = AckermannDriveStamped()
         m.header.stamp = self.get_clock().now().to_msg()
         m.header.frame_id = 'base_link'

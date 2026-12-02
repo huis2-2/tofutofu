@@ -60,6 +60,12 @@ controller_node:
     heading_speed_gain: 0.6  # 헤딩 오차 감속: 속도 × max(0.3, 1 − 0.6 × |헤딩 rad|)
     lost_hold_sec: 0.4     # s. 차선 놓치면 이 시간 동안 직전 조향 유지
     lost_speed: 0.3        # m/s 그동안 속도 (≈ 1801 µs)
+    # 차선 신뢰 (급발진 방지): 차선을 다시 잡은 직후나 차선 위치가 한 프레임 만에 확 바뀌면
+    # 엉뚱한 선을 잡았을 수 있으니, 연속으로 안정될 때까지 trust_speed 이하로. 끄려면 trust_speed: 3.0
+    trust_speed: 0.5       # m/s 신뢰 못 할 때 속도 상한 (≈ 1825 µs)
+    trust_frames: 10       # 연속 이만큼 안정되면 해제 (약 30 프레임/초 → 0.33 초)
+    jump_lat: 0.10         # m. 한 프레임 사이 횡오차가 이보다 많이 바뀌면 '급변'
+    jump_heading: 0.30     # rad (17°). 한 프레임 사이 헤딩이 이보다 많이 바뀌면 '급변'
     input_timeout: 0.3     # s. 차선 결과가 이 시간 안 오면 정지
 
 # 카메라 설정은 lane_node 와 cone_node(라바콘 박스 → 바닥 좌표)가 같이 쓴다 → /** (모든 노드) 블록
