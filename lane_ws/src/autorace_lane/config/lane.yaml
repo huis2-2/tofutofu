@@ -2,8 +2,7 @@
 /**:
   ros__parameters:
     # 캘리브레이션 파일 (tools/calibrate_camera.py → calibrate_ground.py 결과). 비우면 아래 핀홀 근사
-    # TODO(캘리브레이션) 카메라를 40도로 고정한 뒤 바닥 캘리브레이션 다시 → 그 파일 경로
-    calib_file: ''
+    calib_file: /home/tofu/tofutofu/lane_ws/src/autorace_lane/config/camera_calib.yaml  # K,D + 바닥매핑 H (calibrate_ground_phone.py, 2026-12-01, 40도)
     image_width: 640
     image_height: 480
     # 카메라 장착: 뒷바퀴 축에서 앞으로 cam_x, 바닥에서 높이 cam_h, 아래로 pitch_deg

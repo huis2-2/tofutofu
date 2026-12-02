@@ -10,17 +10,21 @@
   - 차를 직선 구간에 차선과 나란히, 바퀴 똑바로 세우고 움직이지 않게
   - 바닥에 테이프로 점 9~12개 표시: 앞바퀴 축 중심 기준
       앞(x): 10, 25, 40, 60 cm ... (화면에 보이는 범위 안, 가까운 곳부터 먼 곳까지 골고루)
-      옆(y): 왼쪽 +, 오른쪽 - (예: -25, 0, +25 cm)
-  - 아이폰: phone_marker.png 를 사진 앱으로 띄우고 밝기 최대, 자동 잠금 끔
+      옆(y): 왼쪽 +, 오른쪽 - (예: -20, 0, +20 cm)
+  - 폰: 화면 꺼도 됨 (검은 폰 외곽 전체를 잡음). 밝은 화면은 이 카메라를 멈추게 하니 쓰지 말 것
+  - 바닥이 폰보다 어두우면(검은 바닥) 대신 흰 화면(phone_marker.png, 밝기 낮게)
 
 실행 (camera_node 끄고)
   python3 calibrate_ground_phone.py --calib ../src/autorace_lane/config/camera_calib.yaml
   b : 배경 저장 (폰·손 없이!)  ← 처음 한 번, 조명이 바뀌면 다시
-  c : 폰을 표시점 위에 화면 가운데가 오게 눕혀 놓고, 손 치운 뒤 누름 → 터미널에 "x y" (cm) 입력
-  u : 마지막 점 취소     f : 계산·저장     v : 확인 화면 (예상 차선/거리 눈금 겹쳐 보기)    q : 끝
+  마우스 클릭 : 그 선 위쪽(사람·물건)은 무시     [ / ] : 감도 조절
+  c : 폰을 표시점 위에 폰 가운데가 오게 눕혀 놓고, 손 치운 뒤 누름 → 창에 바로 "x y" (cm) 입력 후 Enter
+  u : 마지막 점 취소   오른쪽 클릭 : 그 근처 점 삭제     f : 계산·저장     v : 확인 화면 (예상 차선/거리 눈금 겹쳐 보기)    q : 끝
 """
 
 import argparse
+import threading
+import time
 
 import cv2
 import numpy as np
@@ -68,12 +72,24 @@ def order_quad(q):
     return q[np.argsort(ang)]
 
 
-def find_phone(background, frame, K=None, D=None, fisheye=False, min_area=40, diff_thresh=60):
-    """배경과 비교해 새로 생긴 밝은 사각형(폰 화면) → (왜곡 보정 중심, 원본 윤곽) 또는 None."""
+def change_mask(background, frame, diff_thresh, roi_top=0):
+    """배경과 밝기 차이(밝아짐·어두워짐 둘 다)가 큰 곳. roi_top 위쪽(사람·책상 위 물건)은 무시."""
     g0 = cv2.cvtColor(background, cv2.COLOR_BGR2GRAY).astype(np.int16)
     g1 = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.int16)
-    mask = ((g1 - g0) > diff_thresh).astype(np.uint8) * 255
+    mask = (np.abs(g1 - g0) > diff_thresh).astype(np.uint8) * 255
+    mask[:roi_top] = 0
+    return mask
+
+
+def find_phone(background, frame, K=None, D=None, fisheye=False, min_area=40, diff_thresh=60, roi_top=0):
+    """배경과 비교해 새로 생긴 사각형(폰 전체: 검은 케이스/꺼진 화면도 OK) → (왜곡 보정 중심, 원본 윤곽) 또는 None.
+
+    밝아진 곳만 보면 화면 밝기를 낮췄을 때 회색 바닥과 구분이 안 됨 → 차이의 절댓값을 쓰고
+    화면·케이스 사이 구멍은 closing 으로 메워 폰 외곽 전체를 잡는다.
+    """
+    mask = change_mask(background, frame, diff_thresh, roi_top)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not contours:
         return None
@@ -129,6 +145,61 @@ def draw_check(view, H, K, D, fisheye, wheelbase, lane_width):
                     cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 200, 0), 1)
 
 
+class CameraThread:
+    """카메라를 별도 스레드에서 계속 읽는다.
+
+    좌표 input() 으로 메인 루프가 멈춰 있는 동안에도 프레임을 받아 가야 카메라가 멈추지 않는다.
+    (메인 루프가 수 초 이상 안 읽으면 select() timeout 후 스트림이 죽는 현상 대응)
+    """
+
+    def __init__(self, device):
+        self.device = device
+        self.lock = threading.Lock()
+        self.frame = None
+        self.seq = 0
+        self.running = True
+        self.th = threading.Thread(target=self._run, daemon=True)
+        self.th.start()
+
+    def _open(self):
+        c = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
+        c.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        c.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        c.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        # MJPG 640x480 은 120fps 고정(30 요청 무시). YUYV 는 30fps 가 되지만 화각이 달라서
+        # (MJPG=가운데 잘림, YUYV=전체) camera_calib.yaml 의 K 가 안 맞음 → MJPG 유지
+        c.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 1000)
+        return c
+
+    def _run(self):
+        cap = self._open()
+        fails = 0
+        while self.running:
+            ok, f = cap.read()
+            if not ok:
+                fails += 1
+                if fails >= 2:
+                    print('카메라 프레임 끊김 → 다시 여는 중 (배경·점은 유지됨)', flush=True)
+                    cap.release()
+                    time.sleep(0.5)
+                    cap = self._open()
+                    fails = 0
+                continue
+            fails = 0
+            with self.lock:
+                self.frame = f
+                self.seq += 1
+        cap.release()
+
+    def latest(self):
+        with self.lock:
+            return self.seq, self.frame
+
+    def stop(self):
+        self.running = False
+        self.th.join(timeout=3)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--calib', required=True, help='calibrate_camera.py 결과 yaml (H 가 여기에 추가됨)')
@@ -136,6 +207,7 @@ def main():
     ap.add_argument('--wheelbase', type=float, default=0.26, help='뒷바퀴 축 → 앞바퀴 축 (m)')
     ap.add_argument('--lane-width', type=float, default=0.55)
     ap.add_argument('--diff-thresh', type=int, default=60)
+    ap.add_argument('--roi-top', type=int, default=0, help='이 행(px)보다 위는 무시. 창을 클릭해서도 설정')
     args = ap.parse_args()
 
     with open(args.calib) as f:
@@ -146,34 +218,97 @@ def main():
     if K is None:
         print('경고: K/D 가 없습니다. 렌즈 왜곡 보정 없이 진행 (어안이면 부정확)')
 
-    cap = cv2.VideoCapture(args.device, cv2.CAP_V4L2)
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    WIN = 'ground calib (phone)'
+    mouse_set = False
+
+    def on_mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_RBUTTONDOWN and raw_pts:  # 오른쪽 클릭: 가장 가까운 점 삭제
+            d = [np.hypot(p[0] - x, p[1] - y) for p in raw_pts]
+            i = int(np.argmin(d))
+            if d[i] < 30:
+                g = ground_pts[i]
+                img_pts.pop(i)
+                ground_pts.pop(i)
+                raw_pts.pop(i)
+                print(f'점 삭제: ({(g[0] - args.wheelbase) * 100:g}, {g[1] * 100:g}) cm  → 남은 {len(img_pts)}개')
+            return
+        if event == cv2.EVENT_LBUTTONDOWN:
+            args.roi_top = int(y)
+            print(f'이 선({y}px) 위쪽은 무시 (사람·물건). 다음에 --roi-top {y} 로 바로 지정 가능')
+
+    cam = CameraThread(args.device)
+    typing = None  # c 누른 뒤 창에서 좌표 입력 중: {'det': 중심, 'text': 입력 문자열}
     background = None
     img_pts, ground_pts, raw_pts = [], [], []
     H = None
     show_check = False
     while True:
-        ok, frame = cap.read()
-        if not ok:
+        seq, frame = cam.latest()
+        if frame is None:
+            cv2.waitKey(5)
             continue
         view = frame.copy()
-        det = find_phone(background, frame, K, D, fisheye, diff_thresh=args.diff_thresh) \
+        det = find_phone(background, frame, K, D, fisheye, diff_thresh=args.diff_thresh, roi_top=args.roi_top) \
             if background is not None else None
         if det is not None:
             cv2.drawContours(view, [det[1]], -1, (0, 0, 255), 1)
             c = distort_pts(det[0][None], K, D, fisheye)[0]
             cv2.drawMarker(view, tuple(np.round(c).astype(int)), (0, 0, 255), cv2.MARKER_CROSS, 12, 2)
-        for p in raw_pts:
+        for p, g in zip(raw_pts, ground_pts):
             cv2.circle(view, tuple(np.round(p).astype(int)), 4, (0, 255, 0), -1)
+            cv2.putText(view, f'{(g[0] - args.wheelbase) * 100:.0f},{g[1] * 100:.0f}',
+                        tuple(np.round(p).astype(int) + [5, -5]), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 0), 1)
         if show_check and H is not None:
             draw_check(view, H, K, D, fisheye, args.wheelbase, args.lane_width)
         msg = ('b=background first' if background is None
                else f'{len(img_pts)} pts  c=add u=undo f=fit v=check q=quit')
         cv2.putText(view, msg, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-        cv2.imshow('ground calib (phone)', view)
+        if background is not None:
+            # 디버그: 배경 대비 밝아진 정도 (오른쪽 위 작은 창 = 흰 부분이 '새로 밝아진 곳')
+            mask = change_mask(background, frame, args.diff_thresh, args.roi_top)
+            small = cv2.resize(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR), (160, 120))
+            view[0:120, view.shape[1] - 160:] = small
+            cv2.rectangle(view, (view.shape[1] - 160, 0), (view.shape[1] - 1, 119), (255, 255, 0), 1)
+            cv2.putText(view, f'thr={args.diff_thresh} ([ ] adjust) '
+                        f'phone={"OK" if det is not None else "--"}',
+                        (8, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1)
+        cv2.line(view, (0, args.roi_top), (view.shape[1], args.roi_top), (255, 0, 0), 1)
+        cv2.putText(view, 'click = ignore above', (8, max(args.roi_top - 4, 60)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 0, 0), 1)
+        if typing is not None:
+            cv2.rectangle(view, (0, view.shape[0] - 50), (view.shape[1], view.shape[0]), (0, 0, 0), -1)
+            cv2.putText(view, f'x y (cm): {typing["text"]}_', (8, view.shape[0] - 28),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+            cv2.putText(view, 'ex) 25 -10   Enter=save  Backspace  Esc=cancel', (8, view.shape[0] - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1)
+            c = distort_pts(typing['det'][None], K, D, fisheye)[0]
+            cv2.drawMarker(view, tuple(np.round(c).astype(int)), (0, 255, 255), cv2.MARKER_CROSS, 16, 2)
+        cv2.imshow(WIN, view)
+        if not mouse_set:
+            cv2.setMouseCallback(WIN, on_mouse)
+            mouse_set = True
         k = cv2.waitKey(30) & 0xFF
+        if typing is not None:  # 좌표 입력 모드: 터미널로 안 가고 창에서 바로 입력
+            if k == 27:
+                typing = None
+                print('입력 취소')
+            elif k in (8, 127):
+                typing['text'] = typing['text'][:-1]
+            elif k in (13, 10):
+                try:
+                    x_cm, y_cm = (float(v) for v in typing['text'].replace(',', ' ').split())
+                except ValueError:
+                    print('형식: 25 -10  (숫자 두 개, 띄어쓰기)')
+                    typing['text'] = ''
+                    continue
+                img_pts.append(typing['det'])
+                raw_pts.append(distort_pts(typing['det'][None], K, D, fisheye)[0])
+                ground_pts.append((args.wheelbase + x_cm / 100.0, y_cm / 100.0))
+                print(f'점 {len(img_pts)}: 지면 ({x_cm:g}, {y_cm:g}) cm')
+                typing = None
+            elif k != 255 and chr(k) in '0123456789-+., ':
+                typing['text'] += chr(k)
+            continue
         if k in (ord('q'), 27):
             break
         if k == ord('b'):
@@ -181,20 +316,10 @@ def main():
             print('배경 저장. 이제 폰을 표시점에 놓고 c')
         elif k == ord('c'):
             if det is None:
-                print('폰을 못 찾음: 배경(b)을 폰 없이 찍었는지, 밝기 최대인지 확인')
+                print('폰을 못 찾음: 배경(b)을 폰 없이 찍었는지, 빨간 윤곽이 폰을 감싸는지 확인')
                 continue
-            s = input('이 점의 위치 "x y" (cm, 앞바퀴 축 중심 기준, x 앞 / y 왼쪽+), 엔터=취소: ').strip()
-            if not s:
-                continue
-            try:
-                x_cm, y_cm = (float(v) for v in s.replace(',', ' ').split())
-            except ValueError:
-                print('형식: 25 -10')
-                continue
-            img_pts.append(det[0])
-            raw_pts.append(distort_pts(det[0][None], K, D, fisheye)[0])
-            ground_pts.append((args.wheelbase + x_cm / 100.0, y_cm / 100.0))
-            print(f'점 {len(img_pts)}: 지면 ({x_cm:.0f}, {y_cm:.0f}) cm')
+            typing = {'det': det[0].copy(), 'text': ''}
+            print('창에 좌표 입력: x y (cm) 후 Enter  (예: 25 -10, Esc=취소)')
         elif k == ord('u') and img_pts:
             img_pts.pop()
             ground_pts.pop()
@@ -218,7 +343,13 @@ def main():
             print('저장:', args.calib, ' → v 로 확인 (노란선 = 예상 차선, 숫자 = 앞바퀴에서 cm)')
         elif k == ord('v'):
             show_check = not show_check
-    cap.release()
+        elif k == ord('['):
+            args.diff_thresh = max(10, args.diff_thresh - 10)
+            print('diff_thresh =', args.diff_thresh)
+        elif k == ord(']'):
+            args.diff_thresh = min(250, args.diff_thresh + 10)
+            print('diff_thresh =', args.diff_thresh)
+    cam.stop()
     cv2.destroyAllWindows()
 
 
