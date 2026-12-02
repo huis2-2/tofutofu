@@ -13,7 +13,9 @@ class ControlParams:
     lookahead_max: float = 1.20
     lookahead_base: float = 0.25   # Ld = base + gain * v
     lookahead_gain: float = 0.45
-    max_steer: float = 0.349       # rad (좌 20도 / 우 23도 중 작은 값)
+    max_steer: float = 0.349       # rad 왼쪽 한계 (실측 좌 20도)
+    max_steer_right: float = 0.401  # rad 오른쪽 한계 (실측 우 23도). 0 이하면 max_steer 와 같게
+    sat_slowdown: float = 0.6      # 조향 한계에 걸리면 v *= (한계/필요각)^이 값 (0 = 감속 안 함)
     steer_filter: float = 0.6      # 0~1, 1 = 필터 없음
     v_max: float = 1.2             # m/s 직선 최고 속도
     v_min: float = 0.35            # 커브 최저 속도
@@ -59,7 +61,12 @@ def pure_pursuit(path, speed, p: ControlParams):
     ld_act = max(1e-3, math.hypot(tx, ty))
     alpha = math.atan2(ty, tx)
     delta = math.atan2(2.0 * p.wheelbase * math.sin(alpha), ld_act)
-    return float(np.clip(delta, -p.max_steer, p.max_steer)), (tx, ty), ld
+    return float(delta), (tx, ty), ld
+
+
+def steer_limits(p: ControlParams):
+    right = p.max_steer_right if p.max_steer_right > 0 else p.max_steer
+    return -right, p.max_steer
 
 
 def curve_speed(path, heading, p: ControlParams, v_cap):
@@ -91,11 +98,17 @@ class LaneController:
         info = {}
         if valid and path is not None and len(path) >= 2:
             self.last_valid_t = t
-            delta, target, ld = pure_pursuit(path, measured_speed, p)
+            want, target, ld = pure_pursuit(path, measured_speed, p)
+            lo, hi = steer_limits(p)
+            delta = float(np.clip(want, lo, hi))
             self.steer += p.steer_filter * (delta - self.steer)
             v_cap = p.v_boost if boost else p.v_max
             v, kappa = curve_speed(path, heading, p, v_cap)
-            info = {'target': target, 'ld': ld, 'kappa': kappa}
+            sat = abs(delta) / abs(want) if abs(want) > abs(delta) + 1e-6 else 1.0
+            if sat < 1.0 and p.sat_slowdown > 0:
+                # 필요한 조향각을 못 내면 회전 반경이 모자람 → 감속해서 바깥으로 밀리는 것 줄이기
+                v = max(p.v_min, v * sat ** p.sat_slowdown)
+            info = {'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat}
         elif self.last_valid_t is not None and t - self.last_valid_t < p.lost_hold_sec:
             v = min(self.speed_cmd, p.lost_speed)
         else:

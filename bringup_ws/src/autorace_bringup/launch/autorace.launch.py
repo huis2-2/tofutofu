@@ -23,6 +23,18 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
+# yolo_node 는 ultralytics/torch 가 필요한데 시스템 python 에는 없다.
+# ~/.venvs/yolo 의 site-packages 를 yolo_node 에만 붙인다 (다른 노드는 시스템 numpy 그대로).
+YOLO_VENV_SITE = os.path.expanduser('~/.venvs/yolo/lib/python3.12/site-packages')
+
+
+def yolo_env():
+    paths = [YOLO_VENV_SITE] if os.path.isdir(YOLO_VENV_SITE) else []
+    if os.environ.get('PYTHONPATH'):
+        paths.append(os.environ['PYTHONPATH'])
+    return {'PYTHONPATH': os.pathsep.join(paths)} if paths else {}
+
+
 def cfg(pkg, name):
     return os.path.join(get_package_share_directory(pkg), 'config', name)
 
@@ -52,10 +64,10 @@ def generate_launch_description():
     start_stage = LaunchConfiguration('start_stage')
     sensors = cfg('autorace_bringup', 'sensors.yaml')
 
-    def node(pkg, exe, config, condition=None, extra=None):
+    def node(pkg, exe, config, condition=None, extra=None, env=None):
         params = (config if isinstance(config, list) else [config]) + ([extra] if extra else [])
         return Node(package=pkg, executable=exe, name=exe, output='screen',
-                    parameters=params, condition=condition)
+                    parameters=params, condition=condition, additional_env=env)
 
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     return LaunchDescription([
@@ -80,7 +92,7 @@ def generate_launch_description():
 
         # yolo_ws, lane_ws
         node('autorace_yolo', 'yolo_node', cfg('autorace_yolo', 'yolo.yaml'),
-             extra={'publish_debug': ParameterValue(debug, value_type=bool)}),
+             extra={'publish_debug': ParameterValue(debug, value_type=bool)}, env=yolo_env()),
         node('autorace_lane', 'lane_node', cfg('autorace_lane', 'lane.yaml'),
              extra={'publish_debug': ParameterValue(debug, value_type=bool)}),
         node('autorace_lane', 'controller_node', cfg('autorace_lane', 'lane.yaml')),

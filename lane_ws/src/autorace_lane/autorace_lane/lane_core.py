@@ -38,6 +38,7 @@ class LaneParams:
     min_points_bin: int = 3
     min_bins: int = 3
     max_gap_bins: int = 5        # 점선 틈 허용
+    quad_min_span: float = 0.32  # 선이 이 길이(m) 이상 보일 때만 2차 피팅
     start_window: float = 0.35   # 이전 추정이 없으면 차 가까이(x_min+이 값 안)에서 시작해야 함
     wheelbase: float = 0.26      # 원점(뒷바퀴) → 앞바퀴
     x_ref: float = 0.55          # 횡오차/헤딩을 재는 앞쪽 거리
@@ -46,6 +47,11 @@ class LaneParams:
     width_min_ratio: float = 0.6  # 좌우 간격이 이보다 좁으면 같은 선을 잡은 것
     width_max_ratio: float = 1.6
     path_points: int = 16
+    # 커브 바깥 붙기: 차 최소 회전 반경(좌 0.71 / 우 0.61 m)이 커브보다 커서, 바깥쪽으로 붙어 반경을 늘린다
+    hug_kappa0: float = 0.4      # 이 곡률(1/m, R2.5m)보다 급한 커브부터
+    hug_gain: float = 0.10       # 곡률 1 당 이동 (m)
+    hug_max: float = 0.10        # 최대 이동 (m). 차선폭 0.5 에서 차가 선을 밟지 않을 만큼
+    hug_filter: float = 0.3      # 0~1, 프레임마다 목표로 다가가는 비율 (갑자기 튀지 않게)
 
 
 @dataclass
@@ -53,6 +59,7 @@ class Side:
     poly: np.ndarray = None      # y(x) 계수 (np.polyfit 순서)
     n_bins: int = 0
     x_far: float = 0.0           # 실제로 점을 찾은 가장 먼 x
+    x_near: float = 0.0          # 실제로 점을 찾은 가장 가까운 x
     dashed_ratio: float = 0.0
     zigzag: bool = False
 
@@ -97,6 +104,20 @@ def _polyval(poly, x):
     return np.polyval(poly, x)
 
 
+def curve_hug(path, p):
+    """경로 앞쪽에서 가장 급한 곡률 → 바깥쪽 이동량 (m, + 왼쪽). 오른쪽 커브면 + (왼쪽으로 붙기)."""
+    if path is None or len(path) < 3 or p.hug_max <= 0:
+        return 0.0
+    cpoly = np.polyfit(path[:, 0], path[:, 1], 2)
+    xs = path[:, 0]
+    d1 = np.polyval(np.polyder(cpoly), xs)
+    d2 = np.polyval(np.polyder(cpoly, 2), xs)
+    kappa = d2 / (1.0 + d1 * d1) ** 1.5
+    k = float(kappa[np.argmax(np.abs(kappa))])
+    mag = float(np.clip(p.hug_gain * (abs(k) - p.hug_kappa0), 0.0, p.hug_max))
+    return -math.copysign(mag, k)
+
+
 def _shift_poly(poly, dy):
     if poly is None:
         return None
@@ -113,6 +134,7 @@ class LaneEstimator:
         self.prev_right = None
         self.width = self.p.lane_width
         self.lost_frames = 0
+        self.hug = 0.0
 
     # ----- 상태 조작 -----
     def lane_change(self, direction):
@@ -191,13 +213,15 @@ class LaneEstimator:
             # 지그재그: 모든 점 직선 피팅 → 좌우 흔들림 평균 = 직진 헤딩
             deg = 1
         else:
-            deg = 2 if len(xs) >= 5 else 1
+            # 2차는 선이 충분히 길게 보일 때만 (짧은 구간 2차 피팅은 끝이 휘어 경로가 꺾임)
+            deg = 2 if xs[-1] - xs[0] >= p.quad_min_span else 1
         poly = np.polyfit(xs, ys, deg)
         if deg == 1:
             poly = np.concatenate([[0.0], poly])
         side.poly = poly
         side.n_bins = len(xs)
         side.x_far = xs[-1]
+        side.x_near = xs[0]
         side.dashed_ratio = n_dashed / max(1, n_total)
         return side
 
@@ -241,7 +265,10 @@ class LaneEstimator:
         # 경로는 실제로 선이 보인 범위까지만 (보이지 않는 먼 곳으로 다항식 외삽 금지)
         x_far = max([s.x_far for s in (left, right) if s.poly is not None], default=p.x_max)
         x_end = float(np.clip(x_far + p.bin_size, p.x_min + 0.3, p.x_max))
-        xs = np.linspace(p.x_min, x_end, p.path_points)
+        # 시작도 선이 보인 곳부터 (커브에서 선이 멀리서만 보이면, 가까운 쪽 외삽이 갈고리처럼 꺾임)
+        x_near = min([s.x_near for s in (left, right) if s.poly is not None], default=p.x_min)
+        x_start = float(np.clip(x_near - p.bin_size, p.x_min, x_end - 0.2))
+        xs = np.linspace(x_start, x_end, p.path_points)
         half = self.width / 2.0
         if left.poly is not None and right.poly is not None:
             cy = 0.5 * (_polyval(left.poly, xs) + _polyval(right.poly, xs))
@@ -277,6 +304,11 @@ class LaneEstimator:
             res.curvature = float(d2 / (1.0 + d1 * d1) ** 1.5)
 
         self._features(xy, cls, res)
+        if res.valid:
+            target = 0.0 if offset else curve_hug(res.path, p)   # 주차 등 offset 요청 중엔 끔
+            self.hug += p.hug_filter * (target - self.hug)
+            res.path = res.path + np.array([0.0, self.hug])
+            res.lateral_error += self.hug
         if offset and res.valid:
             res.path = res.path + np.array([0.0, offset])
             res.lateral_error += offset

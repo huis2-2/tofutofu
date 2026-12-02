@@ -145,3 +145,17 @@ if __name__ == '__main__':
         if k.startswith('test_'):
             f()
             print('ok', k)
+
+
+def test_curve_hug_moves_to_outside():
+    import numpy as np
+    from autorace_lane.lane_core import LaneParams, curve_hug
+    p = LaneParams()
+    R = 0.6
+    xs = np.linspace(0.0, 0.5, 16)   # 원 위의 점 (x < R)
+    right_curve = np.column_stack([xs, -(R - np.sqrt(R * R - xs ** 2))])
+    left_curve = right_curve * [1, -1]
+    straight = np.column_stack([xs, np.zeros_like(xs)])
+    assert 0.05 < curve_hug(right_curve, p) <= p.hug_max      # 오른쪽 커브 → 왼쪽(+)으로
+    assert -p.hug_max <= curve_hug(left_curve, p) < -0.05     # 왼쪽 커브 → 오른쪽(-)으로
+    assert curve_hug(straight, p) == 0.0

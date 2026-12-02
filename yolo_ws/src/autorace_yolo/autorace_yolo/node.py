@@ -105,9 +105,12 @@ class YoloNode(Node):
         self.names = {int(k): normalize(v) for k, v in res.names.items()}
 
     def _predict(self, frame):
+        kw = {}
+        if not self.model_path.endswith('.engine'):
+            kw['half'] = self.half   # .engine 은 export 때 FP16 고정 → 넘기면 매 프레임 경고만 나옴
         return self.model.predict(
             frame, imgsz=self.imgsz, conf=min(self.lane_conf, self.sign_conf),
-            half=self.half, device=self.device, verbose=False, retina_masks=False)[0]
+            device=self.device, verbose=False, retina_masks=False, **kw)[0]
 
     def on_image(self, msg):
         t0 = time.monotonic()
