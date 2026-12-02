@@ -46,7 +46,7 @@ def build_parser():
     parser.add_argument('--height', type=int, default=480)
     parser.add_argument('--fps', type=int, default=30)
     parser.add_argument('--model', default=DEFAULT_MODEL,
-                        help='YOLO ONNX 모델 (기본: models/best.onnx)')
+                        help='YOLO ONNX 모델 (기본: yolo_ws/model/best.onnx)')
     parser.add_argument('--conf', type=float, default=0.25,
                         help='YOLO confidence 임계값')
     parser.add_argument('--no-yolo', action='store_true',

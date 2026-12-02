@@ -15,7 +15,8 @@ import numpy as np
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_MODEL = os.path.join(HERE, 'models', 'best.onnx')
+# ROS yolo_node 와 같은 모델 (yolo_ws/train/export_engine.sh 가 best.onnx 도 만든다)
+DEFAULT_MODEL = os.path.join(HERE, 'yolo_ws', 'model', 'best.onnx')
 
 
 def _palette(n):
