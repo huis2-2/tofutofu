@@ -22,6 +22,7 @@ class ControlParams:
     v_boost: float = 1.6           # no_speed_limit 구간
     a_lat_max: float = 1.6         # 횡가속도 한계 → 커브 속도
     accel: float = 1.5             # 가속 제한 m/s^2 (감속은 즉시)
+    start_speed: float = 0.4       # 정지·저속에서 출발할 때 0 부터가 아니라 이 속도부터 바로 (0 = 끔)
     heading_speed_gain: float = 0.6  # 헤딩 오차가 크면 감속
     lost_hold_sec: float = 0.4     # 차선 놓치면 이 시간 동안 직전 조향 유지
     lost_speed: float = 0.3
@@ -175,8 +176,9 @@ class LaneController:
         else:
             self.prev_valid = False
             v = 0.0
-        # 가속만 제한 (감속은 즉시)
+        # 가속만 제한 (감속은 즉시). 출발할 때는 start_speed 까지 바로 (바퀴가 겨우 도는 느린 구간 건너뛰기)
         if v > self.speed_cmd:
-            v = min(v, self.speed_cmd + p.accel * dt)
+            floor = min(v, p.start_speed) if p.start_speed > 0 else 0.0
+            v = max(min(v, self.speed_cmd + p.accel * dt), floor)
         self.speed_cmd = v
         return v, self.steer, info

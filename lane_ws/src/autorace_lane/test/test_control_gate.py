@@ -43,3 +43,15 @@ def test_reacquire_and_jump_cap_speed():
     assert speeds[-1] == 1.2                              # 안정되면 해제
     v, _, info = c.step(t, dt, True, _straight(0.0), 0.0, 1.0, lat=-0.1)    # 한 프레임에 0.3 m 급변
     assert not info['trusted'] and v <= 0.5
+
+
+def test_start_jumps_to_start_speed():
+    from autorace_lane.control_core import ControlParams, LaneController
+    c = LaneController(ControlParams(v_max=1.2, accel=1.5, start_speed=0.4, trust_speed=3.0))
+    v, _, _ = c.step(0.0, 0.033, True, _straight(0.0), 0.0, 0.0, lat=0.0)
+    assert abs(v - 0.4) < 1e-9                      # 첫 명령부터 0.4 m/s
+    v2, _, _ = c.step(0.033, 0.033, True, _straight(0.0), 0.0, 0.4, lat=0.0)
+    assert abs(v2 - (0.4 + 1.5 * 0.033)) < 1e-9     # 그 뒤로는 accel 로
+    c2 = LaneController(ControlParams(v_max=0.3, start_speed=0.4, trust_speed=3.0))
+    v3, _, _ = c2.step(0.0, 0.033, True, _straight(0.0), 0.0, 0.0, lat=0.0)
+    assert v3 <= 0.3 + 1e-9                         # 원하는 속도가 더 낮으면 그 속도
