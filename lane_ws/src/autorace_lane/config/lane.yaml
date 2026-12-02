@@ -22,28 +22,42 @@ lane_node:
     hug_filter: 0.3
     publish_debug: false   # /lane/debug BEV 그림
 
+# ── 단위 ──────────────────────────────────────────────────────────────────────────────
+# 여기 값은 물리 단위 (속도 m/s, 각도 rad, 거리 m). µs 로 바꾸는 건 drive_node (drive.yaml) 가 한다.
+#   조향  rad → µs : 왼쪽(+)  µs = 1660 + 각/0.349 × 340   (0.349 rad = 20° → 2000 µs)
+#                    오른쪽(−) µs = 1660 − 각/0.401 × 260   (0.401 rad = 23° → 1400 µs)
+#                    도 → rad : × 0.01745   (예: 15° = 0.262)
+#   속도 m/s → µs  : µs ≈ 1765 + kff × 속도   (kff = drive.yaml, 지금 120 → 아래 µs 는 이 기준)
+#                    엔코더 PID 가 그 위에서 실제 속도가 이 m/s 가 되게 µs 를 더하고 뺀다
+#                    µs → m/s : (µs − 1765) ÷ kff.  µs 절대 상한 = drive.yaml max_forward_us (1950)
+# kff 를 실측해서 바꾸면 m/s 값은 그대로 두면 된다 (µs 환산만 달라짐).
 controller_node:
   ros__parameters:
-    wheelbase: 0.26        # 실측
-    max_steer: 0.349       # 왼쪽 한계 (실측 좌 20도)
-    max_steer_right: 0.401 # 오른쪽 한계 (실측 우 23도). 예전엔 둘 다 20도로 잘려서 우커브 부족
+    wheelbase: 0.26        # m. 실측 축거
+    # 조향 (rad)
+    max_steer: 0.349       # rad = 20°, 왼쪽 한계 → 2000 µs (실측)
+    max_steer_right: 0.401 # rad = 23°, 오른쪽 한계 → 1400 µs (실측). 예전엔 둘 다 20도로 잘려서 우커브 부족
     sat_slowdown: 0.6      # 조향 한계에 걸리면 감속 (0 = 끔, 클수록 많이 감속)
-    lookahead_base: 0.25   # 줄이면 커브가 나아질 것 같지만 시뮬레이션에선 오히려 흔들림 ↑ (0.15 시험)
-    lookahead_gain: 0.45   # Ld = base + gain * v
-    lookahead_min: 0.35
-    lookahead_max: 1.20
-    steer_filter: 0.8      # (0.6 → 0.8) 1 = 필터 없음. 작으면 조향이 늦게 따라감
-    v_max: 1.2             # 직선 최고 속도 (튜닝하면서 올리기)
-    v_min: 0.35
-    v_boost: 1.6           # 3번 자유 속도 구간 (또는 no_speed_limit 표지 후 boost_distance 동안)
-    boost_distance: 3.0
+    steer_filter: 0.8      # 조향 반응 속도 0~1. 차선 계산마다(약 30번/초) 목표 각의 80% 만큼 따라감
+                           #   (0.6 → 0.8) 1 = 바로. 흔들리면 ↓, 커브에서 바깥으로 밀리면 ↑
+    # 앞을 보는 거리 (m). Ld = base + gain × 속도, min~max 로 자름 → 1.2 m/s 면 0.79 m
+    lookahead_base: 0.25   # m. 줄이면 커브가 나아질 것 같지만 시뮬레이션에선 오히려 흔들림 ↑ (0.15 시험)
+    lookahead_gain: 0.45   # s (m per m/s)
+    lookahead_min: 0.35    # m
+    lookahead_max: 1.20    # m
+    # 속도 (m/s). 괄호 µs 는 kff 120 기준 대략값
+    v_max: 1.2             # m/s 직선 최고 속도 (≈ 1909 µs). 튜닝하면서 올리기
+    v_min: 0.35            # m/s 커브·헤딩 감속의 하한 (≈ 1807 µs)
+    v_boost: 1.6           # m/s 3번 자유 속도 구간 (≈ 1957 → 상한 1950 µs 에 걸림. kff 실측 후 다시 보기)
+    boost_distance: 3.0    # m. no_speed_limit 표지 후 boost 유지 거리
     boost_stages: [3]      # 3번 자유 속도 구간에서 v_boost (곡선은 a_lat_max 가 알아서 감속)
-    a_lat_max: 1.0         # (1.6 → 1.0) 커브 속도 ↓: R0.6 커브에서 약 0.77 m/s
-    accel: 1.5
-    heading_speed_gain: 0.6
-    lost_hold_sec: 0.4
-    lost_speed: 0.3
-    input_timeout: 0.3
+    a_lat_max: 1.0         # m/s² 커브 횡가속도 한계 → 커브 속도 = √(a_lat_max × 반지름)
+                           #   (1.6 → 1.0) R0.6 커브에서 약 0.77 m/s (≈ 1857 µs)
+    accel: 1.5             # m/s² 가속 제한 (감속은 즉시) → 0 → 1.2 m/s 에 0.8 초. drive.yaml accel 도 같이
+    heading_speed_gain: 0.6  # 헤딩 오차 감속: 속도 × max(0.3, 1 − 0.6 × |헤딩 rad|)
+    lost_hold_sec: 0.4     # s. 차선 놓치면 이 시간 동안 직전 조향 유지
+    lost_speed: 0.3        # m/s 그동안 속도 (≈ 1801 µs)
+    input_timeout: 0.3     # s. 차선 결과가 이 시간 안 오면 정지
 
 # 카메라 설정은 lane_node 와 cone_node(라바콘 박스 → 바닥 좌표)가 같이 쓴다 → /** (모든 노드) 블록
 # 주의: /** 블록은 반드시 파일 맨 끝에. 위에 있으면 launch 의 debug:=true 같은 값이
