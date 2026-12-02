@@ -53,7 +53,7 @@ controller_node:
     boost_stages: [3]      # 3번 자유 속도 구간에서 v_boost (곡선은 a_lat_max 가 알아서 감속)
     a_lat_max: 1.0         # m/s² 커브 횡가속도 한계 → 커브 속도 = √(a_lat_max × 반지름)
                            #   (1.6 → 1.0) R0.6 커브에서 약 0.77 m/s (≈ 1857 µs)
-    accel: 1.5             # m/s² 가속 제한 (감속은 즉시) → 0 → 1.2 m/s 에 0.8 초. drive.yaml accel 도 같이
+    accel: 1.5             # m/s² 가속 제한 (감속은 즉시) → 0 → 1.2 m/s 에 0.8 초
     heading_speed_gain: 0.6  # 헤딩 오차 감속: 속도 × max(0.3, 1 − 0.6 × |헤딩 rad|)
     lost_hold_sec: 0.4     # s. 차선 놓치면 이 시간 동안 직전 조향 유지
     lost_speed: 0.3        # m/s 그동안 속도 (≈ 1801 µs)
