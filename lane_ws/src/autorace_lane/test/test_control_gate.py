@@ -55,3 +55,46 @@ def test_start_jumps_to_start_speed():
     c2 = LaneController(ControlParams(v_max=0.3, start_speed=0.4, trust_speed=3.0))
     v3, _, _ = c2.step(0.0, 0.033, True, _straight(0.0), 0.0, 0.0, lat=0.0)
     assert v3 <= 0.3 + 1e-9                         # 원하는 속도가 더 낮으면 그 속도
+
+
+def test_far_start_path_follows_curve():
+    # 커브에서 경로가 lookahead 보다 멀리서 시작하면, 시작점이 아니라 경로를 따라간 점을 겨눠야 한다
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, pure_pursuit
+    xs = np.linspace(0.45, 1.0, 12)
+    path = np.column_stack([xs, -1.2 * (xs - 0.45) ** 2 / 0.55])   # 0.45 m 부터 오른쪽으로 휨
+    delta, (tx, ty), ld = pure_pursuit(path, 0.3, ControlParams())
+    assert ty < -0.05 and delta < -0.1
+
+
+def test_curvature_floor_only_when_outside():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, curvature_floor
+    p = ControlParams(curv_ff=0.8, curv_ff_x=0.0)
+    xs = np.linspace(0.4, 1.0, 16)
+    R = 0.7
+    right = np.column_stack([xs, -(R - np.sqrt(R * R - (xs - 0.4) ** 2))])   # 0.4 m 부터 우커브
+    want, ff = curvature_floor(-0.05, right, p)          # PP 가 약하면 곡률만큼 키움
+    assert ff < -0.2 and want == ff
+    want, _ = curvature_floor(-0.6, right, p)            # PP 가 더 세면 그대로
+    assert want == -0.6
+    inside = right + [0.0, 0.15]                         # 경로가 차 왼쪽 = 차가 커브 안쪽
+    assert curvature_floor(-0.05, inside, p) == (-0.05, 0.0)
+    straight = np.column_stack([xs, np.zeros_like(xs)])
+    assert curvature_floor(0.02, straight, p) == (0.02, 0.0)
+
+
+def test_lateral_integral_pushes_back_to_center():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    p = ControlParams(lat_ki=0.3, lat_i_max=0.06, accel=100.0)
+    c = LaneController(p)
+    xs = np.linspace(0.35, 1.5, 16)
+    path = np.column_stack([xs, np.full_like(xs, 0.08)])   # 경로가 계속 8 cm 왼쪽 = 차가 오른쪽에 붙어 있음
+    steers = [c.step(i / 30, 1 / 30, True, path, 0.0, 1.0, lat=0.08)[1] for i in range(90)]
+    assert steers[-1] > steers[5] + 0.03          # 3 초 동안 왼쪽 조향이 점점 커짐
+    assert c.lat_i <= p.lat_i_max + 1e-9
+    c.step(4.0, 1 / 30, False, None, 0.0, 1.0)
+    c.step(5.0, 1 / 30, False, None, 0.0, 1.0)
+    assert c.lat_i == 0.0                         # 차선 놓치면 초기화
+

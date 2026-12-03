@@ -15,6 +15,18 @@ class ControlParams:
     lookahead_gain: float = 0.45
     max_steer: float = 0.349       # rad 왼쪽 한계 (실측 좌 20도)
     max_steer_right: float = 0.401  # rad 오른쪽 한계 (실측 우 23도). 0 이하면 max_steer 와 같게
+    # 곡률 바닥값: 커브 방향으로는 최소 curv_ff * atan(축거 * 경로곡률) 만큼은 꺾는다 (0 = 끔).
+    # pure pursuit 은 목표점 하나만 겨눠서, 바깥 선만 보이고 차가 경로 바깥에 있는 급커브에서 조향이 작게 나온다.
+    # 더하지 않고 '최소값'으로만 써서, 경로 위에 잘 있을 때(PP ≈ 곡률 조향)는 두 배로 꺾지 않는다.
+    curv_ff: float = 0.0
+    curv_ff_x: float = 0.5         # 경로 시작에서 이 거리(m) 안의 최대 곡률을 쓴다
+    curv_ff_min: float = 0.3       # 1/m. 이보다 완만한 곡률(R 3.3 m 이상)은 무시 (직선 잡음)
+    curv_ff_inside: float = 0.10   # m. 경로 시작점이 커브 반대쪽으로 이만큼 넘으면(차가 확실히 안쪽) 끔
+    curv_ff_span: float = 0.30     # m. 경로가 이보다 짧으면 곡률이 튀어서 안 씀
+    # 횡오차 적분: 작은 조향각이 바퀴에 안 먹어서(서보·링크 유격) 한쪽으로 붙은 채 가는 것 보정
+    lat_ki: float = 0.0            # rad / (m·s). 0 = 끔
+    lat_i_max: float = 0.06        # rad. 적분 조향 최대
+    lat_i_steer: float = 0.15      # rad. PP 조향이 이보다 크면(커브) 적분을 멈춤
     sat_slowdown: float = 0.6      # 조향 한계에 걸리면 v *= (한계/필요각)^이 값 (0 = 감속 안 함)
     steer_filter: float = 0.6      # 0~1, 1 = 필터 없음
     v_max: float = 1.2             # m/s 직선 최고 속도
@@ -54,7 +66,18 @@ def lookahead_point(path, ld):
         return path[-1]
     i = idx[0]
     if i == 0:
-        return path[0]
+        # 경로가 lookahead 보다 멀리서 시작 (커브에서 바깥 선만 멀리 보일 때 흔함).
+        # path[0] 를 겨누면 경로 앞부분 방향(커브)을 무시하고 직진해 버린다
+        # → 경로 시작점에서 경로를 따라 ld 만큼 더 간 점을 겨눈다.
+        seg = np.hypot(*np.diff(path, axis=0).T)
+        s = np.concatenate([[0.0], np.cumsum(seg)])
+        if s[-1] < 1e-6:
+            return path[0]
+        a = min(ld, s[-1])
+        j = int(np.searchsorted(s, a))
+        j = min(max(j, 1), len(path) - 1)
+        t = (a - s[j - 1]) / max(1e-6, s[j] - s[j - 1])
+        return path[j - 1] + t * (path[j] - path[j - 1])
     p0, p1 = path[i - 1], path[i]
     d0, d1 = d[i - 1], d[i]
     t = (ld - d0) / max(1e-6, d1 - d0)
@@ -69,6 +92,36 @@ def pure_pursuit(path, speed, p: ControlParams):
     alpha = math.atan2(ty, tx)
     delta = math.atan2(2.0 * p.wheelbase * math.sin(alpha), ld_act)
     return float(delta), (tx, ty), ld
+
+
+def path_curvature_ahead(path, p: ControlParams):
+    """경로 앞부분(시작 ~ +curv_ff_x)의 부호 있는 최대 곡률 (1/m, + 왼쪽). 2차 피팅이라 잡음이 적다."""
+    if path is None or len(path) < 3:
+        return 0.0
+    poly = np.polyfit(path[:, 0], path[:, 1], 2)
+    xs = path[:, 0]
+    xs = xs[xs <= xs[0] + p.curv_ff_x]
+    d1 = np.polyval(np.polyder(poly), xs)
+    d2 = np.polyval(np.polyder(poly, 2), xs)
+    k = d2 / (1.0 + d1 * d1) ** 1.5
+    return float(k[np.argmax(np.abs(k))])
+
+
+def curvature_floor(want, path, p: ControlParams):
+    """pure pursuit 조향(want)이 경로 곡률이 요구하는 조향보다 작으면 그만큼으로 키운다."""
+    if p.curv_ff <= 0:
+        return want, 0.0
+    if path[-1, 0] - path[0, 0] < p.curv_ff_span:
+        return want, 0.0
+    k = path_curvature_ahead(path, p)
+    if abs(k) < p.curv_ff_min:
+        return want, 0.0
+    # 차가 이미 커브 안쪽에 있으면(경로 시작점이 커브 반대쪽) 쓰지 않는다 → PP 가 되돌리게 둔다
+    y0 = float(path[0, 1])
+    if y0 * k < 0 and abs(y0) > p.curv_ff_inside:
+        return want, 0.0
+    ff = p.curv_ff * math.atan(p.wheelbase * k)
+    return (min(want, ff) if ff < 0 else max(want, ff)), ff
 
 
 def steer_limits(p: ControlParams):
@@ -135,6 +188,7 @@ class LaneController:
         self.prev_heading = None
         self.stable = 0
         self.distrust = ''           # 마지막으로 신뢰를 잃은 이유 ('재획득' / '급변')
+        self.lat_i = 0.0             # 횡오차 적분 조향 (rad)
 
     def _trust(self, lat, heading):
         """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
@@ -157,6 +211,12 @@ class LaneController:
             self.last_valid_t = t
             trusted = self._trust(lat, heading)
             want, target, ld = pure_pursuit(path, measured_speed, p)
+            pp = want
+            want, ff = curvature_floor(want, path, p)
+            if p.lat_ki > 0 and lat is not None:
+                if abs(pp) < p.lat_i_steer and measured_speed > 0.2:
+                    self.lat_i = float(np.clip(self.lat_i + p.lat_ki * lat * dt, -p.lat_i_max, p.lat_i_max))
+                want += self.lat_i
             lo, hi = steer_limits(p)
             delta = float(np.clip(want, lo, hi))
             self.steer += p.steer_filter * (delta - self.steer)
@@ -168,13 +228,15 @@ class LaneController:
                 v = max(p.v_min, v * sat ** p.sat_slowdown)
             if not trusted:
                 v = min(v, p.trust_speed)
-            info = {'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat,
+            info = {'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
                     'trusted': trusted}
         elif self.last_valid_t is not None and t - self.last_valid_t < p.lost_hold_sec:
             self.prev_valid = False
+            self.lat_i = 0.0
             v = min(self.speed_cmd, p.lost_speed)
         else:
             self.prev_valid = False
+            self.lat_i = 0.0
             v = 0.0
         # 가속만 제한 (감속은 즉시). 출발할 때는 start_speed 까지 바로 (바퀴가 겨우 도는 느린 구간 건너뛰기)
         if v > self.speed_cmd:

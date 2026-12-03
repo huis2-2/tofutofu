@@ -16,10 +16,18 @@
 // 퍼블리시 토픽
 //   /encoder/count     std_msgs/Int64   누적 카운트 (방향 반영, 4X)
 //   /encoder/pulses    std_msgs/Int64   전체 에지 수 (4X)
-//   /encoder/direction std_msgs/String  FORWARD / REVERSE / STOP (ESC 명령 기준, 아래 참고)
+//   /encoder/direction std_msgs/String  FORWARD / REVERSE / STOP
 //   /encoder/speed     std_msgs/Float32 차량 속도 m/s (전진 +, 후진 -, 저역통과 필터)
 //   /encoder/distance  std_msgs/Float64 누적 주행 거리 m (전진 +, 후진 -)
 //
+// 거리·속도·방향 (use_count: true, 기본)
+//   쿼드러처 카운트(/encoder/count) 변화량 x meters_per_count. 방향 = 카운트 변화의 부호.
+//   진동·노이즈로 에지가 앞뒤로 떨리면(+1, -1) 카운트에서는 상쇄되지만 Total Pulses 에는 둘 다 더해진다.
+//   예전 방식(Total Pulses)은 그래서 속도를 1.1~2 배 부풀렸다
+//   (run_20261203_140737 직진: 명령 1.17 m/s, pulses 기준 1.6, count 기준 1.0~1.3).
+//   카운트 부호로 방향을 알기 때문에 ESC 명령으로 방향을 추측할 필요가 없다.
+//
+// 예전 방식 (use_count: false)
 // 거리·속도: Total Pulses(/encoder/pulses) 변화량 x meters_per_pulse (실측 0.00412 m)
 // 방향: 엔코더 A/B 가 아니라 ESC 명령(/drive/throttle_us)으로 판단한다.
 //   throttle_us > neutral_us(1680) → 전진, < neutral_us → 후진, == → 직전 방향 유지
@@ -118,6 +126,10 @@ public:
     const auto rate_hz = declare_parameter<double>("publish_rate", 50.0);
     // 실측: Total Pulses 1개당 0.00412 m
     meters_per_pulse_ = declare_parameter<double>("meters_per_pulse", 0.00412);
+    // true: 쿼드러처 카운트로 거리·방향 (떨림 상쇄). false: 예전 방식 (Total Pulses + ESC 명령 방향)
+    use_count_ = declare_parameter<bool>("use_count", true);
+    // 카운트 1개당 거리 (m). 차를 1 m 밀고 1.0 / |끝 카운트 - 시작 카운트|로 보정한다.
+    meters_per_count_ = declare_parameter<double>("meters_per_count", 0.00412);
     neutral_us_ = declare_parameter<int>("neutral_us", 1680);
     // 이 시간 동안 펄스가 없으면 '멈춤' → 이때만 ESC 명령으로 방향 전환
     switch_stop_time_ = declare_parameter<double>("switch_stop_time", 0.1);
@@ -175,10 +187,17 @@ public:
         std::bind(&EncoderNode::print_status, this));
     }
 
-    RCLCPP_INFO(
-      get_logger(), "Encoder start: %s A=line %ld (pin 11), B=line %ld (pin 13), "
-      "%.5f m/pulse, direction from /drive/throttle_us (neutral %ld us)",
-      chip.c_str(), line_a_, line_b_, meters_per_pulse_, neutral_us_);
+    if (use_count_) {
+      RCLCPP_INFO(
+        get_logger(), "Encoder start: %s A=line %ld (pin 11), B=line %ld (pin 13), "
+        "%.5f m/count, distance & direction from quadrature count",
+        chip.c_str(), line_a_, line_b_, meters_per_count_);
+    } else {
+      RCLCPP_INFO(
+        get_logger(), "Encoder start: %s A=line %ld (pin 11), B=line %ld (pin 13), "
+        "%.5f m/pulse, direction from /drive/throttle_us (neutral %ld us)",
+        chip.c_str(), line_a_, line_b_, meters_per_pulse_, neutral_us_);
+    }
   }
 
   ~EncoderNode() override
@@ -268,18 +287,30 @@ private:
     const int64_t dp = pulses_now - last_pulses_;
     last_pulses_ = pulses_now;
 
-    // 방향: 전진 명령이면 바로 전진. 후진(1680 아래)은 멈춰 있을 때만 (주행 중 1680 아래 = 브레이크)
-    const double idle = static_cast<double>(t - last_move_ns_) * 1e-9;
-    if (cmd_sign_ > 0) {
-      motion_sign_ = 1;
-    } else if (idle > switch_stop_time_ && cmd_sign_ != 0) {
-      motion_sign_ = cmd_sign_;
+    const int64_t dc = count_now - last_count_;
+    double ds;
+    if (use_count_) {
+      // 카운트 변화량 = 떨림이 상쇄된 실제 이동량, 부호 = 방향.
+      // 떨림만 있고 카운트가 그대로면 움직인 것으로 보지 않는다.
+      if (dc != 0) {
+        motion_sign_ = dc > 0 ? 1 : -1;
+        last_move_ns_ = t;
+      }
+      ds = static_cast<double>(dc) * meters_per_count_;
+    } else {
+      // 방향: 전진 명령이면 바로 전진. 후진(1680 아래)은 멈춰 있을 때만 (주행 중 1680 아래 = 브레이크)
+      const double idle = static_cast<double>(t - last_move_ns_) * 1e-9;
+      if (cmd_sign_ > 0) {
+        motion_sign_ = 1;
+      } else if (idle > switch_stop_time_ && cmd_sign_ != 0) {
+        motion_sign_ = cmd_sign_;
+      }
+      if (dp > 0) {
+        last_move_ns_ = t;
+      }
+      ds = static_cast<double>(motion_sign_ * dp) * meters_per_pulse_;
     }
-    if (dp > 0) {
-      last_move_ns_ = t;
-    }
-
-    const double ds = static_cast<double>(motion_sign_ * dp) * meters_per_pulse_;
+    last_count_ = count_now;
     distance_ += ds;
 
     // 속도 (m/s): 퍼블리시 주기 동안의 거리 / 시간, 1차 저역통과
@@ -359,6 +390,8 @@ private:
   double stop_timeout_{0.5};
   bool reverse_{true};
   double meters_per_pulse_{0.00412};
+  bool use_count_{true};
+  double meters_per_count_{0.00412};
   int64_t neutral_us_{1680};
   double switch_stop_time_{0.1};
   double speed_tau_{0.05};
@@ -366,6 +399,7 @@ private:
   double speed_{0.0};
   double distance_{0.0};
   int64_t last_pulses_{0};
+  int64_t last_count_{0};
   int64_t last_speed_ns_{0};
   int cmd_sign_{0};       // 마지막 ESC 명령 방향 (0 = 아직 없음)
   int motion_sign_{1};    // 실제로 적용 중인 방향 (기본 전진)
