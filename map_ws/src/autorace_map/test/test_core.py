@@ -1,4 +1,5 @@
 import math
+from pathlib import Path
 
 import yaml
 
@@ -20,13 +21,20 @@ def test_track_geometry():
 
 
 def test_config_map_matches_drawing_lap():
-    cfg = yaml.safe_load(open(__file__.replace('test/test_core.py', 'config/map.yaml')))['map_node']['ros__parameters']
+    config_path = Path(__file__).resolve().parents[1] / 'config' / 'map.yaml'
+    cfg = yaml.safe_load(config_path.read_text(encoding='utf-8'))['map_node']['ros__parameters']
     t = TrackMap(cfg['seg_kind'], cfg['seg_value'], cfg['seg_angle'])
     assert 30.0 < t.length < 34.0                       # 출발 → 주차 끝 약 32 m
     assert all(0 < s < t.length for s in cfg['line_s'])
     assert cfg['line_s'] == sorted(cfg['line_s'])
     assert len(cfg['line_s']) == len(cfg['line_name'])
     assert sum(1 for k in cfg['seg_kind'] if k == 'right') == 4   # 시계방향 코너 4개
+    assert cfg['corner_slow'] and cfg['corner_steer'] and not cfg['lost_follow']
+    for start, _, curvature in [segment for segment in t.segs if segment[2]][:2]:
+        assert t.kappa(start - 0.001) == 0.0
+        assert t.kappa(start) == curvature == -1.6
+        assert math.isclose(corner_speed_cap(t, start, cfg['corner_a_lat'],
+                                             cfg['corner_decel'], cfg['corner_slow_dist']), 0.5)
 
 
 def test_progress_resync_and_scale():

@@ -131,6 +131,17 @@ def steer_limits(p: ControlParams):
     return -right, p.max_steer
 
 
+def decode_map_hint(values):
+    """Read the original five control fields and the optional corner-curvature field."""
+    if len(values) < 5 or not all(math.isfinite(value) for value in values[:5]):
+        return None
+    if values[0] < 0.5 or values[1] < 0.0:
+        return None
+    corner_kappa = values[8] if len(values) > 8 else 0.0
+    return {'speed_cap': values[1], 'lost_steer': values[2], 'lost_speed': values[3],
+            'lost_dist': values[4], 'corner_kappa': corner_kappa if math.isfinite(corner_kappa) else 0.0}
+
+
 def curve_speed(path, heading, p: ControlParams, v_cap):
     """경로 전체의 최대 곡률로 횡가속도 한계 속도."""
     if len(path) >= 3:
@@ -220,13 +231,19 @@ class LaneController:
             trusted = self._trust(lat, heading)
             want, target, ld = pure_pursuit(path, measured_speed, p)
             pp = want
-            want, ff = curvature_floor(want, path, p)
+            corner_kappa = hint.get('corner_kappa', 0.0) if hint is not None else 0.0
+            if corner_kappa:
+                ff = math.atan(p.wheelbase * corner_kappa)
+            else:
+                want, ff = curvature_floor(want, path, p)
             if p.lat_ki > 0 and lat is not None:
                 if abs(pp) < p.lat_i_steer and measured_speed > 0.2:
                     self.lat_i = float(np.clip(self.lat_i + p.lat_ki * lat * dt, -p.lat_i_max, p.lat_i_max))
                 elif abs(pp) >= p.lat_i_steer and p.lat_i_decay > 0:
                     self.lat_i *= max(0.0, 1.0 - p.lat_i_decay * dt)
                 want += self.lat_i
+            if corner_kappa:
+                want = min(want, ff) if ff < 0 else max(want, ff)
             lo, hi = steer_limits(p)
             delta = float(np.clip(want, lo, hi))
             self.steer += p.steer_filter * (delta - self.steer)

@@ -19,13 +19,14 @@ map_node:
     encoder_scale: 1.0     # 엔코더 거리 / 실제 거리. 한 바퀴 돈 뒤 로그 '엔코더 배율 ... 평균' 값을 넣기
     match_window: 0.6      # 흰 선을 넘었을 때 지도 선을 찾는 범위 ± m (마지막으로 맞춘 뒤 1 m 마다 + window_growth)
     window_growth: 0.1
-    conf_full_dist: 2.5    # 마지막으로 맞춘 뒤 이 거리까지 신뢰 1.0
-    conf_zero_dist: 6.0    # 이 거리면 신뢰 0 (그 사이는 직선으로 감소)
+    conf_full_dist: 5.0    # 마지막으로 맞춘 뒤 이 거리까지 신뢰 1.0
+    conf_zero_dist: 9.0    # 이 거리면 신뢰 0 (그 사이는 직선으로 감소)
     min_conf: 0.5          # 신뢰가 이보다 낮으면 보조 기능 전부 끔 (위치 추정·로그는 계속)
 
     # ── 보조 기능 (전부 false = 로그 모드: 주행에 영향 없음) ────────────────────────────
     lost_follow: false     # 차선을 놓치면 지도 곡률대로 조금 더 가며 다시 찾기
-    corner_slow: false     # 코너 전 미리 감속 (속도를 낮추기만)
+    corner_slow: true      # 코너 전 미리 감속 (속도를 낮추기만)
+    corner_steer: true
     corner_line: false     # 코너 아웃-인-아웃 (/lane/offset, 이게 켜진 동안 lane 의 커브 바깥 붙기는 자동으로 꺼짐)
     camera_check: false    # 카메라 곡률이 지도와 크게 다르면 속도만 낮춤
 
@@ -35,9 +36,9 @@ map_node:
     lost_max_dist: 0.8     # 차선을 놓친 뒤 이 거리까지만 (넘으면 예전처럼 정지)
     lost_lookahead: 0.3    # m. 이만큼 앞의 지도 곡률로 조향
     # corner_slow
-    corner_a_lat: 1.0      # m/s² 코너 속도 = √(a_lat × 반지름) → R0.625 에서 0.79 m/s
-    corner_decel: 1.5      # m/s² 코너까지 남은 거리만큼 여유
-    corner_slow_dist: 1.5  # 코너 이 거리 앞부터
+    corner_a_lat: 0.4      # m/s² 코너 속도 = √(a_lat × 반지름) → R0.625 에서 0.50 m/s
+    corner_decel: 1.0      # m/s² 코너까지 남은 거리만큼 여유
+    corner_slow_dist: 2.0  # 코너 이 거리 앞부터
     # corner_line
     corner_line_offset: 0.08  # m 최대 옆 이동 (차선 폭 0.5 에서 선을 안 밟을 만큼)
     corner_line_entry: 0.8    # 코너 이 거리 앞부터 바깥으로

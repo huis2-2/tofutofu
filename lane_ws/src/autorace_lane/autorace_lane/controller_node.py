@@ -27,7 +27,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
 
-from .control_core import ControlParams, LaneController, SignGate
+from .control_core import ControlParams, LaneController, SignGate, decode_map_hint
 from .lane_core import T_HEADING, T_LAT, T_VALID
 
 
@@ -91,12 +91,7 @@ class ControllerNode(Node):
                                    throttle_duration_sec=2.0)
 
     def on_map_hint(self, msg):
-        h = msg.data
-        if len(h) < 5 or h[0] < 0.5:      # 지도 신뢰 낮음 → 보조 안 함
-            self.map_hint = None
-        else:
-            self.map_hint = {'speed_cap': float(h[1]), 'lost_steer': float(h[2]),
-                             'lost_speed': float(h[3]), 'lost_dist': float(h[4])}
+        self.map_hint = decode_map_hint(msg.data)
         self.map_hint_t = time.monotonic()
 
     def current_hint(self, now):
@@ -116,13 +111,13 @@ class ControllerNode(Node):
     def watchdog(self):
         now = time.monotonic()
         if now - self.last_input > self.input_timeout:
-            self.publish(now, False, 0.0)  # 마스크가 끊기면 정지 쪽으로
+            self.publish(now, False, 0.0, use_map=False)  # 마스크가 끊기면 정지 쪽으로
 
-    def publish(self, now, valid, heading, lat=None):
+    def publish(self, now, valid, heading, lat=None, use_map=True):
         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
         self.last_t = now
         boost = self.distance < self.boost_until or self.stage in self.boost_stages
-        hint = self.current_hint(now)
+        hint = self.current_hint(now) if use_map else None
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
                                         heading, self.speed, boost, lat, hint, self.distance)
         mode = 'lost' if info.get('map_lost_follow') else ('on' if hint is not None else None)

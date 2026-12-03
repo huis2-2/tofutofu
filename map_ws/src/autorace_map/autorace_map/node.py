@@ -10,13 +10,14 @@ map:=false 면 이 노드가 없고 /map/hint 도 없어서 controller 는 예�
 """
 
 import math
+import time
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Float32, Float32MultiArray, Float64, String
 
-from .core import (H_CONF, H_KAPPA, H_LOST_DIST, H_LOST_SPEED, H_LOST_STEER, H_S, H_SPEED_CAP,
+from .core import (H_CONF, H_CORNER_KAPPA, H_KAPPA, H_LOST_DIST, H_LOST_SPEED, H_LOST_STEER, H_S, H_SPEED_CAP,
                    H_VALID, HINT_LEN, NO_CAP, Progress, TrackMap, camera_disagrees, corner_offset,
                    corner_speed_cap, lost_steer)
 
@@ -42,6 +43,9 @@ class MapNode(Node):
         self.min_conf = float(d('min_conf', 0.5).value)
         self.f_lost = bool(d('lost_follow', False).value)
         self.f_slow = bool(d('corner_slow', False).value)
+        self.f_steer = bool(d('corner_steer', False).value)
+        self.encoder_timeout = float(d('encoder_timeout', 0.3).value)
+        self.encoder_t = -math.inf
         self.f_line = bool(d('corner_line', False).value)
         self.f_check = bool(d('camera_check', False).value)
         self.wheelbase = float(d('wheelbase', 0.26).value)
@@ -68,13 +72,18 @@ class MapNode(Node):
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_timer(1.0 / float(d('rate', 20.0).value), self.tick)
         feats = [n for n, on in (('lost_follow', self.f_lost), ('corner_slow', self.f_slow),
+                                 ('corner_steer', self.f_steer),
                                  ('corner_line', self.f_line), ('camera_check', self.f_check)) if on]
         self.get_logger().info(
             f'지도 {self.track.length:.2f} m, 흰 선 {len(self.prog.lines)}개, encoder_scale '
             f'{self.prog.scale:.3f}, 보조 기능: {", ".join(feats) if feats else "없음 (로그 모드)"}')
 
     def on_distance(self, msg):
-        self.prog.update_encoder(msg.data)
+        if math.isfinite(msg.data):
+            self.prog.update_encoder(msg.data)
+            self.encoder_t = time.monotonic()
+        else:
+            self.encoder_t = -math.inf
 
     def on_target(self, msg):
         if len(msg.data) <= T_STOP:
@@ -97,7 +106,7 @@ class MapNode(Node):
             return
         s = self.prog.s()
         conf = self.prog.confidence()
-        ok = conf >= self.min_conf
+        ok = conf >= self.min_conf and time.monotonic() - self.encoder_t < self.encoder_timeout
         cap = NO_CAP
         if ok and self.f_slow:
             cap = min(cap, corner_speed_cap(self.track, s, self.a_lat, self.decel, self.slow_look))
@@ -113,6 +122,8 @@ class MapNode(Node):
         h[H_S] = s
         h[H_CONF] = conf
         h[H_KAPPA] = self.track.kappa(s)
+        if ok and self.f_steer:
+            h[H_CORNER_KAPPA] = h[H_KAPPA]
         self.hint_pub.publish(Float32MultiArray(data=[float(x) for x in h]))
         if ok and self.f_line:
             off = corner_offset(self.track, s, self.line_off, self.line_entry, self.line_exit)

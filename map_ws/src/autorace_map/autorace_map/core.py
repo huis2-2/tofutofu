@@ -9,6 +9,7 @@
 보조 기능은 전부 카메라 차선 제어의 '보조' — 조향은 카메라가 주인:
   lost_follow   차선을 놓쳤을 때 지도 곡률대로 조금 더 가며 다시 찾기 (거리·속도 제한)
   corner_slow   코너 전에 지도 반지름으로 미리 감속 (속도를 낮추기만)
+  corner_steer  지도상 코너 진입부터 지도 곡률에 맞는 조향을 보조 (차선 경로가 유효할 때)
   corner_line   코너 아웃-인-아웃: 코너 전 바깥 → 코너 중간 안쪽 → 나갈 때 바깥 (경로 옆 이동, 제한)
   camera_check  카메라 곡률이 지도와 크게 다르면 (엉뚱한 선) 속도만 낮춤
 """
@@ -209,5 +210,6 @@ def camera_disagrees(track, s, cam_kappa, ahead, window, tol):
 
 # /map/hint (Float32MultiArray) 인덱스 — controller_node 가 읽는다
 H_VALID, H_SPEED_CAP, H_LOST_STEER, H_LOST_SPEED, H_LOST_DIST, H_S, H_CONF, H_KAPPA = range(8)
-HINT_LEN = 8
+H_CORNER_KAPPA = 8
+HINT_LEN = 9
 NO_CAP = 99.0

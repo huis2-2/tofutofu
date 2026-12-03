@@ -61,7 +61,7 @@ controller_node:
     # 속도 (m/s). 괄호 µs 는 kff 120 기준 대략값
     v_max: 1.2             # m/s 직선 최고 속도 (≈ 1909 µs). 튜닝하면서 올리기
     v_min: 0.35            # m/s 커브·헤딩 감속의 하한 (≈ 1807 µs)
-    v_boost: 1.6           # m/s 3번 자유 속도 구간 (≈ 1957 → 상한 1950 µs 에 걸림. kff 실측 후 다시 보기)
+    v_boost: 1.2           # m/s 3번 자유 속도 구간
     boost_distance: 3.0    # m. no_speed_limit 표지 후 boost 유지 거리
     sign_boost_stages: [2, 3]     # no_speed_limit 표지는 2번 서행 뒤 ~ 3번 자유 속도 구간에서만 인정
     sign_boost_max: 1             # 주행 한 번에 1번만 (같은 표지를 여러 프레임 보는 건 한 번으로)

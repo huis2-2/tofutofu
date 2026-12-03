@@ -150,3 +150,42 @@ def test_map_hint_speed_cap_and_lost_follow():
     assert on[-1][2] < -0.2                               # 오른쪽으로 꺾음
     assert max(f[0] for f in on) < 0.5                    # lost_dist 까지만
     assert follow[-1][1] == 0.0                           # 그 뒤 예전처럼 정지
+
+
+def test_map_corner_steers_with_straight_camera_path_and_stops_on_lane_loss():
+    import math
+
+    from autorace_lane.control_core import ControlParams, LaneController, decode_map_hint
+
+    params = ControlParams(steer_filter=1.0, accel=100.0, trust_frames=0.0, curv_ff=0.8)
+    controller = LaneController(params)
+    legacy = [1.0, 0.5, 0.0, 0.0, 0.8, 8.065, 1.0, -1.6]
+    path = _straight(0.0)
+    _, steer, _ = controller.step(0.0, 0.033, True, path, 0.0, 0.5,
+                                  hint=decode_map_hint(legacy))
+    assert steer == 0.0
+    hint = decode_map_hint(legacy + [-1.6])
+    speed, steer, info = controller.step(0.03, 0.033, True, path, 0.0, 0.5, hint=hint)
+    assert steer == info['ff'] == math.atan(-params.wheelbase * 1.6)
+    assert speed == 0.5
+
+    _, steer, _ = controller.step(0.06, 0.033, True, path, 0.0, 0.5,
+                                  hint=decode_map_hint(legacy + [10.0]))
+    assert steer == params.max_steer
+    _, steer, _ = controller.step(0.09, 0.033, True, path, 0.0, 0.5,
+                                  hint=decode_map_hint(legacy + [-10.0]))
+    assert steer == -params.max_steer_right
+
+    speed, _, info = controller.step(0.6, 0.033, False, None, 0.0, 0.5, hint=hint)
+    assert speed == 0.0
+    assert not info.get('map_lost_follow')
+
+
+def test_map_hint_rejects_invalid_messages():
+    from autorace_lane.control_core import decode_map_hint
+
+    assert decode_map_hint([1.0]) is None
+    assert decode_map_hint([0.0, 0.5, 0.0, 0.0, 0.8]) is None
+    assert decode_map_hint([float('nan'), 0.5, 0.0, 0.0, 0.8]) is None
+    assert decode_map_hint([1.0, float('nan'), 0.0, 0.0, 0.8]) is None
+    assert decode_map_hint([1.0, 0.5, 0.0, 0.0, 0.8, 8.065, 1.0, -1.6, float('nan')])['corner_kappa'] == 0.0
