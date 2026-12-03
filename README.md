@@ -11,6 +11,7 @@ Jetson Orin Nano · ROS 2 Jazzy · RC카 (서보 + ESC + 엔코더) · USB 카�
 | 공통 | [sensor_ws](sensor_ws/) | 카메라(저지연), 엔코더(+속도 m/s·거리), LiDAR |
 | 공통 | [yolo_ws](yolo_ws/) | YOLO11n-seg TensorRT 하나로 차선 마스크 + 표지판/신호등/콘/장애물 |
 | 공통 | [lane_ws](lane_ws/) | 마스크 → 왜곡 보정·BEV → 중앙 경로 → Pure Pursuit (`/mission/lane`), 3번 자유 속도 boost |
+| 공통 | [map_ws](map_ws/) | 트랙 지도 + 엔코더 위치 추정 → 차선 제어 보조 (`map:=true` 일 때만) |
 | 공통 | [course_ws](course_ws/) | 지금 몇 번 구간인지 (`/course/stage`) → 미션은 자기 구간에서만 |
 | 2·4·9 | [slow_ws](slow_ws/) | 서행: 흰 선 넘는 순간 진입 속도의 45% |
 | 5 | [crosswalk_ws](crosswalk_ws/) | 횡단보도 정지선 2 cm 앞 정지, 3초 후 출발 |
@@ -31,6 +32,7 @@ cd ~/tofutofu && ./build_all.sh
 source source_all_ws.bash
 ros2 launch autorace_bringup autorace.launch.py     # 주행 + rosbag 기록
 # 대회: wait_start:=true 로 미리 띄워 두고, 차를 출발선에 내려놓은 뒤 ./tools/start.sh (5초 안에 출발)
+# 지도 보조: map:=true (map_ws/README.md 의 순서대로 엔코더 배율부터 맞추기)
 ./tools/upload_bag.sh --all                         # 주행 후: 검사 + GitHub 업로드
 ```
 
@@ -49,6 +51,7 @@ ros2 launch autorace_bringup autorace.launch.py     # 주행 + rosbag 기록
 | ~~정지선 → 횡단보도 줄무늬~~ 0.07 m (정지선 30 + 간격 40 mm) | `crosswalk.yaml`, `signal.yaml` `stopline_gap` | 반영 완료 |
 | 차 앞/뒤 끝 (뒷바퀴 축 기준), 주차 칸 치수 | `parking.yaml` `car_front`, `car_rear`, `slot_*` | 줄자. 시작 로그 `주차 기하` 의 앞 여유 확인 |
 | 구간 길이 (fallback) | `course.yaml` `max_stage_dist` | 트랙에서 실측 |
+| 트랙 지도 (직선 길이, 코너 반지름, 흰 선 위치), 엔코더 배율 | `map.yaml` | [map_ws/README.md](map_ws/README.md) 맞추는 순서 |
 
 ## 만드는 순서
 1. drive_node + 엔코더 속도 PID (`missions:=false`, 차를 띄워 놓고 먼저 시험)

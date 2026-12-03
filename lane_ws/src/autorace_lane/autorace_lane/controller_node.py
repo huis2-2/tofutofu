@@ -8,6 +8,8 @@
   /yolo/no_speed_limit  std_msgs/Bool → boost_distance 동안 v_boost
                         (sign_boost_stages 구간에서만, 주행당 sign_boost_max 번. 코스 정보 없으면 무시)
   /course/stage         std_msgs/Int8 → boost_stages (3번 자유 속도 구간) 동안 v_boost
+  /map/hint             std_msgs/Float32MultiArray (map:=true 일 때만 옴) → 지도 보조
+                        (map_hint_timeout 안의 것만. 없으면 예전과 완전히 같음)
 출력
   /mission/lane         ackermann_msgs/AckermannDriveStamped (speed m/s, steering_angle rad, + 왼쪽)
 """
@@ -39,6 +41,10 @@ class ControllerNode(Node):
         self.boost_stages = [int(x) for x in self.declare_parameter('boost_stages', [3]).value]
         self.stage = -1
         self.trusted = None
+        self.map_hint_timeout = float(self.declare_parameter('map_hint_timeout', 0.5).value)
+        self.map_hint = None
+        self.map_hint_t = -1e9
+        self.map_mode = None
         d = self.declare_parameter
         self.sign_gate = SignGate(
             stages=[int(x) for x in d('sign_boost_stages', [2, 3]).value],
@@ -59,6 +65,7 @@ class ControllerNode(Node):
         self.create_subscription(Float64, '/encoder/distance', self.on_distance, 10)
         self.create_subscription(Bool, '/yolo/no_speed_limit', self.on_boost, 10)
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
+        self.create_subscription(Float32MultiArray, '/map/hint', self.on_map_hint, 10)
         self.create_timer(0.05, self.watchdog)
 
     def on_speed(self, msg):
@@ -78,6 +85,18 @@ class ControllerNode(Node):
         elif first:
             self.get_logger().info(f'no_speed_limit 표지 무시 (구간 {self.stage}, 사용 {self.sign_gate.uses}회)',
                                    throttle_duration_sec=2.0)
+
+    def on_map_hint(self, msg):
+        h = msg.data
+        if len(h) < 5 or h[0] < 0.5:      # 지도 신뢰 낮음 → 보조 안 함
+            self.map_hint = None
+        else:
+            self.map_hint = {'speed_cap': float(h[1]), 'lost_steer': float(h[2]),
+                             'lost_speed': float(h[3]), 'lost_dist': float(h[4])}
+        self.map_hint_t = time.monotonic()
+
+    def current_hint(self, now):
+        return self.map_hint if now - self.map_hint_t < self.map_hint_timeout else None
 
     def on_path(self, msg):
         self.path = np.array([[p.pose.position.x, p.pose.position.y] for p in msg.poses])
@@ -99,8 +118,14 @@ class ControllerNode(Node):
         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
         self.last_t = now
         boost = self.distance < self.boost_until or self.stage in self.boost_stages
+        hint = self.current_hint(now)
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
-                                        heading, self.speed, boost, lat)
+                                        heading, self.speed, boost, lat, hint, self.distance)
+        mode = 'lost' if info.get('map_lost_follow') else ('on' if hint is not None else None)
+        if mode != self.map_mode:
+            self.get_logger().info({'lost': '지도 보조: 차선 놓침 → 지도 곡률로 이어 감',
+                                    'on': '지도 보조 사용 중', None: '지도 보조 없음'}[mode])
+            self.map_mode = mode
         trusted = info.get('trusted')
         if trusted is not None and trusted != self.trusted:
             if trusted:

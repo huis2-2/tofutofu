@@ -189,6 +189,7 @@ class LaneController:
         self.stable = 0
         self.distrust = ''           # 마지막으로 신뢰를 잃은 이유 ('재획득' / '급변')
         self.lat_i = 0.0             # 횡오차 적분 조향 (rad)
+        self.lost_odo = None         # 지도 보조(lost_follow): 차선을 놓친 순간의 엔코더 거리
 
     def _trust(self, lat, heading):
         """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
@@ -203,8 +204,13 @@ class LaneController:
         self.prev_valid, self.prev_lat, self.prev_heading = True, lat, heading
         return self.stable >= p.trust_frames
 
-    def step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None):
-        """lat: 횡오차 (m, /lane/target). 반환: (speed m/s, steering rad, info dict)."""
+    def step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
+             hint=None, odo=None):
+        """lat: 횡오차 (m, /lane/target).
+        hint: 지도 보조 (map_node /map/hint 를 dict 로, 없으면 None → 예전과 완전히 같음)
+              {'speed_cap': m/s, 'lost_steer': rad, 'lost_speed': m/s (0 = 끔), 'lost_dist': m}
+        odo: 엔코더 누적 거리 (lost_follow 거리 제한용).
+        반환: (speed m/s, steering rad, info dict)."""
         p = self.p
         info = {}
         if valid and path is not None and len(path) >= 2:
@@ -228,8 +234,19 @@ class LaneController:
                 v = max(p.v_min, v * sat ** p.sat_slowdown)
             if not trusted:
                 v = min(v, p.trust_speed)
+            if hint is not None:
+                v = min(v, hint['speed_cap'])   # 지도: 코너 전 감속 / 카메라 의심 (낮추기만)
+            self.lost_odo = None
             info = {'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
                     'trusted': trusted}
+        elif self._map_lost_follow(hint, odo):
+            # 지도 보조: 차선을 놓쳐도 lost_dist 까지는 지도 곡률대로 천천히 가며 다시 찾기
+            self.prev_valid = False
+            self.lat_i = 0.0
+            lo, hi = steer_limits(p)
+            self.steer += p.steer_filter * (float(np.clip(hint['lost_steer'], lo, hi)) - self.steer)
+            v = hint['lost_speed']
+            info = {'map_lost_follow': True}
         elif self.last_valid_t is not None and t - self.last_valid_t < p.lost_hold_sec:
             self.prev_valid = False
             self.lat_i = 0.0
@@ -244,3 +261,12 @@ class LaneController:
             v = max(min(v, self.speed_cmd + p.accel * dt), floor)
         self.speed_cmd = v
         return v, self.steer, info
+
+    def _map_lost_follow(self, hint, odo):
+        """차선을 놓친 이번 프레임에 지도 보조로 이어 갈지. 처음 놓친 순간부터 lost_dist 까지만."""
+        if hint is None or hint['lost_speed'] <= 0 or odo is None:
+            self.lost_odo = None
+            return False
+        if self.lost_odo is None:
+            self.lost_odo = odo
+        return abs(odo - self.lost_odo) < hint['lost_dist']

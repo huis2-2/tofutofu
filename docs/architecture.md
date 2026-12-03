@@ -84,7 +84,9 @@ parking_node ─/lane/offset─► lane_node      cone_node ◄─/yolo/detectio
 | `/lane/target` | Float32MultiArray | lane_node | 아래 표 |
 | `/lane/zigzag` | UInt8 | lane_node | 0 / 1 한쪽 / 2 양쪽 |
 | `/lane/change` | Int8 | objavoid_node | +1 왼쪽 / -1 오른쪽 차선으로 |
-| `/lane/offset` | Float32 | parking_node | 경로를 옆으로 (m, + 왼쪽), 0.5초 유효 |
+| `/lane/offset` | Float32 | parking_node, map_node | 경로를 옆으로 (m, + 왼쪽), 0.5초 유효 |
+| `/map/hint` | Float32MultiArray | map_node | `map:=true` 일 때만. 지도 보조 (map_ws/README.md) |
+| `/map/status` | String | map_node | 지도 위치·신뢰·다음 코너 |
 | `/course/stage` | Int8 | course_node | 교수님 규칙 구간 1~11, 12 = 완료 (10 Hz) |
 | `/course/name` | String | course_node | 구간 이름 (바뀔 때) |
 | `/course/set_stage` | Int8 | (사용자) | 구간 수동 지정 (시험용) |

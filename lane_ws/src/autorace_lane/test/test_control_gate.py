@@ -98,3 +98,36 @@ def test_lateral_integral_pushes_back_to_center():
     c.step(5.0, 1 / 30, False, None, 0.0, 1.0)
     assert c.lat_i == 0.0                         # 차선 놓치면 초기화
 
+
+
+def test_map_hint_none_is_unchanged():
+    from autorace_lane.control_core import ControlParams, LaneController
+    a, b = LaneController(ControlParams()), LaneController(ControlParams())
+    t = 0.0
+    for i in range(40):
+        valid = not (15 <= i < 30)
+        ra = a.step(t, 0.033, valid, _straight(0.0) if valid else None, 0.0, 0.5, lat=0.0)
+        rb = b.step(t, 0.033, valid, _straight(0.0) if valid else None, 0.0, 0.5, lat=0.0,
+                    hint=None, odo=0.02 * i)
+        assert ra[:2] == rb[:2]
+        t += 0.033
+
+
+def test_map_hint_speed_cap_and_lost_follow():
+    from autorace_lane.control_core import ControlParams, LaneController
+    c = LaneController(ControlParams(v_max=1.2, trust_speed=3.0, accel=100.0))
+    hint = {'speed_cap': 0.6, 'lost_steer': -0.3, 'lost_speed': 0.3, 'lost_dist': 0.5}
+    v, _, _ = c.step(0.0, 0.033, True, _straight(0.0), 0.0, 1.0, lat=0.0, hint=hint, odo=0.0)
+    assert v <= 0.6                                       # 코너 전 감속 (낮추기만)
+    odo, t = 0.0, 0.033
+    follow = []
+    for _ in range(40):                                   # 차선 놓침
+        v, steer, info = c.step(t, 0.033, False, None, 0.0, 0.3, hint=hint, odo=odo)
+        follow.append((odo, v, steer, info.get('map_lost_follow', False)))
+        odo += 0.02
+        t += 0.033
+    on = [f for f in follow if f[3]]
+    assert on and all(f[1] == 0.3 for f in on)            # 지도 곡률로 0.3 m/s
+    assert on[-1][2] < -0.2                               # 오른쪽으로 꺾음
+    assert max(f[0] for f in on) < 0.5                    # lost_dist 까지만
+    assert follow[-1][1] == 0.0                           # 그 뒤 예전처럼 정지

@@ -7,6 +7,7 @@
   ros2 launch autorace_bringup autorace.launch.py missions:=false # 차선 주행만 (속도 튜닝)
   ros2 launch autorace_bringup autorace.launch.py wait_start:=true # 대회: 미리 띄워 두고 ./tools/start.sh 로 출발
   ros2 launch autorace_bringup autorace.launch.py start_stage:=8   # 8번(라바콘)부터 시험
+  ros2 launch autorace_bringup autorace.launch.py map:=true        # 트랙 지도 보조 (map_ws/config/map.yaml 에서 기능별로 켬)
 
 각 패키지 설정은 <패키지>/config/*.yaml. 이 launch 는 그 파일들을 그대로 쓴다.
 """
@@ -39,6 +40,14 @@ def cfg(pkg, name):
     return os.path.join(get_package_share_directory(pkg), 'config', name)
 
 
+def cfg_optional(pkg, name):
+    """map_ws 를 아직 빌드 안 했어도 map:=false 면 launch 가 돌게 (map:=true 면 노드 시작에서 에러)."""
+    try:
+        return cfg(pkg, name)
+    except Exception:  # noqa: BLE001 (PackageNotFoundError)
+        return {}
+
+
 RECORD_TOPICS = [
     '/camera/image_raw/compressed',
     '/drive/cmd', '/drive/steering_us', '/drive/throttle_us', '/drive/steering',
@@ -50,6 +59,7 @@ RECORD_TOPICS = [
     '/crosswalk/state', '/signal/state', '/parking/state',
     '/slow/active', '/objavoid/active', '/cone/active',
     '/course/stage', '/lane/offset', '/lane/change',
+    '/map/hint', '/map/status',
 ]
 
 
@@ -62,6 +72,7 @@ def generate_launch_description():
     bag_dir = LaunchConfiguration('bag_dir')
     wait_start = LaunchConfiguration('wait_start')
     start_stage = LaunchConfiguration('start_stage')
+    use_map = LaunchConfiguration('map')
     sensors = cfg('autorace_bringup', 'sensors.yaml')
 
     def node(pkg, exe, config, condition=None, extra=None, env=None):
@@ -83,6 +94,8 @@ def generate_launch_description():
                               description='true: /mux/enable 받을 때까지 정지 (tools/start.sh)'),
         DeclareLaunchArgument('start_stage', default_value='1',
                               description='코스 구간 1~11 (그 구간부터 시험)'),
+        DeclareLaunchArgument('map', default_value='false',
+                              description='true: 트랙 지도 보조 노드 (map_ws). false 면 예전과 완전히 같음'),
 
         # sensor_ws
         node('camera_node', 'camera_node', sensors,
@@ -96,6 +109,9 @@ def generate_launch_description():
         node('autorace_lane', 'lane_node', cfg('autorace_lane', 'lane.yaml'),
              extra={'publish_debug': ParameterValue(debug, value_type=bool)}),
         node('autorace_lane', 'controller_node', cfg('autorace_lane', 'lane.yaml')),
+
+        # map_ws: 트랙 지도 + 위치 추정 → /map/hint (controller 보조), /lane/offset (코너 아웃-인-아웃)
+        node('autorace_map', 'map_node', cfg_optional('autorace_map', 'map.yaml'), IfCondition(use_map)),
 
         # course_ws: 지금 몇 번 구간인지 → 미션마다 자기 구간에서만 동작
         node('autorace_course', 'course_node', cfg('autorace_course', 'course.yaml'),
