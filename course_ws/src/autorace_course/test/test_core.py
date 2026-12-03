@@ -56,3 +56,11 @@ def test_stage_allowed():
     assert stage_allowed(-1, [5])
     assert stage_allowed(5, [5, 6])
     assert not stage_allowed(4, [5, 6])
+
+
+def test_fork_does_not_jump_to_slow_c():
+    c = Course()
+    c.set(FORK)
+    assert not c.event('slow_on')       # 갈림길 앞 오검출 서행이 9번으로 건너뛰지 않음
+    assert c.stage == FORK
+    assert c.event('cone_on') and c.event('slow_on') and c.stage == SLOW_C

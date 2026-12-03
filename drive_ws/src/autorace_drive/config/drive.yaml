@@ -21,7 +21,7 @@ drive_node:
     # 속도 PID (엔코더 /encoder/speed 필요)
     neutral_us: 1680.0     # 실측 정지
     deadband_us: 85.0      # 실측 주행 시작 1765 - 정지 1680
-    kff: 120.0             # TODO(실측) µs per m/s. 재는 법: drive_ws/README.md 'kff 재기'
+    kff: 50.0             # TODO(실측) µs per m/s. 재는 법: drive_ws/README.md 'kff 재기'
     kp: 80.0
     ki: 120.0
     kd: 0.0

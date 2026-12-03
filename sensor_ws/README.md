@@ -6,10 +6,14 @@
 | encoder_node (C++) | encoder_node | `/encoder/count`, `/encoder/pulses`, `/encoder/direction`, **`/encoder/speed` (m/s)**, **`/encoder/distance` (m)** |
 | sllidar_ros2 | sllidar_node | `/scan` |
 
-엔코더 거리·속도 = Total Pulses(`/encoder/pulses`) 변화량 × **0.00412 m** (`meters_per_pulse`).
-방향은 엔코더 A/B 가 아니라 **ESC 명령** `/drive/throttle_us` 로 판단: 1680 보다 크면 전진, 작으면 후진.
-주행 중 1680 아래 펄스는 브레이크이므로, 바퀴가 `switch_stop_time`(0.1초) 이상 멈춰 있을 때만 방향을 바꿉니다.
-`/drive/throttle_us` 는 drive_node 와 drive_record.py 가 발행합니다. 설정: `bringup_ws/src/autorace_bringup/config/sensors.yaml`.
+기본 설정(`use_count: true`)에서 거리 변화량은 `/encoder/count` 변화량에 `meters_per_count`를 곱해 계산합니다. 속도는 이 거리 변화량을 경과 시간으로 나눠 필터링하고, 방향은 카운트 변화의 부호로 판단합니다.
+
+## 엔코더 1 m 실측
+
+1. 엔코더 노드를 띄우고 `ros2 topic echo /encoder/count`로 정지 상태의 시작 카운트를 확인합니다.
+2. 차를 손으로 직선으로 정확히 1 m 전진시킨 뒤 정지 상태의 끝 카운트를 확인합니다. 노드는 측정 중 계속 실행합니다. 전진할 때 카운트가 줄면 `reverse`를 반대로 설정하고 노드를 재시작한 뒤 다시 측정합니다.
+3. `bringup_ws/src/autorace_bringup/config/sensors.yaml`의 `meters_per_count`를 `1.0 / abs(끝 카운트 - 시작 카운트)`의 계산 결과로 바꿉니다.
+4. 새 설정으로 노드를 재시작한 뒤, 같은 1 m 구간에서 `ros2 topic echo /encoder/distance`의 시작값과 끝값 차이가 약 +1.0 m인지 확인합니다.
 
 ## 빌드
 

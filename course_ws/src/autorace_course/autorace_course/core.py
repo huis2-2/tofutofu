@@ -34,7 +34,7 @@ TRANSITIONS = (
     ('objavoid_on', (OBSTACLE,), OBSTACLE),
     ('fork_sign', (OBSTACLE, FORK), FORK),
     ('cone_on', (OBSTACLE, FORK, CONE), CONE),
-    ('slow_on', (FORK, CONE, SLOW_C), SLOW_C),
+    ('slow_on', (CONE, SLOW_C), SLOW_C),   # 갈림길(7)에서 바로 9로 건너뛰지 않음 (12-03 190733)
     ('signal_on', (CONE, SLOW_C, SIGNAL), SIGNAL),
     ('signal_done', (SIGNAL,), PARKING),
     ('parked', (SIGNAL, PARKING), DONE),

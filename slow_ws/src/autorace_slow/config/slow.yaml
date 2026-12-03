@@ -1,7 +1,7 @@
 slow_node:
   ros__parameters:
     ratio: 0.45            # 흰 선 통과 순간 속도의 45% (규칙: 50%, 육안 판정이라 여유)
-    max_speed: 0.45        # 서행 상한 m/s
+    max_speed: 0.50        # 서행 상한 m/s (0.45 → 0.50)
     min_speed: 0.15        # 방지턱/지그재그에서 멈추지 않도록
     line_to_marker: 0.10   # 흰 선 → 마름모 (도면 약 10 cm). 선을 못 봤을 때만 사용
     match_window: 0.6      # 마름모 앞 이 거리 안의 선만 서행 시작선으로 인정

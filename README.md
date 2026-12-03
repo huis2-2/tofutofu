@@ -40,7 +40,7 @@ ros2 launch autorace_bringup autorace.launch.py     # 주행 + rosbag 기록
 
 | 값 | 어디에 | 어떻게 |
 |---|---|---|
-| ~~엔코더~~ 0.00412 m/pulse, 방향 = ESC 명령 | `sensors.yaml` | 반영 완료 |
+| 엔코더 거리 환산값 `meters_per_count` | `sensors.yaml` | [1 m 실측](sensor_ws/README.md#엔코더-1-m-실측) |
 | ~~최대 조향각~~ 좌 20° / 우 23°, ~~축거~~ 0.26 m | `drive.yaml`, `lane.yaml`, `parking.yaml`, `cone.yaml` | 반영 완료 |
 | ~~ESC~~ 정지 1680 / 시작 1765 / 최고 1950 | `drive.yaml`, `drive_record.py` | 반영 완료. `kff` 는 `open_loop: true` 로 시험 |
 | ~~카메라 렌즈 캘리브레이션 (어안)~~ | `camera_calib.yaml` K, D | 반영 완료 (11-26) |
