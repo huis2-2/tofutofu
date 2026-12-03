@@ -20,9 +20,7 @@ class CourseNode(Node):
         super().__init__('course_node')
         d = self.declare_parameter
         start = int(d('start_stage', 1).value)
-        limits = list(d('max_stage_dist', [0.0] * 12).value)
-        max_dist = {i + 1: float(v) for i, v in enumerate(limits) if float(v) > 0}
-        self.course = Course(start, max_dist)
+        self.course = Course(start)
         self.s = 0.0
         self.prev = {}
         self.pub = self.create_publisher(Int8, '/course/stage', 10)
@@ -33,6 +31,7 @@ class CourseNode(Node):
         self.create_subscription(Bool, '/objavoid/active', lambda m: self.edge('objavoid', m.data), 10)
         self.create_subscription(Bool, '/cone/active', lambda m: self.edge('cone', m.data), 10)
         self.create_subscription(Int8, '/yolo/LR_sign', lambda m: self.fire('fork_sign'), 10)
+        self.create_subscription(Bool, '/yolo/no_speed_limit', self.on_free_sign, 10)
         self.create_subscription(String, '/crosswalk/state', lambda m: self.state('crosswalk', m.data), 10)
         self.create_subscription(String, '/signal/state', lambda m: self.state('signal', m.data), 10)
         self.create_subscription(String, '/parking/state', self.on_parking, 10)
@@ -65,6 +64,10 @@ class CourseNode(Node):
     def on_parking(self, msg):
         if msg.data == 'PARKED':
             self.fire('parked')
+
+    def on_free_sign(self, msg):
+        if msg.data:
+            self.fire('free_sign')
 
     def on_set(self, msg):
         if self.course.set(int(msg.data), self.s, 'manual'):

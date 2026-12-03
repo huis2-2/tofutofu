@@ -40,7 +40,7 @@ class SlowMission:
 
     def __init__(self, ratio=0.45, max_speed=0.45, min_speed=0.15, line_to_marker=0.10,
                  match_window=0.6, arm_distance=2.5, until_line_min=0.6, until_line_max=3.0,
-                 handoff_max=4.0, handoff_stop=8.0, min_measure=0.03, max_measure=1.2):
+                 handoff_max=4.0, handoff_stop=0.0, min_measure=0.03, max_measure=1.2):
         self.ratio = ratio
         self.max_speed = max_speed
         self.min_speed = min_speed
@@ -48,7 +48,6 @@ class SlowMission:
         self.match_window = match_window
         self.arm_distance = arm_distance
         self.until_line_min = until_line_min
-        self.until_line_max = until_line_max
         self.handoff_max = handoff_max
         self.handoff_stop = handoff_stop
         self.min_measure = min_measure
@@ -131,6 +130,20 @@ class SlowMission:
         if self.state == SLOW and self.mode == 'handoff':
             self._end('operator_abort')
 
+    def on_free_sign(self):
+        """확인된 no_speed_limit 표지는 첫 서행만 해제한다."""
+        if self.state in (ARMED, SLOW) and self.zone_count == 0:
+            if self.state == ARMED or self.mode == 'line':
+                self._end('free_sign')
+
+    def on_crosswalk(self, done):
+        """첫 서행 해제 단서를 놓쳤으면 횡단보도 완료를 새 종료 조건으로 쓴다."""
+        if self.state == SLOW and self.mode == 'line':
+            self.mode = 'handoff'
+            self.end_stage = 6
+            self.mission = 'crosswalk'
+            self.done_base = dict(done)
+
     def run(self, s):
         return 0.0 if self.trigger_s is None else s - self.trigger_s
 
@@ -171,9 +184,6 @@ class SlowMission:
         if self.mode == 'line':
             if self.crossed is not None and run >= self.until_line_min:
                 self._end('next_line')
-                return None
-            if run > self.until_line_max:
-                self._end('distance_limit')
                 return None
         else:
             if self._mission_done(done):

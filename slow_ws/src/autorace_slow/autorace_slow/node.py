@@ -37,9 +37,8 @@ class SlowNode(Node):
             match_window=float(d('match_window', 0.6).value),
             arm_distance=float(d('arm_distance', 2.5).value),
             until_line_min=float(d('until_line_min', 0.6).value),
-            until_line_max=float(d('until_line_max', 3.0).value),
             handoff_max=float(d('handoff_max', 4.0).value),
-            handoff_stop=float(d('handoff_stop', 8.0).value))
+            handoff_stop=float(d('handoff_stop', 0.0).value))
         self.use_sign = bool(d('use_sign', True).value)
         self.use_zigzag = bool(d('use_zigzag', True).value)
         self.stages = [int(x) for x in d('stages', [1, 2, 3, 4, 7, 8, 9, 10]).value]
@@ -50,6 +49,7 @@ class SlowNode(Node):
         self.v = 0.0
         self.stage = -1
         self.cue = False
+        self.free_sign_visible = False
         self.diamond = -1.0
         self.line = -1.0
         self.zigzag = 0
@@ -70,6 +70,7 @@ class SlowNode(Node):
         self.create_subscription(AckermannDriveStamped, '/mission/cone/command_06', self.on_cone, 10)
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Bool, '/yolo/slow_sign', self.on_sign, 10)
+        self.create_subscription(Bool, '/yolo/no_speed_limit', self.on_free_sign, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_subscription(UInt8, '/lane/zigzag', lambda m: setattr(self, 'zigzag', m.data), 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
@@ -90,10 +91,17 @@ class SlowNode(Node):
         self.cone_t = time.monotonic()
 
     def on_mission(self, name, state):
+        if name == 'crosswalk' and state in ('APPROACH', 'HOLD'):
+            self.mission.on_crosswalk(self.done)
         prev = self.mission_state.get(name)
         if state in ('PASS', 'DONE') and prev not in ('PASS', 'DONE'):
             self.done[name] += 1
         self.mission_state[name] = state
+
+    def on_free_sign(self, msg):
+        if msg.data and not self.free_sign_visible and self.stage in (-1, 1, 2, 3):
+            self.mission.on_free_sign()
+        self.free_sign_visible = msg.data
 
     def on_sign(self, msg):
         if self.use_sign:

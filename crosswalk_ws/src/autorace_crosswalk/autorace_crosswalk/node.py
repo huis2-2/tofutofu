@@ -44,7 +44,7 @@ class CrosswalkNode(Node):
             min_trigger=float(d('min_trigger', 0.15).value),
             arrival_distance=float(d('arrival_distance', 0.05).value),
             arrival_frames=int(d('arrival_frames', 3).value))
-        self.stages = [int(x) for x in d('stages', [3, 4, 5]).value]
+        self.stages = [int(x) for x in d('stages', [1, 2, 3, 4, 5]).value]
         self.stage = -1
         self.slow = None
         self.slow_t = 0.0

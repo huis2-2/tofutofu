@@ -8,10 +8,10 @@
 |---|---|---|
 | 1 | 출발 | |
 | 2 | 서행 (마름모) | `/slow/active` 시작 |
-| 3 | 자유 속도 (`v_boost`) | 서행 끝 (3번 시작선) |
+| 3 | 자유 속도 (`v_boost`) | 첫 서행 종료 (다음 흰 선 통과) 또는 `no_speed_limit` |
 | 4 | 서행 (지그재그) | 서행 시작 |
 | 5 | 횡단보도 3초 정지 | `/crosswalk/state` APPROACH |
-| 6 | 장애물 (박스 5개) | 횡단보도 PASS (또는 `/objavoid/active`) |
+| 6 | 장애물 (박스 5개) | 횡단보도 PASS/DONE |
 | 7 | 갈림길 A/B | `/yolo/LR_sign` |
 | 8 | 라바콘 | `/cone/active` 시작 |
 | 9 | 서행 (마름모) | 서행 시작 |
@@ -26,7 +26,7 @@
 | 인식 | 받는 구간 | 횟수 | 설정 |
 |---|---|---|---|
 | 마름모 / 노면 `slow` / 지그재그 (서행 준비) | 1~4, 7~10 | 서행 구간마다 (2·4·9번) | `slow.yaml` `stages` |
-| 횡단보도 줄무늬 (3초 정지) | 3~5 | 1번 | `crosswalk.yaml` `stages`, `max_count` |
+| 횡단보도 줄무늬 (3초 정지) | 1~5 | 1번 | `crosswalk.yaml` `stages`, `max_count` |
 | 신호등 / 신호등 앞 정지선 | 8~10 | 1번 | `signal.yaml` `stages`, `line_trigger_stages`, `max_count` |
 | `Go_A` / `Go_B` | 5~7 | 그 구간 동안 | `lane.yaml` `fork_stages`, `objavoid.yaml` `fork_stages` |
 | 장애물 박스 (LiDAR) | 5~7 | 그 구간 동안 | `objavoid.yaml` `stages` |
@@ -39,7 +39,11 @@
 
 ## 구간 넘김
 
-- 앞으로만 진행. 이벤트를 놓쳐도 한두 구간 건너뛰기를 허용하고, 구간마다 `max_stage_dist` (m) 를 넘으면 다음 구간으로 (fallback)
+- 구간은 라벨을 확인한 미션의 시작·완료 이벤트로 전환합니다. 엔코더 누적거리로 자동 전환하지 않습니다.
+- 앞선 서행 표시를 놓쳤어도 `cross_walk`가 확인되면 1~4번에서 횡단보도 미션을 시작합니다.
+- 첫 서행은 다음 흰 선 통과 또는 `no_speed_limit` 확인으로 해제합니다. 이후 서행은 횡단보도·신호등 정지 대기가 끝날 때 해제합니다.
+- `fixed_obstacle`은 박스 회피, `cone`은 콘 경로 추종, `parking_obstacle`은 주차 물체로 각각 사용합니다.
+- 거리 계산은 인식한 선의 통과 위치, 정지선 감속, 장애물 지도와 회피 원호, 주차 동작에 사용합니다.
 - 미션별 구간: 각 `config/*.yaml` 의 `stages`
 - 한 구간만 시험: `ros2 launch autorace_bringup autorace.launch.py start_stage:=8` 또는
   `ros2 topic pub --once /course/set_stage std_msgs/Int8 "{data: 8}"`

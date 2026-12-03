@@ -54,12 +54,13 @@ RECORD_TOPICS = [
     '/encoder/speed', '/encoder/distance', '/encoder/count',
     '/scan',
     '/yolo/detections', '/yolo/signal', '/yolo/LR_sign',
+    '/yolo/slow_sign', '/yolo/no_speed_limit', '/yolo/parking_sign',
     '/lane/target', '/lane/path', '/lane/zigzag', '/lane/control_debug',
     '/mission/lane', '/mux/active_source',
     '/crosswalk/state', '/signal/state', '/parking/state',
     '/slow/active', '/objavoid/active', '/cone/active',
     '/slow/state', '/objavoid/state',
-    '/course/stage', '/lane/offset', '/lane/change',
+    '/course/stage', '/course/name', '/lane/offset', '/lane/change',
     '/map/hint', '/map/status',
 ]
 

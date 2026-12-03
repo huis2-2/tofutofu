@@ -18,5 +18,5 @@ crosswalk_node:
     pass_distance: 0.8    # 출발 후 이 거리 동안 다시 안 섬
     max_count: 1          # 5번 횡단보도 1개 (10번은 signal 담당)
     signal_ignore_sec: 4.0  # 코스 노드가 없을 때만: 신호등이 보이면 이 시간 동안 시작 안 함 (코스를 알면 무시)
-    stages: [3, 4, 5]     # 코스 구간 (course_ws). 코스 노드가 없으면 무시
+    stages: [1, 2, 3, 4, 5] # 앞선 서행 단서를 놓쳐도 cross_walk 확인 시 첫 횡단보도 시작
     lane_timeout: 0.3

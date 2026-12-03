@@ -37,19 +37,33 @@ def test_obstacle_does_not_skip_crosswalk():
     assert c.stage == OBSTACLE
 
 
-def test_missed_crosswalk_falls_back_by_distance():
+def test_crosswalk_requires_completion_even_after_distance_jump():
     c = Course(max_dist={CROSSWALK: 3.0})
     c.set(CROSSWALK, 0.0)
-    assert c.update_distance(3.5)
+    assert not c.update_distance(300.0)
+    assert c.stage == CROSSWALK
+    assert c.event('crosswalk_done')
     assert c.stage == OBSTACLE
 
 
-def test_distance_fallback():
+def test_start_waits_for_recognition_even_with_legacy_distance_limit():
     c = Course(max_dist={START: 3.0})
     c.update_distance(0.0)
     assert not c.update_distance(2.0)
-    assert c.update_distance(3.5)
-    assert c.stage == SLOW_A
+    assert not c.update_distance(300.0)
+    assert c.stage == START
+    assert c.event('free_sign')
+    assert c.stage == FREE
+
+
+def test_crosswalk_can_recover_missed_early_slow_cues():
+    for stage in (START, SLOW_A, FREE, SLOW_B):
+        c = Course(start_stage=stage)
+        assert c.event('crosswalk_on')
+        assert c.stage == CROSSWALK
+        assert not c.event('free_sign')
+        assert not c.event('fork_sign')
+        assert not c.event('cone_on')
 
 
 def test_stage_allowed():

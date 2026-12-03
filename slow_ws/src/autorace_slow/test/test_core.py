@@ -107,7 +107,7 @@ def test_stage_skip_requires_completion_or_explicit_abort():
     assert m.step(2.0, 1.0, 0.4, stage=6) is not None
     assert m.step(3.0, 1.0, 0.4, stage=8, done={'signal': 1}) == m.target
     assert m.step(5.0, 1.0, 0.4, stage=-1) == m.target
-    assert m.step(8.5, 1.0, 0.4, stage=8) == 0.0
+    assert m.step(8.5, 1.0, 0.4, stage=8) == m.target
     assert m.step(8.5, 1.0, 0.4, stage=8, done={'crosswalk': 1}) is None
     start_zone4(m)
     m.abort_handoff()
@@ -125,3 +125,25 @@ def test_not_armed_outside_stage():
     m = SlowMission()
     assert m.step(0.0, 1.0, 1.0, marker_dist=0.5, line_dist=0.4, arm_allowed=False) is None
     assert m.state == IDLE
+
+
+def test_first_slow_waits_for_visual_exit_despite_distance_jump():
+    m = SlowMission()
+    m.step(0, 1, 1, marker_dist=0.3, line_dist=0.2, stage=1)
+    m.step(0.25, 1, 1, stage=2)
+    assert m.step(30, 1, 1, stage=2) == m.target
+    m.on_free_sign()
+    assert m.state == IDLE and m.end_reason == 'free_sign'
+    start_zone4(m)
+    m.on_free_sign()
+    assert m.state == SLOW
+
+
+def test_missed_first_slow_exit_hands_off_to_crosswalk():
+    m = SlowMission()
+    m.step(0, 1, 1, marker_dist=0.3, line_dist=0.2, stage=1)
+    m.step(0.25, 1, 1, stage=2)
+    m.on_crosswalk({'crosswalk': 0})
+    assert m.mission == 'crosswalk'
+    assert m.step(10, 1, 0, stage=5, done={'crosswalk': 0}) == m.target
+    assert m.step(10, 1, 0, stage=6, done={'crosswalk': 1}) is None
