@@ -23,8 +23,12 @@
 // 거리·속도: Total Pulses(/encoder/pulses) 변화량 x meters_per_pulse (실측 0.00412 m)
 // 방향: 엔코더 A/B 가 아니라 ESC 명령(/drive/throttle_us)으로 판단한다.
 //   throttle_us > neutral_us(1680) → 전진, < neutral_us → 후진, == → 직전 방향 유지
-//   단, 방향 전환은 '바퀴가 멈춰 있을 때'만 반영한다. 전진 중 1680 아래 펄스는
+//   후진 전환은 '바퀴가 멈춰 있을 때'만 반영한다. 전진 중 1680 아래 펄스는
 //   ESC 브레이크라서 그 순간 후진으로 세면 거리가 거꾸로 줄어들기 때문.
+//   전진 전환은 바로 반영한다 (1680 위 명령으로는 ESC 가 후진하지 않음).
+//   예전엔 전진 전환도 멈췄을 때만 해서, 브레이크로 멈춘 뒤(→ 후진) 차가 조금 굴러가는 중에
+//   전진 명령이 오면 계속 후진으로 읽었다 → 속도 PID 가 음수 속도를 보고 ESC 최대로 폭주
+//   (run_20261202_144027, 39.7~41.8 초).
 //   /drive/throttle_us 는 drive_node 와 drive_record.py 가 발행한다.
 //   명령을 한 번도 못 받았으면 전진으로 간주.
 //
@@ -264,9 +268,11 @@ private:
     const int64_t dp = pulses_now - last_pulses_;
     last_pulses_ = pulses_now;
 
-    // 방향: 멈춰 있을 때만 ESC 명령 방향으로 바꾼다 (주행 중 1680 아래 = 브레이크)
+    // 방향: 전진 명령이면 바로 전진. 후진(1680 아래)은 멈춰 있을 때만 (주행 중 1680 아래 = 브레이크)
     const double idle = static_cast<double>(t - last_move_ns_) * 1e-9;
-    if (idle > switch_stop_time_ && cmd_sign_ != 0) {
+    if (cmd_sign_ > 0) {
+      motion_sign_ = 1;
+    } else if (idle > switch_stop_time_ && cmd_sign_ != 0) {
       motion_sign_ = cmd_sign_;
     }
     if (dp > 0) {

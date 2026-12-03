@@ -20,3 +20,17 @@ def test_pid_converges_and_brakes():
     assert abs(v - 1.0) < 0.05
     assert pid.step(0.0, 0.8, 0.02) == p.brake_us
     assert pid.step(0.0, 0.0, 0.02) == p.neutral_us
+
+
+def test_negative_encoder_speed_does_not_run_away():
+    """run_20261202_144027: 엔코더가 전진을 후진(-)으로 읽어도 ESC 가 최대로 가지 않아야 함."""
+    p = SpeedParams()
+    pid = SpeedPID(p)
+    v_real = 0.0
+    outs = []
+    for _ in range(150):                      # 3 초, 목표 0.3 m/s
+        us = pid.step(0.3, -v_real, 0.02)     # 부호가 뒤집힌 엔코더
+        outs.append(us)
+        v_real += (max(0.0, us - 1765) / 150.0 - v_real) * 0.1
+    assert max(outs) < p.max_forward_us       # 상한(1950)에 붙지 않음
+    assert abs(v_real - 0.3) < 0.05           # 목표 속도로 수렴

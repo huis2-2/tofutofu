@@ -62,6 +62,9 @@ class SpeedPID:
 
     def step(self, target, measured, dt, encoder_ok=True):
         p = self.p
+        # 이 차는 앞으로만 간다 (target >= 0). 엔코더 속도 부호가 틀려도(후진으로 읽어도)
+        # 크기만 보면 실제 속도와 같다 → 음수 속도를 보고 ESC 를 최대로 올리는 폭주 방지
+        measured = abs(measured)
         if target > self.target:
             target = min(target, self.target + p.accel * dt)
         self.target = target
