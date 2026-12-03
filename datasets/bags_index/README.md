@@ -5,4 +5,3 @@ rosbag 원본은 GitHub Releases (`bags-YYYYMMDD`) 에 zip 으로 있습니다. 
 
 | 기록 | 판정 | 길이 (s) | 거리 (m) | 평균 속도 | fps | 제어 | 보고서 | 다운로드 |
 |---|---|---|---|---|---|---|---|---|
-| run_20261202_144027 | ⚠️ CAUTION | 50.4 | 3.9 | 0.78 | 49.8 | lane,none | [보고서](run_20261202_144027.md) | [zip](https://github.com/huis2-2/tofutofu/releases/download/bags-20261202/run_20261202_144027.zip) |
