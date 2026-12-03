@@ -54,10 +54,11 @@ RECORD_TOPICS = [
     '/encoder/speed', '/encoder/distance', '/encoder/count',
     '/scan',
     '/yolo/detections', '/yolo/signal', '/yolo/LR_sign',
-    '/lane/target', '/lane/path', '/lane/zigzag',
+    '/lane/target', '/lane/path', '/lane/zigzag', '/lane/control_debug',
     '/mission/lane', '/mux/active_source',
     '/crosswalk/state', '/signal/state', '/parking/state',
     '/slow/active', '/objavoid/active', '/cone/active',
+    '/slow/state', '/objavoid/state',
     '/course/stage', '/lane/offset', '/lane/change',
     '/map/hint', '/map/status',
 ]
@@ -127,8 +128,9 @@ def generate_launch_description():
              IfCondition(missions)),
         node('autorace_slow', 'slow_node', cfg('autorace_slow', 'slow.yaml'),
              IfCondition(missions)),
-        node('autorace_objavoid', 'objavoid_node', cfg('autorace_objavoid', 'objavoid.yaml'),
-             IfCondition(PythonExpression(["'", missions, "' == 'true' and '", lidar, "' == 'true'"]))),
+        node('autorace_objavoid', 'objavoid_node',   # 카메라 위주라 LiDAR 없어도 실행
+             [cfg('autorace_lane', 'lane.yaml'), cfg('autorace_objavoid', 'objavoid.yaml')],
+             IfCondition(missions)),
         node('autorace_cone', 'cone_node',   # 카메라 위주라 LiDAR 없어도 실행
              [cfg('autorace_lane', 'lane.yaml'), cfg('autorace_cone', 'cone.yaml')],
              IfCondition(missions)),

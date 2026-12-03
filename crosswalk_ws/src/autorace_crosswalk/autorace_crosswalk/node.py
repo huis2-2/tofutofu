@@ -31,7 +31,8 @@ class CrosswalkNode(Node):
                           creep_speed=float(d('creep_speed', 0.12).value),
                           creep_dist=float(d('creep_dist', 0.10).value),
                           tolerance=float(d('tolerance', 0.01).value),
-                          max_measure=float(d('max_measure', 1.2).value))
+                          max_measure=float(d('max_measure', 1.2).value),
+                          max_rise=float(d('max_rise', 0.03).value))
         self.stopline_gap = float(d('stopline_gap', 0.07).value)
         self.use_stop_line = bool(d('use_stop_line', True).value)
         self.mission = CrosswalkMission(
@@ -40,29 +41,40 @@ class CrosswalkNode(Node):
             pass_distance=float(d('pass_distance', 0.8).value),
             max_count=int(d('max_count', 1).value),
             signal_ignore_sec=float(d('signal_ignore_sec', 4.0).value),
-            min_trigger=float(d('min_trigger', 0.15).value))
+            min_trigger=float(d('min_trigger', 0.15).value),
+            arrival_distance=float(d('arrival_distance', 0.05).value),
+            arrival_frames=int(d('arrival_frames', 3).value))
         self.stages = [int(x) for x in d('stages', [3, 4, 5]).value]
         self.stage = -1
         self.slow = None
         self.slow_t = 0.0
+        self.slow_target = None
+        self.target_t = -float('inf')
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
         self.lane = None
         self.lane_t = 0.0
         self.dist = -1.0
         self.cw_raw = -1.0
+        self.target_received = -float('inf')
+        self.target_pending = False
         self.s = 0.0
-        self.v = 0.0
+        self.v = float('inf')
+        self.speed_t = -float('inf')
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/crosswalk/command_01', 10)
         self.state_pub = self.create_publisher(String, '/crosswalk/state', 10)
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
-        self.create_subscription(Float32, '/encoder/speed', lambda m: setattr(self, 'v', m.data), 10)
+        self.create_subscription(Float32, '/encoder/speed', self.on_speed, 10)
         self.create_subscription(Int8, '/yolo/signal', lambda m: self.mission.on_signal(time.monotonic()), 10)
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.create_subscription(AckermannDriveStamped, '/mission/slow/command_04', self.on_slow, 10)
+        self.create_subscription(Float32, '/slow/target_speed', self.on_slow_target, 10)
         self.create_timer(1.0 / 30.0, self.tick)
+        # 상태는 바뀔 때 + 주기적으로도 발행 (늦게 구독한 노드도 현재 상태를 알게)
+        self.create_timer(0.2, lambda: self.state_pub.publish(String(data=self.mission.state)))
         self.last_state = None
+        self.cap = None   # 정지 접근을 시작할 때의 서행 속도 상한 (정지·대기 끝까지 유지)
 
     def on_lane(self, msg):
         self.lane = msg
@@ -72,7 +84,18 @@ class CrosswalkNode(Node):
         self.slow = msg.drive.speed
         self.slow_t = time.monotonic()
 
+    def on_slow_target(self, msg):
+        self.slow_target = msg.data if msg.data >= 0 else None
+        self.target_t = time.monotonic()
+
+    def on_speed(self, msg):
+        self.v = msg.data
+        self.speed_t = time.monotonic()
+
     def on_target(self, msg):
+        self.target_received = time.monotonic()
+        self.target_pending = True
+        self.dist = self.cw_raw = -1.0
         if len(msg.data) > T_CROSS:
             cw = self.cw_raw = msg.data[T_CROSS]
             stop = msg.data[T_STOP]
@@ -89,16 +112,35 @@ class CrosswalkNode(Node):
         now = time.monotonic()
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
-        if self.slow is not None and now - self.slow_t < self.lane_timeout:
+        slow_ok = self.slow is not None and now - self.slow_t < self.lane_timeout
+        if slow_ok:
             v_lane = min(v_lane, self.slow)   # 서행 구간에서 정지선까지 서행 유지
         allowed = self.stage < 0 or self.stage in self.stages
         # 시작은 횡단보도 줄무늬가 보일 때만 (다른 흰 선에서 서지 않게). 시작 후에는 정지선 거리로
-        dist = self.dist
+        target_fresh = now - self.target_received < self.lane_timeout
+        dist = self.dist if target_fresh else -1.0
+        observation_new = target_fresh and self.target_pending
+        self.target_pending = False
         if self.mission.state == self.mission.WAIT and not (0 <= self.cw_raw <= self.mission.trigger_dist + 0.1):
             dist = -1.0
-        v = self.mission.step(now, self.s, self.v, dist, v_lane, allowed)
+        stopping = (self.mission.APPROACH, self.mission.HOLD)
+        if self.slow_target is not None and now - self.target_t < self.lane_timeout:
+            self.cap = self.slow_target
+        if self.cap is not None:
+            v_lane = min(v_lane, self.cap)   # 서행 입력이 끊겨도 정지·대기 끝까지 서행 상한 유지
+        # 코스상 횡단보도 구간이면 멀리 보이는 신호등(10번) 때문에 시작을 막지 않음
+        measured = self.v if now - self.speed_t < self.lane_timeout else float('inf')
+        v = self.mission.step(now, self.s, measured, dist, v_lane, allowed,
+                              ignore_signal=self.stage >= 0, observation_new=observation_new)
+        if self.mission.state not in stopping:
+            self.cap = None
         if self.mission.state != self.last_state:
-            self.get_logger().info(f'crosswalk: {self.last_state} → {self.mission.state}')
+            st = self.mission.stop
+            rem = st.remaining(self.s)
+            self.get_logger().info(
+                f'crosswalk: {self.last_state} → {self.mission.state} (s={self.s:.2f}, v={self.v:.2f}, '
+                f'target_s={st.target_s if st.target_s is None else round(st.target_s, 3)}, '
+                f'남은 {rem if rem is None else round(rem, 3)} m, 상한 {self.cap}, 구간 {self.stage})')
             self.last_state = self.mission.state
             self.state_pub.publish(String(data=self.mission.state))
         if v is None:

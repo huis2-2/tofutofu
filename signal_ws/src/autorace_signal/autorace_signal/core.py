@@ -11,7 +11,7 @@ class StopAtLine:
     """앞바퀴를 선 앞 stop_before 위치에 세우는 속도 프로파일."""
 
     def __init__(self, stop_before=0.05, decel=1.5, creep_speed=0.12, creep_dist=0.10,
-                 tolerance=0.01, min_measure=0.03, max_measure=1.2, blend=0.4):
+                 tolerance=0.01, min_measure=0.03, max_measure=1.2, blend=0.4, max_rise=0.03):
         self.stop_before = stop_before
         self.decel = decel
         self.creep_speed = creep_speed
@@ -20,10 +20,14 @@ class StopAtLine:
         self.min_measure = min_measure
         self.max_measure = max_measure
         self.blend = blend
+        # 감속 중 목표 위치가 앞으로 갱신돼도 속도가 확 오르지 않게: 한 번 호출에 이만큼만 올림 (m/s, 0 = 제한 없음)
+        self.max_rise = max_rise
         self.target_s = None
+        self.v_last = None
 
     def reset(self):
         self.target_s = None
+        self.v_last = None
 
     def observe(self, line_dist, s_now):
         """line_dist: 앞바퀴→선 거리 (m, 없으면 <0)."""
@@ -47,7 +51,11 @@ class StopAtLine:
         v = math.sqrt(2.0 * self.decel * rem)
         if rem < self.creep_dist:
             v = max(v, self.creep_speed)
-        return min(v_lane, v)
+        v = min(v_lane, v)
+        if self.max_rise > 0 and self.v_last is not None and v > self.v_last + self.max_rise:
+            v = self.v_last + self.max_rise
+        self.v_last = v
+        return v
 
 
 class SignalMission:

@@ -46,13 +46,72 @@ def test_entry_speed_latched():
     assert abs(m.step(0.6, 1.0, 0.6, stage=4) - 0.54) < 1e-6
 
 
+def start_zone4(m, done=None):
+    m.step(0.0, 1.0, 1.0, marker_dist=0.3, line_dist=0.2, stage=4, done=done)
+    v = m.step(0.25, 1.0, 1.0, stage=4, done=done)
+    assert v is not None and m.mode == 'handoff' and m.mission == 'crosswalk'
+    return v
+
+
 def test_handoff_until_stop_mission_done():
     m = SlowMission(max_speed=0.4)
-    m.step(0.0, 1.0, 1.0, marker_dist=0.3, line_dist=0.2, stage=3)
-    assert m.step(0.25, 1.0, 1.0, stage=3) is not None
-    assert m.mode == 'handoff'
-    assert m.step(1.5, 1.0, 0.4, stage=5) is not None      # 횡단보도 정지 중에도 유지
-    assert m.step(2.0, 1.0, 0.4, stage=6) is None          # 횡단보도 출발 후 끝
+    start_zone4(m, {'crosswalk': 0})
+    assert m.step(1.5, 1.0, 0.4, stage=5, done={'crosswalk': 0}) is not None  # 정지 중에도 유지
+    # 코스가 6번이 돼도 횡단보도 PASS 를 못 봤으면 유지 (장애물이 먼저 보여 6번이 된 경우 등)
+    assert m.step(2.0, 1.0, 0.4, stage=6, done={'crosswalk': 0}) is not None
+    assert m.step(2.1, 1.0, 0.4, stage=6, done={'crosswalk': 1}) is None      # PASS 확인 후 끝
+    assert m.end_reason == 'mission_complete'
+
+
+def test_cue_loss_keeps_slow():
+    m = SlowMission(max_speed=0.45)
+    v = start_zone4(m)
+    for i in range(30):   # 표지가 안 보여도 유지
+        assert m.step(0.3 + 0.1 * i, 1.0, 0.45, stage=4) == v
+
+
+def test_signal_completion_does_not_end_zone4():
+    m = SlowMission()
+    start_zone4(m, {'crosswalk': 0, 'signal': 0})
+    assert m.step(1.0, 1.0, 0.4, stage=5, done={'crosswalk': 0, 'signal': 1}) is not None
+
+
+def test_old_completion_not_reused():
+    m = SlowMission()
+    start_zone4(m, {'crosswalk': 1})       # 지난 완료 1회 (이번 주행 서행 시작 전)
+    assert m.step(1.0, 1.0, 0.4, stage=5, done={'crosswalk': 1}) is not None
+
+
+def test_distance_over_keeps_limit_then_controlled_stop():
+    m = SlowMission(max_speed=0.45, handoff_max=4.0, handoff_stop=8.0)
+    v = start_zone4(m)
+    assert m.step(4.5, 1.0, 0.45, stage=5) == v           # 4 m 넘어도 lane 속도로 안 돌아감
+    assert m.warn == 'distance_limit'
+    assert m.step(8.5, 1.0, 0.45, stage=5) == 0.0         # 정지 미션을 끝내 못 만나면 제어된 정지
+    assert m.warn == 'controlled_stop'
+
+
+def test_handoff_without_course_accepts_new_completion():
+    m = SlowMission(handoff_max=4.0)
+    m.zone_count = 1                                       # 두 번째 서행 → handoff
+    m.step(0.0, 1.0, 1.0, marker_dist=0.3, line_dist=0.2)
+    assert m.step(0.25, 1.0, 1.0) is not None and m.mode == 'handoff'
+    assert m.step(4.5, 1.0, 0.4) == m.target
+    assert m.step(4.5, 1.0, 0.4, done={'crosswalk': 1}) is None
+    assert m.end_reason == 'mission_complete'
+
+
+def test_stage_skip_requires_completion_or_explicit_abort():
+    m = SlowMission()
+    start_zone4(m)
+    assert m.step(2.0, 1.0, 0.4, stage=6) is not None
+    assert m.step(3.0, 1.0, 0.4, stage=8, done={'signal': 1}) == m.target
+    assert m.step(5.0, 1.0, 0.4, stage=-1) == m.target
+    assert m.step(8.5, 1.0, 0.4, stage=8) == 0.0
+    assert m.step(8.5, 1.0, 0.4, stage=8, done={'crosswalk': 1}) is None
+    start_zone4(m)
+    m.abort_handoff()
+    assert m.state == IDLE and m.end_reason == 'operator_abort'
 
 
 def test_marker_fallback_without_line():

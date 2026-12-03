@@ -12,14 +12,18 @@ IDLE ─(마름모/서행 글씨/표지/지그재그 보임)→ ARMED ─(앞바
 - 끝 조건
     'line'    (2번): 다음 흰 선(3번 자유 속도 시작선)을 넘으면 끝
     'handoff' (4·9번): 정지 미션(5번 횡단보도 / 10번 신호등)이 끝날 때까지 서행 유지
-                       → /course/stage 가 end_stage 이상이 되면 끝. 코스 정보가 없으면 거리로.
+                       → 그 미션이 정지·대기를 마치고 PASS 가 된 것을 확인해야 끝
+                         (12-03 진단: stage 숫자나 장애물 검출, 거리 초과만으로 풀리면 횡단보도 앞에서 다시 빨라짐)
+                       - 거리(handoff_max)를 넘어도 제한 유지 + 경고만.
+                         handoff_stop 을 넘도록 정지 미션을 못 만나면 그 자리에 정지(제어된 정지)
+                       - 수동 복구 시에만 abort_handoff()로 대기를 취소한다.
 """
 
 IDLE, ARMED, SLOW = 'IDLE', 'ARMED', 'SLOW'
 
 
 def handoff_end_stage(trigger_stage):
-    """서행 시작 때의 stage → 서행을 끝낼 stage (None = 거리로만)."""
+    """서행 시작 때의 stage → 정지 미션이 끝나면 들어가는 stage (None = 모름)."""
     if 3 <= trigger_stage <= 5:
         return 6     # 4번 서행 → 5번 횡단보도 출발 후
     if 7 <= trigger_stage <= 10:
@@ -27,11 +31,16 @@ def handoff_end_stage(trigger_stage):
     return None
 
 
+def handoff_mission(end_stage):
+    """서행을 끝낼 정지 미션 이름. None = 코스를 몰라서 어느 쪽이든."""
+    return {6: 'crosswalk', 11: 'signal'}.get(end_stage)
+
+
 class SlowMission:
 
     def __init__(self, ratio=0.45, max_speed=0.45, min_speed=0.15, line_to_marker=0.10,
                  match_window=0.6, arm_distance=2.5, until_line_min=0.6, until_line_max=3.0,
-                 handoff_max=4.0, min_measure=0.03, max_measure=1.2):
+                 handoff_max=4.0, handoff_stop=8.0, min_measure=0.03, max_measure=1.2):
         self.ratio = ratio
         self.max_speed = max_speed
         self.min_speed = min_speed
@@ -41,6 +50,7 @@ class SlowMission:
         self.until_line_min = until_line_min
         self.until_line_max = until_line_max
         self.handoff_max = handoff_max
+        self.handoff_stop = handoff_stop
         self.min_measure = min_measure
         self.max_measure = max_measure
         self.state = IDLE
@@ -55,6 +65,11 @@ class SlowMission:
         self.target = 0.0
         self.v_entry = 0.0
         self.reason = ''
+        self.trigger_stage = -1
+        self.mission = None        # 기다리는 정지 미션 ('crosswalk' / 'signal' / None = 아무거나)
+        self.done_base = {}        # 서행 시작 때의 정지 미션 완료 횟수 (지난 완료를 다시 쓰지 않게)
+        self.end_reason = ''       # 마지막 종료 이유 (진단용)
+        self.warn = ''             # 서행 중 경고 (distance_limit / controlled_stop)
 
     # ----- 관측 -----
     def _observe_line(self, s, line_dist):
@@ -82,9 +97,10 @@ class SlowMission:
             self.marker_s += 0.4 * (est - self.marker_s)
         return True
 
-    def _start(self, s, v_lane, v_meas, stage, reason):
+    def _start(self, s, v_lane, v_meas, stage, reason, done):
         self.state = SLOW
         self.trigger_s = s
+        self.trigger_stage = stage
         self.v_entry = v_meas if v_meas > 0.05 else v_lane
         self.target = max(self.min_speed, min(self.v_entry * self.ratio, self.max_speed))
         if stage >= 0:
@@ -92,18 +108,37 @@ class SlowMission:
         else:
             self.mode = 'line' if self.zone_count == 0 else 'handoff'
         self.end_stage = handoff_end_stage(stage) if self.mode == 'handoff' else None
+        self.mission = handoff_mission(self.end_stage)
+        self.done_base = dict(done or {})
         self.reason = reason
+        self.end_reason = ''
+        self.warn = ''
 
-    def _end(self):
+    def _end(self, why):
         self.state = IDLE
         self.zone_count += 1
         self.marker_s = None
         self.arm_s = None
+        self.end_reason = why
+
+    def _mission_done(self, done):
+        """서행 시작 뒤에 기다리던 정지 미션이 PASS 까지 갔는지."""
+        done = done or {}
+        names = (self.mission,) if self.mission else tuple(done)
+        return any(done.get(n, 0) > self.done_base.get(n, 0) for n in names)
+
+    def abort_handoff(self):
+        if self.state == SLOW and self.mode == 'handoff':
+            self._end('operator_abort')
+
+    def run(self, s):
+        return 0.0 if self.trigger_s is None else s - self.trigger_s
 
     # ----- 메인 -----
     def step(self, s, v_lane, v_meas=0.0, marker_dist=-1.0, line_dist=-1.0, cue=False,
-             stage=-1, arm_allowed=True):
+             stage=-1, arm_allowed=True, done=None):
         """marker_dist: 마름모 거리 (앞바퀴 기준, 없으면 <0). cue: 서행 글씨/표지/지그재그 보임.
+        done: {'crosswalk': n, 'signal': m} 정지 미션이 정지·대기를 마치고 PASS 로 간 누적 횟수.
         반환: 명령 속도 (None = 비활성)."""
         self._observe_line(s, line_dist)
         seen = self._observe_marker(s, marker_dist)
@@ -125,22 +160,30 @@ class SlowMission:
             c = self.crossed
             if c is not None and (self.marker_s is None or
                                   self.marker_s - self.match_window <= c <= self.marker_s + 0.05):
-                self._start(s, v_lane, v_meas, stage, 'line')
+                self._start(s, v_lane, v_meas, stage, 'line', done)
             elif self.marker_s is not None and s >= self.marker_s - self.line_to_marker:
-                self._start(s, v_lane, v_meas, stage, 'marker')   # 선을 못 봄
+                self._start(s, v_lane, v_meas, stage, 'marker', done)   # 선을 못 봄
             else:
                 return None
 
         # SLOW
         run = s - self.trigger_s
         if self.mode == 'line':
-            if (self.crossed is not None and run >= self.until_line_min) or run > self.until_line_max:
-                self._end()
+            if self.crossed is not None and run >= self.until_line_min:
+                self._end('next_line')
+                return None
+            if run > self.until_line_max:
+                self._end('distance_limit')
                 return None
         else:
-            if (self.end_stage is not None and stage >= self.end_stage) or run > self.handoff_max:
-                self._end()
+            if self._mission_done(done):
+                self._end('mission_complete')
                 return None
+            if run > self.handoff_max and not self.warn:
+                self.warn = 'distance_limit'  # 제한은 유지, 경고만
+            if self.handoff_stop > 0 and run > self.handoff_stop:
+                self.warn = 'controlled_stop'
+                return 0.0
         if v_lane <= 0.0:
             return 0.0
         return min(self.target, v_lane)
