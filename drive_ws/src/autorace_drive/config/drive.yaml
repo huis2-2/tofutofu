@@ -21,7 +21,7 @@ drive_node:
     # 속도 PID (엔코더 /encoder/speed 필요)
     neutral_us: 1680.0     # 실측 정지
     deadband_us: 85.0      # 실측 주행 시작 1765 - 정지 1680
-    kff: 120.0             # TODO(실측) µs per m/s. 재는 법: drive_ws/README.md 'kff 재기'
+    kff: 100.0             # TODO(실측) µs per m/s. 재는 법: drive_ws/README.md 'kff 재기'
     kp: 80.0
     ki: 120.0
     kd: 0.0
@@ -29,6 +29,6 @@ drive_node:
     max_forward_us: 1950.0 # 실측 최고속 (처음 시험은 1850 정도로 낮춰서)
     brake_us: 1580.0       # TODO(확인) 정지 1680 보다 낮은 값 = 브레이크. 후진이 걸리면 1680 으로
     brake_speed: 0.10
-    accel: 3.0
+    accel: 1.5
     stop_speed: 0.02
     open_loop: false       # true: 엔코더 없이 피드포워드만 (PID 튜닝 전 시험)
