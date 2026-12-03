@@ -5,7 +5,7 @@
       /lane/target (횡오차, 좌/우 경계 추적 여부·점선 비율), /mission/lane, /encoder/distance,
       /drive/cmd (실제 조향 → 물체 지도 자기 위치), /yolo/LR_sign (갈림길 방향), /course/stage,
       /cone/active (라바콘 미션이 시작되면 양보)
-출력: /mission/objavoid/command_05 (활성일 때. lane 조향 + 감속), /lane/change (Int8), /objavoid/active,
+출력: /mission/objavoid/command_05 (활성일 때. 변경 원호 또는 차선 조향 + 감속), /lane/change (Int8), /objavoid/active,
       /objavoid/state (String, 진단: 판단 이유·경계 상태·후보 탈락 이유, 바뀔 때)
 카메라 설정은 lane.yaml 의 /** 블록을 같이 읽는다 (launch 에서 lane.yaml + objavoid.yaml).
 """
@@ -46,7 +46,7 @@ class ObjAvoidNode(Node):
         wheelbase = float(d('wheelbase', 0.26).value)
         self.core = ObjAvoid(
             lane_width=float(d('lane_width', 0.50).value), front=float(d('front', 0.26).value),
-            check_dist=float(d('check_dist', 0.9).value),
+            check_dist=float(d('check_dist', 1.3).value),
             corridor_half=float(d('corridor_half', 0.17).value),
             min_points=int(d('min_points', 4).value),
             change_cooldown=float(d('change_cooldown', 0.6).value),
@@ -62,14 +62,20 @@ class ObjAvoidNode(Node):
             boundary_hold=float(d('boundary_hold', 0.8).value),
             settle_lat=float(d('settle_lat', 0.08).value),
             settle_frames=int(d('settle_frames', 5).value),
-            change_timeout=float(d('change_timeout', 1.2).value),
+            change_timeout=float(d('change_timeout', 1.6).value),
+            change_seconds=float(d('change_seconds', 4.0).value),
+            stall_seconds=float(d('stall_seconds', 1.0).value),
+            turn_radius=float(d('turn_radius', 0.80).value),
+            car_front=float(d('car_front', 0.33).value),
+            car_rear=float(d('car_rear', 0.08).value),
             change_cost=float(d('change_cost', 1.0).value),
             clear_cost=float(d('clear_cost', 0.3).value),
             fork_bonus=float(d('fork_bonus', 0.5).value),
             wheelbase=wheelbase,
             lidar_fallback=bool(d('lidar_fallback', True).value),
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
-                                     min_hits=int(d('min_hits', 2).value)))
+                                     min_hits=int(d('min_hits', 2).value),
+                                     box_depth=float(d('box_depth', 0.40).value)))
         self.stages = [int(x) for x in d('stages', [6, 7]).value]
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
         self.known_stages = [int(x) for x in d('course_known_stages', [6]).value]
@@ -102,6 +108,7 @@ class ObjAvoidNode(Node):
         self.left_dashed = self.right_dashed = False
         self.left_tracked = self.right_tracked = False
         self.lat = None
+        self.awaiting_lane = False
         self.cam_obs = np.zeros((0, 3))
         self.cam_t = -1e9
         self.pts = np.zeros((0, 2))
@@ -116,6 +123,7 @@ class ObjAvoidNode(Node):
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Bool, '/yolo/fixed_obstacle', self.on_yolo, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
+        self.create_subscription(Float32MultiArray, '/lane/reacquired', self.on_reacquired, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
         self.create_subscription(AckermannDriveStamped, '/drive/cmd',
                                  lambda m: setattr(self, 'steer', m.drive.steering_angle), 10)
@@ -141,6 +149,8 @@ class ObjAvoidNode(Node):
             self.core.on_fork(msg.data, self.s)
 
     def on_target(self, msg):
+        if self.awaiting_lane:
+            return
         t = msg.data
         if len(t) > T_RIGHT_DASHED:
             self.left_tracked = t[T_LEFT] > 0.5
@@ -148,6 +158,11 @@ class ObjAvoidNode(Node):
             self.left_dashed = t[T_LEFT_DASHED] > self.dashed_threshold
             self.right_dashed = t[T_RIGHT_DASHED] > self.dashed_threshold
             self.lat = float(t[T_LAT]) if t[T_VALID] > 0.5 else None
+
+    def on_reacquired(self, msg):
+        if self.awaiting_lane:
+            self.awaiting_lane = False
+            self.on_target(msg)
 
     def on_dets(self, msg):
         if self.ground is None:
@@ -165,7 +180,8 @@ class ObjAvoidNode(Node):
         now = time.monotonic()
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
-        pts = self.pts if now - self.pts_t < 0.2 else np.zeros((0, 2))
+        scan_fresh = now - self.pts_t < 0.2
+        pts = self.pts if scan_fresh else np.zeros((0, 2))
         if self.ground is None:
             cam = None
         else:
@@ -176,8 +192,14 @@ class ObjAvoidNode(Node):
             self.s, pts, self.left_dashed, self.right_dashed, v_lane, allowed,
             course_known=self.stage in self.known_stages, cam_obs=cam, lat=self.lat, lane_ok=lane_ok,
             steer=self.steer, cone_active=self.cone_active,
-            left_tracked=self.left_tracked, right_tracked=self.right_tracked)
-        if change:
+            left_tracked=self.left_tracked, right_tracked=self.right_tracked, now=now,
+            scan_fresh=scan_fresh)
+        if self.core.info.get('cancel_change'):
+            self.lat = None
+            self.awaiting_lane = True
+            self.left_tracked = self.right_tracked = False
+            self.change_pub.publish(Int8(data=0))   # 현재 차로를 다시 획득한 뒤 상대 이동 재시도
+        elif change:
             self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"} ({self.core.reason})')
             self.change_pub.publish(Int8(data=change))
         active = v is not None
@@ -194,6 +216,8 @@ class ObjAvoidNode(Node):
         m.header.frame_id = 'base_link'
         m.drive.speed = float(v)
         m.drive.steering_angle = float(self.lane.drive.steering_angle) if lane_ok else 0.0
+        if self.core.planned_steer is not None:
+            m.drive.steering_angle = self.core.planned_steer
         self.pub.publish(m)
 
     def _diag(self, v, v_lane, lane_ok, now):

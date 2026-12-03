@@ -6,7 +6,7 @@
       /crosswalk/state, /signal/state (String: PASS/DONE 이 되면 그 정지 미션 완료 → 4·9번 서행 끝),
       /mission/cone/command_06 (콘 구간과 겹치면 조향은 콘 경로를 따름)
 출력: /mission/slow/command_04 (활성일 때만. 속도만 제한, 조향은 lane 또는 cone),
-      /slow/active (Bool), /slow/state (String, 진단: 시작/종료 이유)
+      /slow/active (Bool), /slow/target_speed (Float32, 비활성 -1), /slow/state (String, 진단: 시작/종료 이유)
 
 지그재그 구간의 '직진 헤딩 유지'는 lane_node 가 지그재그 경계를 직선으로 피팅해서 처리한다.
 """
@@ -62,6 +62,8 @@ class SlowNode(Node):
         self.mission_state = {}
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/slow/command_04', 10)
         self.active_pub = self.create_publisher(Bool, '/slow/active', 10)
+        self.target_pub = self.create_publisher(Float32, '/slow/target_speed', 10)
+        self.create_subscription(Bool, '/slow/abort_handoff', self.on_abort, 10)
         self.state_pub = self.create_publisher(String, '/slow/state', 10)
         self.create_subscription(String, '/crosswalk/state', lambda m: self.on_mission('crosswalk', m.data), 10)
         self.create_subscription(String, '/signal/state', lambda m: self.on_mission('signal', m.data), 10)
@@ -78,6 +80,10 @@ class SlowNode(Node):
     def on_lane(self, msg):
         self.lane = msg
         self.lane_t = time.monotonic()
+
+    def on_abort(self, msg):
+        if msg.data:
+            self.mission.abort_handoff()
 
     def on_cone(self, msg):
         self.cone = msg
@@ -133,6 +139,7 @@ class SlowNode(Node):
                 + ('제한 속도 유지' if m.warn == 'distance_limit' else '제어된 정지'))
             self.state_pub.publish(String(data=f'warn {m.warn} run={m.run(self.s):.2f} stage={self.stage}'))
         self.active_pub.publish(Bool(data=active))
+        self.target_pub.publish(Float32(data=float(m.target) if active else -1.0))
         if not active:
             return
         # 콘 구간과 겹치면 조향은 콘 경로 (서행이 콘 자체 조향을 덮지 않게), 속도는 둘 중 작은 값

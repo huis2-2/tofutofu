@@ -14,10 +14,9 @@ IDLE ─(마름모/서행 글씨/표지/지그재그 보임)→ ARMED ─(앞바
     'handoff' (4·9번): 정지 미션(5번 횡단보도 / 10번 신호등)이 끝날 때까지 서행 유지
                        → 그 미션이 정지·대기를 마치고 PASS 가 된 것을 확인해야 끝
                          (12-03 진단: stage 숫자나 장애물 검출, 거리 초과만으로 풀리면 횡단보도 앞에서 다시 빨라짐)
-                       - 코스를 알 때: 거리(handoff_max)를 넘어도 제한 유지 + 경고만.
+                       - 거리(handoff_max)를 넘어도 제한 유지 + 경고만.
                          handoff_stop 을 넘도록 정지 미션을 못 만나면 그 자리에 정지(제어된 정지)
-                       - 코스를 모를 때: 예전처럼 handoff_max 에서 끝
-                       - 정지 미션을 건너뛰고 코스가 end_stage 보다 더 지나가면(stage_skip) 끝
+                       - 수동 복구 시에만 abort_handoff()로 대기를 취소한다.
 """
 
 IDLE, ARMED, SLOW = 'IDLE', 'ARMED', 'SLOW'
@@ -128,6 +127,10 @@ class SlowMission:
         names = (self.mission,) if self.mission else tuple(done)
         return any(done.get(n, 0) > self.done_base.get(n, 0) for n in names)
 
+    def abort_handoff(self):
+        if self.state == SLOW and self.mode == 'handoff':
+            self._end('operator_abort')
+
     def run(self, s):
         return 0.0 if self.trigger_s is None else s - self.trigger_s
 
@@ -175,12 +178,6 @@ class SlowMission:
         else:
             if self._mission_done(done):
                 self._end('mission_complete')
-                return None
-            if self.end_stage is not None and stage > self.end_stage:
-                self._end('stage_skip')      # 정지 미션을 놓치고 코스가 더 지나감 (fallback 등)
-                return None
-            if stage < 0 and run > self.handoff_max:
-                self._end('distance_limit')  # 코스를 모를 때만 거리로 끝
                 return None
             if run > self.handoff_max and not self.warn:
                 self.warn = 'distance_limit'  # 제한은 유지, 경고만

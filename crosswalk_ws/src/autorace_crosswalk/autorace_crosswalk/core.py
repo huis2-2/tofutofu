@@ -97,12 +97,17 @@ class CrosswalkMission:
         if self.state == self.APPROACH:
             self.stop.observe(crosswalk_dist, s)
             v = self.stop.speed(s, v_lane)
-            if v == 0.0 and abs(v_meas) < self.stop_speed:
+            remaining = self.stop.remaining(s)
+            at_target = remaining is not None and abs(remaining) <= self.stop.tolerance
+            if at_target and abs(v_meas) < self.stop_speed:
                 self.state = self.HOLD
                 self.stopped_at = t  # 완전 정지 확인 시점부터 3초 카운트
             return v
         if self.state == self.HOLD:
-            if abs(v_meas) >= self.stop_speed:
+            if abs(self.stop.remaining(s)) > self.stop.tolerance:
+                self.state = self.APPROACH
+                return self.stop.speed(s, v_lane)
+            if not math.isfinite(v_meas) or abs(v_meas) >= self.stop_speed:
                 self.stopped_at = t  # 아직 밀리는 중이면 다시 셈
             if t - self.stopped_at >= self.hold_sec:
                 self.state = self.PASS

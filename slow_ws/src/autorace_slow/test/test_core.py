@@ -91,21 +91,27 @@ def test_distance_over_keeps_limit_then_controlled_stop():
     assert m.warn == 'controlled_stop'
 
 
-def test_distance_end_without_course():
+def test_handoff_without_course_accepts_new_completion():
     m = SlowMission(handoff_max=4.0)
     m.zone_count = 1                                       # 두 번째 서행 → handoff
     m.step(0.0, 1.0, 1.0, marker_dist=0.3, line_dist=0.2)
     assert m.step(0.25, 1.0, 1.0) is not None and m.mode == 'handoff'
-    assert m.step(4.5, 1.0, 0.4) is None
-    assert m.end_reason == 'distance_limit'
+    assert m.step(4.5, 1.0, 0.4) == m.target
+    assert m.step(4.5, 1.0, 0.4, done={'crosswalk': 1}) is None
+    assert m.end_reason == 'mission_complete'
 
 
-def test_stage_skip_ends():
+def test_stage_skip_requires_completion_or_explicit_abort():
     m = SlowMission()
     start_zone4(m)
     assert m.step(2.0, 1.0, 0.4, stage=6) is not None
-    assert m.step(3.0, 1.0, 0.4, stage=7) is None          # 횡단보도를 놓치고 갈림길까지 감
-    assert m.end_reason == 'stage_skip'
+    assert m.step(3.0, 1.0, 0.4, stage=8, done={'signal': 1}) == m.target
+    assert m.step(5.0, 1.0, 0.4, stage=-1) == m.target
+    assert m.step(8.5, 1.0, 0.4, stage=8) == 0.0
+    assert m.step(8.5, 1.0, 0.4, stage=8, done={'crosswalk': 1}) is None
+    start_zone4(m)
+    m.abort_handoff()
+    assert m.state == IDLE and m.end_reason == 'operator_abort'
 
 
 def test_marker_fallback_without_line():

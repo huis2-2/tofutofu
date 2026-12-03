@@ -13,14 +13,16 @@
   - 그 차로의 장애물 여유 거리
   를 보고 비용(변경 횟수 + 가까운 장애물 + 갈림길 방향)이 가장 작은 후보를 고른다.
 
-차선 변경은 lane_node 에 /lane/change (+1 왼쪽 / -1 오른쪽) → 조향은 lane Pure Pursuit 가 담당.
-요청 후 CHANGING: 횡오차가 settle_lat 안으로 settle_frames 동안 들어오면 완료, change_timeout 거리 안에 안 되면 실패로 보고 다시 계획.
+회피 시 검사한 두 원호의 조향을 엔코더 거리로 실행하고, 도착 후 lane 조향으로 정렬한다.
+/lane/change (+1 왼쪽 / -1 오른쪽)는 목표 차선 추적을 함께 옮긴다.
+요청 후 CHANGING: 횡오차가 안정되면 완료. 주행 정체 또는 시간·거리 한도 초과 시 현재 차로부터 다시 계획.
 
 갈림길(교수님 규칙 7번): A/B 표지를 읽으면 fork_distance 동안 그 방향 바깥 차선으로 차선 변경,
 장애물 회피도 그 방향을 우선한다.
 """
 
 import math
+import time
 
 import numpy as np
 
@@ -85,19 +87,20 @@ class ObstacleMap:
     """카메라 장애물을 세계 좌표로 기억 (출발 = 처음 본 시점). 자기 위치는 거리 + 조향 적분."""
 
     def __init__(self, wheelbase=0.26, assoc_dist=0.2, blend=0.4, behind=0.6, forget_dist=2.5,
-                 min_hits=2):
+                 min_hits=2, box_depth=0.40):
         self.L = wheelbase
         self.assoc_dist = assoc_dist
         self.blend = blend
         self.behind = behind
         self.forget_dist = forget_dist
         self.min_hits = min_hits
+        self.box_depth = box_depth
         self.reset()
 
     def reset(self):
         self.x = self.y = self.yaw = 0.0
         self.odo = 0.0
-        self.obs = []   # [wx, wy_center, half_width, hits, last_odo]
+        self.obs = []   # [앞면 중심 wx, wy, 반폭, hits, last_odo, 처음 관측한 방향]
 
     def move(self, ds, steer):
         if ds <= 0:
@@ -113,8 +116,8 @@ class ObstacleMap:
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         return self.x + c * x - s * y, self.y + s * x + c * y
 
-    def _to_vehicle(self, wx, wy):
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
+    def _to_vehicle(self, wx, wy, heading):
+        c, s = math.cos(heading), math.sin(heading)
         dx, dy = wx - self.x, wy - self.y
         return c * dx + s * dy, -s * dx + c * dy
 
@@ -128,7 +131,7 @@ class ObstacleMap:
                 if d < bd:
                     best, bd = o, d
             if best is None:
-                self.obs.append([wx, wy, half, 1, self.odo])
+                self.obs.append([wx, wy, half, 1, self.odo, self.yaw])
             else:
                 best[0] += self.blend * (wx - best[0])
                 best[1] += self.blend * (wy - best[1])
@@ -136,18 +139,76 @@ class ObstacleMap:
                 best[3] += 1
                 best[4] = self.odo
 
-    def vehicle(self):
-        """지난 물체 정리 후 차량 좌표 (N,3) [x, y_right, y_left] (min_hits 이상 본 것만)."""
+    def bounds(self, heading=None):
+        """차량을 원점으로 heading 방향 좌표계에서 박스 전체의 xmin,xmax,ymin,ymax."""
+        heading = self.yaw if heading is None else heading
         keep, out = [], []
         for o in self.obs:
-            vx, vy = self._to_vehicle(o[0], o[1])
-            if vx < -self.behind or self.odo - o[4] > self.forget_dist:
+            vx, vy = self._to_vehicle(o[0], o[1], heading)
+            angle = o[5] - heading
+            c, s = math.cos(angle), math.sin(angle)
+            dx, dy = self.box_depth * c, self.box_depth * s
+            half_x, half_y = abs(s) * o[2], abs(c) * o[2]
+            rect = (vx + min(0, dx) - half_x, vx + max(0, dx) + half_x,
+                    vy + min(0, dy) - half_y, vy + max(0, dy) + half_y)
+            car_x, _ = self._to_vehicle(o[0], o[1], self.yaw)
+            if car_x + math.hypot(self.box_depth, o[2]) < -self.behind or self.odo - o[4] > self.forget_dist:
                 continue
             keep.append(o)
             if o[3] >= self.min_hits:
-                out.append((vx, vy - o[2], vy + o[2]))
+                out.append(rect)
         self.obs = keep
-        return np.array(out) if out else np.zeros((0, 3))
+        return np.asarray(out).reshape(-1, 4)
+
+    def vehicle(self):
+        return self.bounds()[:, [0, 2, 3]]
+
+
+def change_sweep(arc_length, side, radius, front, rear, half_width, progress=0.0, heading=0.0):
+    """남은 두 원호를 현재 차량 좌표에서 적분하고 구간별 차체 점유 영역을 반환한다."""
+    first = max(0.0, arc_length - progress)
+    second = max(0.0, min(arc_length, 2 * arc_length - progress))
+    a = np.linspace(0, side * first / radius, 33)
+    b = np.linspace(a[-1], a[-1] - side * second / radius, 33)
+    signed_radius = side * radius
+    x1 = signed_radius * np.sin(a)
+    y1 = signed_radius * (1 - np.cos(a))
+    x = np.r_[x1, x1[-1] - signed_radius * (np.sin(b[1:]) - np.sin(a[-1]))]
+    y = np.r_[y1, y1[-1] + signed_radius * (np.cos(b[1:]) - np.cos(a[-1]))]
+    c, s = math.cos(heading), math.sin(heading)
+    x, y = c * x - s * y, s * x + c * y
+    yaw = heading + np.r_[a, b[1:]]
+    c, s = np.cos(yaw), np.sin(yaw)
+    corners = [(x + dx * c - dy * s, y + dx * s + dy * c)
+               for dx in (-rear, front) for dy in (-half_width, half_width)]
+    xs, ys = np.asarray(corners).transpose(1, 0, 2)
+    # 각 모서리가 샘플 사이에서 그리는 원호와 현의 최대 간격.
+    half_step = max(first, second) / (64 * radius)
+    pad = (radius + math.hypot(max(front, rear), half_width)) * (1 - math.cos(half_step))
+
+    def lower(values):
+        lo = values.min(axis=0)
+        return np.minimum(lo[:-1], lo[1:]) - pad
+
+    def upper(values):
+        hi = values.max(axis=0)
+        return np.maximum(hi[:-1], hi[1:]) + pad
+
+    return np.column_stack((lower(xs), upper(xs), lower(ys), upper(ys)))
+
+
+def intersects_sweep(sweep, boxes):
+    """각 물체가 차체의 이동 영역과 한 번이라도 겹치는지 반환."""
+    xmin, xmax, ymin, ymax = sweep.T[:, :, None]
+    return ((boxes[:, 0] <= xmax) & (boxes[:, 1] >= xmin) &
+            (boxes[:, 2] <= ymax) & (boxes[:, 3] >= ymin)).any(axis=0)
+
+
+def path_blocked(sweep, obs, pts, min_points):
+    if intersects_sweep(sweep, obs).any():
+        return True
+    # 같은 점이 여러 구간에 포함돼도 한 번만 센다.
+    return intersects_sweep(sweep, pts[:, [0, 0, 1, 1]]).sum() >= min_points
 
 
 class Boundary:
@@ -174,13 +235,14 @@ class Boundary:
 class ObjAvoid:
     IDLE, ACTIVE, CHANGING = 'IDLE', 'ACTIVE', 'CHANGING'
 
-    def __init__(self, lane_width=0.50, front=0.26, check_dist=0.9, side_extra=0.35,
+    def __init__(self, lane_width=0.50, front=0.26, check_dist=1.3, side_extra=0.35,
                  corridor_half=0.17, min_points=4, change_cooldown=0.6, exit_distance=0.8,
                  avoid_speed=0.5, require_dashed=True, prefer=1, active_timeout_dist=2.5,
                  require_yolo=True, fork_distance=3.0, stop_gap=0.25, side_near=0.35,
-                 boundary_hold=0.8, settle_lat=0.08, settle_frames=5, change_timeout=1.2,
+                 boundary_hold=0.8, settle_lat=0.08, settle_frames=5, change_timeout=1.6,
                  change_cost=1.0, clear_cost=0.3, fork_bonus=0.5, wheelbase=0.26,
-                 obstacle_map=None, lidar_fallback=True):
+                 obstacle_map=None, lidar_fallback=True, change_seconds=4.0, stall_seconds=1.0,
+                 turn_radius=0.80, car_front=0.33, car_rear=0.08):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -199,6 +261,15 @@ class ObjAvoid:
         self.settle_lat = settle_lat
         self.settle_frames = settle_frames
         self.change_timeout = change_timeout
+        self.change_seconds = change_seconds
+        self.stall_seconds = stall_seconds
+        self.arc_length = turn_radius * math.acos(1 - lane_width / (2 * turn_radius))
+        self.arc_steer = math.atan(wheelbase / turn_radius)
+        self.body = (turn_radius, car_front, car_rear, corridor_half)
+        self.sweeps = {side: change_sweep(self.arc_length, side, *self.body) for side in (-1, 1)}
+        self.planned_steer = None
+        self.retry = False
+        self.lidar_hold = False
         self.change_cost = change_cost
         self.clear_cost = clear_cost
         self.fork_bonus = fork_bonus
@@ -239,14 +310,25 @@ class ObjAvoid:
         yc = side * self.w
         return yc - self.corridor_half, yc + self.corridor_half
 
+    def _bounds(self, obs):
+        """기존 호출자가 넘기는 카메라 앞면 [x, ymin, ymax]에도 박스 깊이를 적용."""
+        obs = np.asarray(obs)
+        if not obs.size:
+            return np.empty((0, 4))
+        if obs.shape[1] == 3:
+            x, ymin, ymax = obs.T
+            return np.column_stack((x, x + self.map.box_depth, ymin, ymax))
+        return obs
+
     def cam_gap(self, obs, side, x0=None, x1=None):
         """side 차로(0 지금, ±1 옆)에서 가장 가까운 카메라 장애물까지 앞 범퍼 기준 거리 (없으면 None)."""
         if not len(obs):
             return None
+        obs = self._bounds(obs)
         y0, y1 = self._corridor(side)
         x0 = self.front - 0.3 if x0 is None else x0
         x1 = self.front + self.check_dist + (self.side_extra if side else 0.0) if x1 is None else x1
-        m = (obs[:, 2] > y0) & (obs[:, 1] < y1) & (obs[:, 0] > x0) & (obs[:, 0] < x1)
+        m = (obs[:, 3] >= y0) & (obs[:, 2] <= y1) & (obs[:, 1] >= x0) & (obs[:, 0] <= x1)
         return float(obs[m, 0].min() - self.front) if m.any() else None
 
     def lidar_gap(self, pts, side=0, x1=None):
@@ -269,6 +351,13 @@ class ObjAvoid:
         near = count_box(pts, -0.1, x1, y0 - 0.05, y1 + 0.05)
         return near < self.min_points
 
+    def change_blocker(self, obs, pts, side):
+        if not self.side_free(obs, pts, side, self.camera):
+            return 'occupied'
+        if path_blocked(self.sweeps[side], self._bounds(obs), pts, self.min_points):
+            return 'change_path'
+        return None
+
     def can_cross(self, side, s):
         state = (self.left if side > 0 else self.right).get(s)
         return state == DASHED or not self.require_dashed
@@ -289,8 +378,9 @@ class ObjAvoid:
                 if not self.can_cross(side, s):
                     rejected[side] = (self.left if side > 0 else self.right).get(s)
                     continue
-                if not self.side_free(obs, pts, side, self.camera):
-                    rejected[side] = 'occupied'
+                blocker = self.change_blocker(obs, pts, side)
+                if blocker:
+                    rejected[side] = blocker
                     continue
                 gap = self.cam_gap(obs, side, x1=self.front + 3.0)
                 cost = self.change_cost
@@ -303,10 +393,14 @@ class ObjAvoid:
         self.info['rejected'] = rejected
         return best
 
-    def _request(self, s, side):
+    def _request(self, s, side, now):
         self.state = self.CHANGING
         self.change_side = side
         self.last_change_s = s
+        self.change_yaw = self.map.yaw
+        self.change_started = self.progress_time = now
+        self.progress_s = s
+        self.retry = False
         self.settled = 0
         self.changes += 1
         # 차로가 바뀌면 경계도 바뀐다 → 새로 볼 때까지 불확실
@@ -314,14 +408,14 @@ class ObjAvoid:
         self.right.reset()
         return side
 
-    def _fork_change(self, s, obs, pts):
+    def _fork_change(self, s, obs, pts, now):
         """갈림길 방향 바깥 차선으로. 반환: -1/0/+1."""
         side = self.fork_side if s < self.fork_until else 0
         if not side or s - self.last_change_s <= self.change_cooldown or self.state == self.CHANGING:
             return 0
-        if self.can_cross(side, s) and self.side_free(obs, pts, side, self.camera):
+        if self.can_cross(side, s) and not self.change_blocker(obs, pts, side):
             state = self.state
-            self._request(s, side)
+            self._request(s, side, now)
             if state == self.IDLE:
                 self.state = self.IDLE   # 장애물 회피가 아닌 갈림길 이동은 활성화하지 않음
             self.reason = 'fork'
@@ -331,13 +425,15 @@ class ObjAvoid:
     # ----- 메인 -----
     def step(self, s, pts, left, right, v_lane, allowed=True, course_known=False, cam_obs=None,
              lat=None, lane_ok=True, steer=0.0, cone_active=False, left_tracked=True,
-             right_tracked=True):
+             right_tracked=True, now=None, scan_fresh=True):
         """pts: LiDAR (N,2). cam_obs: 카메라 fixed_obstacle 바닥 자국 (M,3) [x, y_right, y_left]
         (None = 카메라 없음 → lidar_fallback 이면 예전처럼 LiDAR 로 판단).
         left/right: 경계가 점선인지 (bool). *_tracked: 그 경계를 이번 프레임에 추적했는지.
         lat: 횡오차 (차선 변경 완료 확인). cone_active: 라바콘 미션 활성 → 양보.
         반환: (speed or None, lane_change -1/0/+1)."""
         pts = np.asarray(pts, np.float64).reshape(-1, 2)
+        now = time.monotonic() if now is None else now
+        self.planned_steer = None
         ds = 0.0 if self.last_s is None else s - self.last_s
         self.last_s = s
         self.map.move(ds, steer)
@@ -346,15 +442,17 @@ class ObjAvoid:
         self.info = {'left': self.left.get(s), 'right': self.right.get(s)}
         if not allowed or cone_active:
             self.state = self.IDLE
+            self.retry = False
+            self.lidar_hold = False
             self.reason = 'cone' if cone_active else 'stage'
             return None, 0
 
         camera = self.camera = cam_obs is not None
         if camera:
             self.map.add(refine_with_lidar(cam_obs, pts))
-            obs = refine_with_lidar(self.map.vehicle(), pts)
+            obs = self.map.bounds()
         else:
-            obs = np.zeros((0, 3))
+            obs = np.zeros((0, 4))
         self.info['obs'] = len(obs)
         armed = s < self.armed_until or not self.require_yolo or course_known
         lidar_front = self.lidar_gap(pts)
@@ -363,7 +461,9 @@ class ObjAvoid:
         else:
             blocked_gap = lidar_front if self.lidar_fallback else None
         # 분류 안 된 물체라도 바로 앞이면 안전 정지 대상
-        danger = lidar_front is not None and lidar_front < self.stop_gap
+        if scan_fresh:
+            self.lidar_hold = lidar_front is not None and lidar_front < self.stop_gap
+        danger = self.lidar_hold
         self.info.update(blocked=blocked_gap, lidar_front=lidar_front)
 
         if self.cam_gap(obs, 0, x0=-0.1, x1=self.front + 1.3) is not None or \
@@ -378,33 +478,49 @@ class ObjAvoid:
                 self.reason = 'camera' if blocked_gap is not None and camera else \
                     ('lidar' if blocked_gap is not None else 'lidar_safety')
             else:
-                return None, self._fork_change(s, obs, pts)
+                return None, self._fork_change(s, obs, pts, now)
 
         change = 0
         if self.state == self.CHANGING:
+            if s - self.progress_s >= 0.02:
+                self.progress_s, self.progress_time = s, now
             if lat is not None and abs(lat) < self.settle_lat:
                 self.settled += 1
             else:
                 self.settled = 0
-            if self.settled >= self.settle_frames and s - self.last_change_s > 0.2:
+            if self.settled >= self.settle_frames and s - self.last_change_s >= 2 * self.arc_length:
                 self.state = self.ACTIVE
                 self.reason = 'change_done'
-            elif s - self.last_change_s > self.change_timeout:
+            elif (now - self.progress_time >= self.stall_seconds or
+                  now - self.change_started >= self.change_seconds or
+                  s - self.last_change_s > self.change_timeout):
                 self.state = self.ACTIVE
-                self.reason = 'change_timeout'   # 변경 실패로 보고 다시 계획
-        if self.state == self.ACTIVE and s - self.last_change_s > self.change_cooldown:
+                self.reason = 'change_timeout'
+                self.retry = True
+                self.left.reset()
+                self.right.reset()
+                self.info['cancel_change'] = True
+                return 0.0, 0
+        if self.retry and (not lane_ok or lat is None):
+            self.reason = 'reacquire_lane'
+            return 0.0, 0
+        if self.state == self.ACTIVE and (self.retry or s - self.last_change_s > self.change_cooldown):
             side = self.choose(s, obs, pts, blocked_gap)
+            if self.retry and danger:
+                self.reason = 'lidar_safety'
+                return 0.0, 0
             if side:
-                change = self._request(s, side)
+                change = self._request(s, side, now)
                 self.reason = f'change {"left" if side > 0 else "right"}'
             elif side is None:
                 self.reason = 'no_path'
             if not change and blocked_gap is None:
-                change = self._fork_change(s, obs, pts)
+                change = self._fork_change(s, obs, pts, now)
 
         if self.state == self.ACTIVE and s - self.last_seen_s > self.exit_distance and \
                 s - self.last_change_s > self.change_cooldown:
             self.state = self.IDLE
+            self.retry = False
             self.reason = 'exit'
             return None, change
 
@@ -415,12 +531,28 @@ class ObjAvoid:
         if v_lane <= 0.0:
             self.info['lane_zero'] = True   # lane 이 차선을 놓쳐서 0 → 경로 확인 없이 강제로 올리지 않음
             return 0.0, change
+        if self.state == self.CHANGING:
+            progress = max(0.0, s - self.last_change_s)
+            if progress < 2 * self.arc_length:
+                # 후보를 검사했던 축을 유지한다. 회전할 때마다 박스의 바운딩 박스가
+                # 부풀어 이미 검사한 경로를 중간에서 막지 않도록 한다.
+                heading = self.map.yaw - self.change_yaw
+                sweep = change_sweep(self.arc_length, self.change_side, *self.body, progress, heading)
+                c, sn = math.cos(heading), math.sin(heading)
+                plan_pts = pts @ np.array([[c, sn], [-sn, c]])
+                plan_obs = self.map.bounds(self.change_yaw) if camera else obs
+                if path_blocked(sweep, plan_obs, plan_pts, self.min_points):
+                    self.reason = 'change_path_blocked'
+                    return 0.0, change
+                direction = self.change_side if progress < self.arc_length else -self.change_side
+                self.planned_steer = direction * self.arc_steer
         # 차선 변경 중에는 차가 장애물에서 비켜 가는 중이라 정지 거리의 절반까지 허용 (멈춰 버리는 것 방지)
         limit = self.stop_gap * (0.5 if self.state == self.CHANGING else 1.0)
-        if lidar_front is not None and lidar_front < limit:
+        if (danger and not scan_fresh) or (lidar_front is not None and lidar_front < limit):
             self.reason = 'lidar_safety'
             return 0.0, change
         if self.state == self.ACTIVE and blocked_gap is not None and not change:
-            # 막혔는데 갈 곳이 없음: 가까우면 정지 (충돌 방지), 멀면 천천히 다가가며 다시 계획
-            return (0.0 if blocked_gap < self.stop_gap else min(v_lane, self.avoid_speed * 0.5)), change
+            # 후보가 모두 막히면 정지. 변경 직후 재평가 대기 중일 때만 여유 거리에 따라 감속.
+            return (0.0 if self.retry or self.reason == 'no_path' or blocked_gap < self.stop_gap
+                    else min(v_lane, self.avoid_speed * 0.5)), change
         return min(v_lane, self.avoid_speed), change

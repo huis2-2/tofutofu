@@ -46,22 +46,26 @@ class CrosswalkNode(Node):
         self.stage = -1
         self.slow = None
         self.slow_t = 0.0
+        self.slow_target = None
+        self.target_t = -float('inf')
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
         self.lane = None
         self.lane_t = 0.0
         self.dist = -1.0
         self.cw_raw = -1.0
         self.s = 0.0
-        self.v = 0.0
+        self.v = float('inf')
+        self.speed_t = -float('inf')
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/crosswalk/command_01', 10)
         self.state_pub = self.create_publisher(String, '/crosswalk/state', 10)
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
-        self.create_subscription(Float32, '/encoder/speed', lambda m: setattr(self, 'v', m.data), 10)
+        self.create_subscription(Float32, '/encoder/speed', self.on_speed, 10)
         self.create_subscription(Int8, '/yolo/signal', lambda m: self.mission.on_signal(time.monotonic()), 10)
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.create_subscription(AckermannDriveStamped, '/mission/slow/command_04', self.on_slow, 10)
+        self.create_subscription(Float32, '/slow/target_speed', self.on_slow_target, 10)
         self.create_timer(1.0 / 30.0, self.tick)
         # 상태는 바뀔 때 + 주기적으로도 발행 (늦게 구독한 노드도 현재 상태를 알게)
         self.create_timer(0.2, lambda: self.state_pub.publish(String(data=self.mission.state)))
@@ -75,6 +79,14 @@ class CrosswalkNode(Node):
     def on_slow(self, msg):
         self.slow = msg.drive.speed
         self.slow_t = time.monotonic()
+
+    def on_slow_target(self, msg):
+        self.slow_target = msg.data if msg.data >= 0 else None
+        self.target_t = time.monotonic()
+
+    def on_speed(self, msg):
+        self.v = msg.data
+        self.speed_t = time.monotonic()
 
     def on_target(self, msg):
         if len(msg.data) > T_CROSS:
@@ -102,15 +114,15 @@ class CrosswalkNode(Node):
         if self.mission.state == self.mission.WAIT and not (0 <= self.cw_raw <= self.mission.trigger_dist + 0.1):
             dist = -1.0
         stopping = (self.mission.APPROACH, self.mission.HOLD)
-        if self.mission.state in stopping and self.cap is not None:
+        if self.slow_target is not None and now - self.target_t < self.lane_timeout:
+            self.cap = self.slow_target
+        if self.cap is not None:
             v_lane = min(v_lane, self.cap)   # 서행 입력이 끊겨도 정지·대기 끝까지 서행 상한 유지
-        before = self.mission.state
         # 코스상 횡단보도 구간이면 멀리 보이는 신호등(10번) 때문에 시작을 막지 않음
-        v = self.mission.step(now, self.s, self.v, dist, v_lane, allowed,
+        measured = self.v if now - self.speed_t < self.lane_timeout else float('inf')
+        v = self.mission.step(now, self.s, measured, dist, v_lane, allowed,
                               ignore_signal=self.stage >= 0)
-        if self.mission.state in stopping and before not in stopping:
-            self.cap = self.slow if slow_ok else None
-        elif self.mission.state not in stopping:
+        if self.mission.state not in stopping:
             self.cap = None
         if self.mission.state != self.last_state:
             st = self.mission.stop

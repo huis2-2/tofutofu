@@ -47,3 +47,12 @@ def test_target_update_does_not_jump_speed():
     st.target_s = 0.8          # 정지선이 더 멀리 있었던 것으로 갱신
     v1 = st.speed(0.0, 1.0)
     assert v1 <= v0 + 0.03 + 1e-9
+
+
+def test_stopped_early_resumes_before_hold_timer_can_start():
+    m = CrosswalkMission(StopAtLine(stop_before=0.02))
+    assert m.step(0, 0, 0, 0.8, 0) == 0
+    assert m.step(5, 0, 0, -1, 0) == 0 and m.state == m.APPROACH
+    assert m.step(5.1, 0, 0, -1, 0.45) > 0
+    assert m.step(7, 0.78, 0.1, -1, 0.45) == 0 and m.state == m.APPROACH
+    assert m.step(7.1, 0.78, 0, -1, 0.45) == 0 and m.state == m.HOLD
