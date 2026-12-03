@@ -1,6 +1,16 @@
 objavoid_node:
   ros__parameters:
     # 교수님 규칙 6번: 박스 5개 (위치 랜덤, 한 차선 폭, LiDAR 높이), 3차선, 충돌 1회 -5점
+    # 카메라(YOLO fixed_obstacle 박스 → 바닥 좌표)가 주 센서. LiDAR 는 거리 보정·옆 사각·안전 정지 보조
+    # 카메라 설정은 lane.yaml /** 블록 (launch 에서 같이 읽음)
+    use_camera: true
+    cam_min_conf: 0.3
+    cam_max_range: 2.0     # 이보다 먼 카메라 장애물은 위치 오차가 커서 버림
+    cam_timeout: 0.3
+    assoc_dist: 0.2        # 장애물 지도에서 같은 물체로 보는 거리
+    min_hits: 2            # 이만큼 본 장애물만 사용 (오검출 1프레임 무시)
+    lidar_fallback: true   # 카메라(GroundModel)를 못 쓸 때만 예전처럼 LiDAR 로 막힘 판단
+    wheelbase: 0.26
     # LiDAR 장착 (실측): 앞바퀴 축 바로 위 = 뒷바퀴 축에서 0.26 m, 높이 0.14 m
     # TODO(확인) lidar_yaw: RPLIDAR 는 보통 케이블 쪽이 뒤라서 pi. rviz 에서 앞 물체가 +x 인지 확인
     lidar_x: 0.26
@@ -11,17 +21,28 @@ objavoid_node:
     lane_width: 0.50       # 도면: 3차선 각 500 mm (+ 선 20 mm). TODO 실측
     front: 0.26            # 뒷바퀴 → 차 앞 끝. 범퍼가 앞바퀴보다 튀어나와 있으면 그만큼 더하기
     check_dist: 0.9        # 앞 범퍼에서 이 거리 안이 막히면 차선 변경
+    stop_gap: 0.25         # 앞 범퍼 → 물체 이보다 가까우면 정지 (분류 안 된 LiDAR 물체 포함. 차선 변경 중엔 절반)
+    side_near: 0.35        # 카메라 사각(차 바로 옆 ~ 범퍼 앞 이 거리)은 LiDAR 로 옆 차로 점유 확인
     corridor_half: 0.17    # 차 폭/2 + 여유
     min_points: 4
     change_cooldown: 0.6   # 차선 변경 후 이 거리(m) 동안 추가 변경 X (두 차선 연속 변경 시 시험)
+    settle_lat: 0.08       # 차선 변경 후 횡오차가 이 안으로 settle_frames 동안 들어오면 변경 완료
+    settle_frames: 5
+    change_timeout: 1.2    # 이 거리 안에 완료가 안 되면 변경 실패로 보고 다시 계획
+    change_cost: 1.0       # 경로 비용: 차선 변경 1회
+    clear_cost: 0.3        # 경로 비용: 옆 차로 앞쪽 장애물이 가까울수록 (0.3 / 거리)
+    fork_bonus: 0.5        # 경로 비용: 갈림길 표지 방향이면 감산
     exit_distance: 0.8     # 장애물이 이 거리 동안 안 보이면 종료
     avoid_speed: 0.5
-    require_dashed: true   # 점선 쪽으로만 변경 (노란 실선 = 트랙 밖)
+    require_dashed: true   # 점선 쪽으로만 변경 (노란 실선 = 트랙 밖). 경계 인식 불확실도 넘지 않음
     dashed_threshold: 0.3
+    boundary_hold: 0.8     # 경계가 잠깐 가려지면 마지막으로 본 상태(점선/실선)를 이 거리 동안 사용
     prefer: 1              # 둘 다 비면 1 = 왼쪽, -1 = 오른쪽 (갈림길 표지를 보면 그 방향 우선)
-    require_yolo: true     # 코스 노드가 없을 때만: YOLO fixed_obstacle 확인 후에만 시작
+    require_yolo: true     # course_known_stages 밖에서는 YOLO fixed_obstacle 이벤트 후에만 시작
     active_timeout_dist: 2.5
-    stages: [5, 6, 7]      # 코스 구간 (course_ws). 이 구간에서는 YOLO 확인 없이 LiDAR 로 바로 회피
+    stages: [6, 7]         # 코스 구간 (course_ws). 5번(횡단보도)에서는 시작 안 함 (정지 미션 먼저)
+    course_known_stages: [6]  # 이 구간에서는 YOLO 이벤트 없이 카메라 장애물로 바로 회피
     fork_stages: [5, 6, 7]
     fork_distance: 3.0     # A/B 표지 후 이 거리 동안 그쪽 바깥 차선으로 이동
     lane_timeout: 0.3
+    rate: 30.0

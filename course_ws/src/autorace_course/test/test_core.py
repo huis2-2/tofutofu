@@ -24,10 +24,23 @@ def test_out_of_order_events_ignored():
     assert c.stage == OBSTACLE
 
 
-def test_skip_missed_event():
+def test_obstacle_does_not_skip_crosswalk():
     c = Course()
     c.set(SLOW_B)
-    c.event('objavoid_on')              # 횡단보도 못 봤어도 장애물 구간으로
+    assert not c.event('objavoid_on')   # 장애물이 먼저 보여도 횡단보도 정지 전에는 6번 확정 X
+    assert c.stage == SLOW_B
+    c.set(CROSSWALK)
+    assert not c.event('objavoid_on')
+    assert not c.event('fork_sign')
+    assert c.stage == CROSSWALK
+    c.event('crosswalk_done')
+    assert c.stage == OBSTACLE
+
+
+def test_missed_crosswalk_falls_back_by_distance():
+    c = Course(max_dist={CROSSWALK: 3.0})
+    c.set(CROSSWALK, 0.0)
+    assert c.update_distance(3.5)
     assert c.stage == OBSTACLE
 
 

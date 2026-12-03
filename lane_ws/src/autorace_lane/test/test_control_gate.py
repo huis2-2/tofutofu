@@ -99,6 +99,25 @@ def test_lateral_integral_pushes_back_to_center():
     assert c.lat_i == 0.0                         # 차선 놓치면 초기화
 
 
+def test_lateral_integral_decays_in_curve():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    p = ControlParams(lat_ki=0.3, lat_i_max=0.06, lat_i_decay=2.0, accel=100.0)
+    c = LaneController(p)
+    c.lat_i = 0.06                                 # 직선에서 쌓인 값
+    xs = np.linspace(0.35, 1.5, 16)
+    curve = np.column_stack([xs, 0.8 * xs ** 2])   # 급한 왼쪽 커브 → PP 조향 > lat_i_steer
+    for i in range(30):
+        c.step(i / 30, 1 / 30, True, curve, 0.0, 1.0, lat=0.0)
+    assert c.lat_i < 0.06 * 0.5                    # 1 초 안에 절반 이하
+    p0 = ControlParams(lat_ki=0.3, lat_i_max=0.06, lat_i_decay=0.0, accel=100.0)
+    c0 = LaneController(p0)
+    c0.lat_i = 0.06
+    for i in range(30):
+        c0.step(i / 30, 1 / 30, True, curve, 0.0, 1.0, lat=0.0)
+    assert c0.lat_i == 0.06                        # 0 이면 예전처럼 유지
+
+
 
 def test_map_hint_none_is_unchanged():
     from autorace_lane.control_core import ControlParams, LaneController

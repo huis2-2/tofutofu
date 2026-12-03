@@ -31,7 +31,8 @@ class CrosswalkNode(Node):
                           creep_speed=float(d('creep_speed', 0.12).value),
                           creep_dist=float(d('creep_dist', 0.10).value),
                           tolerance=float(d('tolerance', 0.01).value),
-                          max_measure=float(d('max_measure', 1.2).value))
+                          max_measure=float(d('max_measure', 1.2).value),
+                          max_rise=float(d('max_rise', 0.03).value))
         self.stopline_gap = float(d('stopline_gap', 0.07).value)
         self.use_stop_line = bool(d('use_stop_line', True).value)
         self.mission = CrosswalkMission(
@@ -62,7 +63,10 @@ class CrosswalkNode(Node):
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.create_subscription(AckermannDriveStamped, '/mission/slow/command_04', self.on_slow, 10)
         self.create_timer(1.0 / 30.0, self.tick)
+        # 상태는 바뀔 때 + 주기적으로도 발행 (늦게 구독한 노드도 현재 상태를 알게)
+        self.create_timer(0.2, lambda: self.state_pub.publish(String(data=self.mission.state)))
         self.last_state = None
+        self.cap = None   # 정지 접근을 시작할 때의 서행 속도 상한 (정지·대기 끝까지 유지)
 
     def on_lane(self, msg):
         self.lane = msg
@@ -89,16 +93,32 @@ class CrosswalkNode(Node):
         now = time.monotonic()
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
-        if self.slow is not None and now - self.slow_t < self.lane_timeout:
+        slow_ok = self.slow is not None and now - self.slow_t < self.lane_timeout
+        if slow_ok:
             v_lane = min(v_lane, self.slow)   # 서행 구간에서 정지선까지 서행 유지
         allowed = self.stage < 0 or self.stage in self.stages
         # 시작은 횡단보도 줄무늬가 보일 때만 (다른 흰 선에서 서지 않게). 시작 후에는 정지선 거리로
         dist = self.dist
         if self.mission.state == self.mission.WAIT and not (0 <= self.cw_raw <= self.mission.trigger_dist + 0.1):
             dist = -1.0
-        v = self.mission.step(now, self.s, self.v, dist, v_lane, allowed)
+        stopping = (self.mission.APPROACH, self.mission.HOLD)
+        if self.mission.state in stopping and self.cap is not None:
+            v_lane = min(v_lane, self.cap)   # 서행 입력이 끊겨도 정지·대기 끝까지 서행 상한 유지
+        before = self.mission.state
+        # 코스상 횡단보도 구간이면 멀리 보이는 신호등(10번) 때문에 시작을 막지 않음
+        v = self.mission.step(now, self.s, self.v, dist, v_lane, allowed,
+                              ignore_signal=self.stage >= 0)
+        if self.mission.state in stopping and before not in stopping:
+            self.cap = self.slow if slow_ok else None
+        elif self.mission.state not in stopping:
+            self.cap = None
         if self.mission.state != self.last_state:
-            self.get_logger().info(f'crosswalk: {self.last_state} → {self.mission.state}')
+            st = self.mission.stop
+            rem = st.remaining(self.s)
+            self.get_logger().info(
+                f'crosswalk: {self.last_state} → {self.mission.state} (s={self.s:.2f}, v={self.v:.2f}, '
+                f'target_s={st.target_s if st.target_s is None else round(st.target_s, 3)}, '
+                f'남은 {rem if rem is None else round(rem, 3)} m, 상한 {self.cap}, 구간 {self.stage})')
             self.last_state = self.mission.state
             self.state_pub.publish(String(data=self.mission.state))
         if v is None:

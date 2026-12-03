@@ -1,8 +1,13 @@
-"""정적 장애물 회피 → /mission/objavoid/command_05 + /lane/change.
+"""고정장애물 회피 → /mission/objavoid/command_05 + /lane/change.
 
-입력: /scan (LaserScan), /yolo/fixed_obstacle (Bool), /lane/target (좌/우 점선 여부),
-      /mission/lane, /encoder/distance, /yolo/LR_sign (갈림길 방향), /course/stage
-출력: /mission/objavoid/command_05 (활성일 때. lane 조향 + 감속), /lane/change (Int8), /objavoid/active
+카메라(YOLO fixed_obstacle 박스 → 바닥 좌표)가 주, LiDAR 는 거리 보정·옆 사각·안전 정지 보조 (core.py 참고).
+입력: /yolo/detections (Float32MultiArray), /scan (LaserScan, 없어도 동작), /yolo/fixed_obstacle (Bool),
+      /lane/target (횡오차, 좌/우 경계 추적 여부·점선 비율), /mission/lane, /encoder/distance,
+      /drive/cmd (실제 조향 → 물체 지도 자기 위치), /yolo/LR_sign (갈림길 방향), /course/stage,
+      /cone/active (라바콘 미션이 시작되면 양보)
+출력: /mission/objavoid/command_05 (활성일 때. lane 조향 + 감속), /lane/change (Int8), /objavoid/active,
+      /objavoid/state (String, 진단: 판단 이유·경계 상태·후보 탈락 이유, 바뀔 때)
+카메라 설정은 lane.yaml 의 /** 블록을 같이 읽는다 (launch 에서 lane.yaml + objavoid.yaml).
 """
 
 import time
@@ -14,11 +19,18 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8
+from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8, String
 
-from .core import ObjAvoid, scan_to_points
+from .core import ObjAvoid, ObstacleMap, boxes_to_footprints, scan_to_points
 
-T_LEFT_DASHED, T_RIGHT_DASHED = 10, 11
+try:
+    from autorace_yolo.classes import SIGN_NAMES
+    OBSTACLE_IDX = SIGN_NAMES.index('fixed_obstacle')
+except ImportError:  # yolo_ws 를 source 안 했을 때
+    OBSTACLE_IDX = 8
+
+T_VALID, T_LAT = 0, 1
+T_LEFT, T_RIGHT, T_LEFT_DASHED, T_RIGHT_DASHED = 8, 9, 10, 11
 
 
 class ObjAvoidNode(Node):
@@ -31,6 +43,7 @@ class ObjAvoidNode(Node):
                           lidar_x=float(d('lidar_x', 0.26).value),
                           lidar_yaw=float(d('lidar_yaw', 3.14159265).value),
                           flip=bool(d('lidar_flip', False).value))
+        wheelbase = float(d('wheelbase', 0.26).value)
         self.core = ObjAvoid(
             lane_width=float(d('lane_width', 0.50).value), front=float(d('front', 0.26).value),
             check_dist=float(d('check_dist', 0.9).value),
@@ -43,28 +56,75 @@ class ObjAvoidNode(Node):
             prefer=int(d('prefer', 1).value),
             active_timeout_dist=float(d('active_timeout_dist', 2.5).value),
             require_yolo=bool(d('require_yolo', True).value),
-            fork_distance=float(d('fork_distance', 3.0).value))
-        self.stages = [int(x) for x in d('stages', [5, 6, 7]).value]
+            fork_distance=float(d('fork_distance', 3.0).value),
+            stop_gap=float(d('stop_gap', 0.25).value),
+            side_near=float(d('side_near', 0.35).value),
+            boundary_hold=float(d('boundary_hold', 0.8).value),
+            settle_lat=float(d('settle_lat', 0.08).value),
+            settle_frames=int(d('settle_frames', 5).value),
+            change_timeout=float(d('change_timeout', 1.2).value),
+            change_cost=float(d('change_cost', 1.0).value),
+            clear_cost=float(d('clear_cost', 0.3).value),
+            fork_bonus=float(d('fork_bonus', 0.5).value),
+            wheelbase=wheelbase,
+            lidar_fallback=bool(d('lidar_fallback', True).value),
+            obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
+                                     min_hits=int(d('min_hits', 2).value)))
+        self.stages = [int(x) for x in d('stages', [6, 7]).value]
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
-        self.stage = -1
+        self.known_stages = [int(x) for x in d('course_known_stages', [6]).value]
         self.dashed_threshold = float(d('dashed_threshold', 0.3).value)
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
+        self.cam_conf = float(d('cam_min_conf', 0.3).value)
+        self.cam_max_range = float(d('cam_max_range', 2.0).value)
+        self.cam_timeout = float(d('cam_timeout', 0.3).value)
+        self.obstacle_idx = int(d('obstacle_class', OBSTACLE_IDX).value)
+        rate = float(d('rate', 30.0).value)
+
+        # 카메라 → 지면 (lane_ws). lane.yaml 의 /** 블록과 같은 이름
+        self.ground = None
+        if bool(d('use_camera', True).value):
+            try:
+                from autorace_lane.ground import GroundModel
+                self.ground = GroundModel(
+                    int(d('image_width', 640).value), int(d('image_height', 480).value),
+                    d('calib_file', '').value, float(d('cam_x', 0.33).value), 0.0,
+                    float(d('cam_h', 0.115).value), float(d('pitch_deg', 40.0).value),
+                    float(d('hfov_deg', 100.0).value))
+            except ImportError:
+                self.get_logger().error('autorace_lane 없음 (lane_ws source) → 카메라 장애물 사용 안 함, LiDAR 로만')
+
+        self.stage = -1
         self.lane = None
         self.lane_t = 0.0
         self.s = 0.0
-        self.left_dashed = False
-        self.right_dashed = False
+        self.steer = 0.0
+        self.left_dashed = self.right_dashed = False
+        self.left_tracked = self.right_tracked = False
+        self.lat = None
+        self.cam_obs = np.zeros((0, 3))
+        self.cam_t = -1e9
+        self.pts = np.zeros((0, 2))
+        self.pts_t = -1e9
+        self.cone_active = False
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/objavoid/command_05', 10)
         self.change_pub = self.create_publisher(Int8, '/lane/change', 10)
         self.active_pub = self.create_publisher(Bool, '/objavoid/active', 10)
+        self.state_pub = self.create_publisher(String, '/objavoid/state', 10)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(Float32MultiArray, '/yolo/detections', self.on_dets, 10)
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Bool, '/yolo/fixed_obstacle', self.on_yolo, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
+        self.create_subscription(AckermannDriveStamped, '/drive/cmd',
+                                 lambda m: setattr(self, 'steer', m.drive.steering_angle), 10)
         self.create_subscription(Int8, '/yolo/LR_sign', self.on_fork, 10)
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
+        self.create_subscription(Bool, '/cone/active', lambda m: setattr(self, 'cone_active', m.data), 10)
+        self.create_timer(1.0 / rate, self.tick)
         self.was_active = False
+        self.last_diag = ''
 
     def on_lane(self, msg):
         self.lane = msg
@@ -81,26 +141,52 @@ class ObjAvoidNode(Node):
             self.core.on_fork(msg.data, self.s)
 
     def on_target(self, msg):
-        if len(msg.data) > T_RIGHT_DASHED:
-            self.left_dashed = msg.data[T_LEFT_DASHED] > self.dashed_threshold
-            self.right_dashed = msg.data[T_RIGHT_DASHED] > self.dashed_threshold
+        t = msg.data
+        if len(t) > T_RIGHT_DASHED:
+            self.left_tracked = t[T_LEFT] > 0.5
+            self.right_tracked = t[T_RIGHT] > 0.5
+            self.left_dashed = t[T_LEFT_DASHED] > self.dashed_threshold
+            self.right_dashed = t[T_RIGHT_DASHED] > self.dashed_threshold
+            self.lat = float(t[T_LAT]) if t[T_VALID] > 0.5 else None
+
+    def on_dets(self, msg):
+        if self.ground is None:
+            return
+        self.cam_obs = boxes_to_footprints(msg.data, self.obstacle_idx, self.ground.width,
+                                           self.ground.height, self.ground, self.cam_conf,
+                                           self.cam_max_range)
+        self.cam_t = time.monotonic()
 
     def on_scan(self, msg):
-        pts = scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar)
+        self.pts = scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar)
+        self.pts_t = time.monotonic()
+
+    def tick(self):
         now = time.monotonic()
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
+        pts = self.pts if now - self.pts_t < 0.2 else np.zeros((0, 2))
+        if self.ground is None:
+            cam = None
+        else:
+            cam = self.cam_obs if now - self.cam_t < self.cam_timeout else np.zeros((0, 3))
+            self.cam_obs = np.zeros((0, 3))   # 같은 관측을 지도에 두 번 넣지 않게
         allowed = self.stage < 0 or self.stage in self.stages
-        v, change = self.core.step(self.s, pts, self.left_dashed, self.right_dashed, v_lane,
-                                   allowed, course_known=self.stage >= 0)
+        v, change = self.core.step(
+            self.s, pts, self.left_dashed, self.right_dashed, v_lane, allowed,
+            course_known=self.stage in self.known_stages, cam_obs=cam, lat=self.lat, lane_ok=lane_ok,
+            steer=self.steer, cone_active=self.cone_active,
+            left_tracked=self.left_tracked, right_tracked=self.right_tracked)
         if change:
-            self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"}')
+            self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"} ({self.core.reason})')
             self.change_pub.publish(Int8(data=change))
         active = v is not None
         if active != self.was_active:
-            self.get_logger().info(f'objavoid {"시작" if active else "종료"}')
+            self.get_logger().info(f'objavoid {"시작" if active else "종료"} ({self.core.reason}, 구간 {self.stage})')
             self.was_active = active
         self.active_pub.publish(Bool(data=active))
+        if active:
+            self._diag(v, v_lane, lane_ok, now)
         if not active:
             return
         m = AckermannDriveStamped()
@@ -109,6 +195,20 @@ class ObjAvoidNode(Node):
         m.drive.speed = float(v)
         m.drive.steering_angle = float(self.lane.drive.steering_angle) if lane_ok else 0.0
         self.pub.publish(m)
+
+    def _diag(self, v, v_lane, lane_ok, now):
+        """판단이 바뀔 때만 로그 + /objavoid/state."""
+        c, i = self.core, self.core.info
+        blocked = i.get('blocked')
+        text = (f'{c.state} {c.reason} | 경계 L={i.get("left")} R={i.get("right")} | '
+                f'카메라 물체 {i.get("obs", 0)} 앞막힘 {"-" if blocked is None else f"{blocked:.2f}"} | '
+                f'탈락 {i.get("rejected", {})} | v={v:.2f} lane={v_lane:.2f}'
+                f'{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}')
+        key = f'{c.state}{c.reason}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}'
+        if key != self.last_diag:
+            self.last_diag = key
+            self.get_logger().info(text)
+            self.state_pub.publish(String(data=text))
 
 
 def main(args=None):

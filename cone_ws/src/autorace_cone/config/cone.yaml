@@ -6,7 +6,7 @@ cone_node:
     cam_min_conf: 0.4
     cam_max_range: 2.0     # 이보다 먼 카메라 콘은 위치 오차가 커서 버림
     use_lidar: true        # LiDAR 높이가 애매 → 카메라 콘 위치 보정 + 보조
-    use_lidar_only: true   # 카메라에 안 잡힌 LiDAR 콘도 사용 (오검출 많으면 false)
+    use_lidar_only: true   # 카메라에 안 잡힌 LiDAR 군집으로 이미 지도에 있는 콘 위치 갱신 (새 콘은 카메라로만)
     match_dist: 0.15       # 카메라 콘과 이 거리 안의 LiDAR 군집 = 같은 콘
     lidar_x: 0.26          # 실측: 앞바퀴 축 위 (objavoid.yaml 과 같게)
     lidar_yaw: 3.14159265
@@ -26,10 +26,13 @@ cone_node:
     lookahead: 0.5         # tools/sim/cone_sim.py 로 0.4~0.8 비교 → 0.5 가 콘과 가장 멀었음
     half_gap: 0.25         # 한 줄만 보일 때 그 줄에서 안쪽으로 띄우는 거리 (통로 폭/2)
     min_cones: 2
+    min_cam_cones: 1       # 시작할 때 카메라(YOLO cone 박스) 콘이 이만큼은 보여야 함 (카메라가 주 센서)
+    blind_speed: 0.25      # 콘 경로를 못 만들 때 속도 (m/s)
     exit_distance: 0.6     # 앞쪽 콘이 이 거리 동안 없으면 종료 → 차선 주행
     speed: 0.5             # 최소 회전 반경 약 0.71 m (좌 20도) → S 가 급하면 낮추기
     max_steer: 0.349       # 좌 20도 / 우 23도 중 작은 값
     steer_filter: 0.5
-    require_yolo: true     # YOLO cone 확인 후에만 시작
+    require_yolo: true     # 코스 8번이 아닐 때는 YOLO cone 확인 후에만 시작
     arm_distance: 3.0      # YOLO cone 확인 후 이 거리 안에서 콘이 보이면 시작
-    stages: [7, 8]         # 코스 구간 (course_ws)
+    stages: [6, 7, 8]      # 코스 구간 (course_ws). 6번은 코스가 늦게 넘어와도 콘에서 멈추지 않게 (YOLO 확인 필요)
+    course_known_stages: [8]  # 이 구간에서는 YOLO cone 이벤트 없이 카메라 콘만으로 시작

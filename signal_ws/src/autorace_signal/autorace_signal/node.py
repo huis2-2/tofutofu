@@ -30,7 +30,8 @@ class SignalNode(Node):
                           creep_speed=float(d('creep_speed', 0.12).value),
                           creep_dist=float(d('creep_dist', 0.10).value),
                           tolerance=float(d('tolerance', 0.01).value),
-                          max_measure=float(d('max_measure', 1.2).value))
+                          max_measure=float(d('max_measure', 1.2).value),
+                          max_rise=float(d('max_rise', 0.03).value))
         self.stopline_gap = float(d('stopline_gap', 0.07).value)
         self.use_stop_line = bool(d('use_stop_line', True).value)
         self.mission = SignalMission(
@@ -67,7 +68,10 @@ class SignalNode(Node):
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.create_subscription(AckermannDriveStamped, '/mission/slow/command_04', self.on_slow, 10)
         self.create_timer(1.0 / 30.0, self.tick)
+        # 상태는 바뀔 때 + 주기적으로도 발행 (늦게 구독한 노드도 현재 상태를 알게)
+        self.create_timer(0.2, lambda: self.state_pub.publish(String(data=self.mission.state)))
         self.last_state = None
+        self.cap = None   # 정지 접근을 시작할 때의 서행 속도 상한 (정지·대기 끝까지 유지)
 
     def on_lane(self, msg):
         self.lane = msg
@@ -94,7 +98,8 @@ class SignalNode(Node):
         now = time.monotonic()
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
-        if self.slow is not None and now - self.slow_t < self.lane_timeout:
+        slow_ok = self.slow is not None and now - self.slow_t < self.lane_timeout
+        if slow_ok:
             v_lane = min(v_lane, self.slow)   # 9번 서행 속도로 정지선까지
         allowed = self.stage < 0 or self.stage in self.stages
         # 코스를 알면: 신호등 횡단보도 줄무늬(정지선)가 trigger_dist 안에 오면 시작 (빨강을 먼저 봐도 기다림
@@ -102,10 +107,23 @@ class SignalNode(Node):
         # 코스를 모르면: 예전처럼 빨강/노랑을 보면 시작
         known = self.stage >= 0
         line_trigger = known and self.stage in self.line_stages
+        stopping = (self.mission.APPROACH, self.mission.HOLD)
+        if self.mission.state in stopping and self.cap is not None:
+            v_lane = min(v_lane, self.cap)   # 서행 입력이 끊겨도 정지·대기 끝까지 서행 상한 유지
+        before = self.mission.state
         v = self.mission.step(now, self.s, self.v, self.dist, v_lane, allowed, line_trigger,
                               red_trigger=not known)
+        if self.mission.state in stopping and before not in stopping:
+            self.cap = self.slow if slow_ok else None
+        elif self.mission.state not in stopping:
+            self.cap = None
         if self.mission.state != self.last_state:
-            self.get_logger().info(f'signal: {self.last_state} → {self.mission.state}')
+            st = self.mission.stop
+            rem = st.remaining(self.s)
+            self.get_logger().info(
+                f'signal: {self.last_state} → {self.mission.state} (s={self.s:.2f}, v={self.v:.2f}, '
+                f'target_s={st.target_s if st.target_s is None else round(st.target_s, 3)}, '
+                f'남은 {rem if rem is None else round(rem, 3)} m, 상한 {self.cap}, 구간 {self.stage})')
             self.last_state = self.mission.state
             self.state_pub.publish(String(data=self.mission.state))
         if v is None:

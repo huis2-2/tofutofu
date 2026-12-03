@@ -8,6 +8,9 @@
 
 미션 노드가 내는 이벤트로 다음 구간으로 넘어간다 (앞으로만). 이벤트를 놓쳐도 멈추지 않게
 몇몇 이벤트는 한두 구간 건너뛰기를 허용하고, 구간마다 최대 주행 거리(fallback)를 둔다.
+단 4·5번(서행 → 횡단보도 정지)은 건너뛰지 않는다: 다음 구간 장애물이 먼저 보여도
+횡단보도 정지·대기(crosswalk_done) 전에는 6번으로 확정하지 않는다 (12-03 진단 2절).
+횡단보도를 끝내 못 찾으면 거리 fallback 으로만 넘어간다 (서행 제한은 slow_ws 가 따로 유지).
 각 미션은 /course/stage 를 보고 자기 구간에서만 동작한다 → 출발선 체커를 횡단보도로 보거나,
 5번/10번 횡단보도를 헷갈리거나, 장애물 박스를 콘으로 보는 오작동을 막는다.
 """
@@ -28,8 +31,8 @@ TRANSITIONS = (
     ('slow_on', (FREE, SLOW_B), SLOW_B),
     ('crosswalk_on', (FREE, SLOW_B, CROSSWALK), CROSSWALK),
     ('crosswalk_done', (CROSSWALK,), OBSTACLE),
-    ('objavoid_on', (SLOW_B, CROSSWALK, OBSTACLE), OBSTACLE),
-    ('fork_sign', (CROSSWALK, OBSTACLE, FORK), FORK),
+    ('objavoid_on', (OBSTACLE,), OBSTACLE),
+    ('fork_sign', (OBSTACLE, FORK), FORK),
     ('cone_on', (OBSTACLE, FORK, CONE), CONE),
     ('slow_on', (FORK, CONE, SLOW_C), SLOW_C),
     ('signal_on', (CONE, SLOW_C, SIGNAL), SIGNAL),

@@ -12,6 +12,9 @@
                         (map_hint_timeout 안의 것만. 없으면 예전과 완전히 같음)
 출력
   /mission/lane         ackermann_msgs/AckermannDriveStamped (speed m/s, steering_angle rad, + 왼쪽)
+  /lane/control_debug   std_msgs/Float32MultiArray (진단, 코너 분석용. 차선이 유효할 때만)
+                        [pp 조향, 곡률 바닥값 ff, 요청 want, 한계 적용 delta, 필터 후 steer,
+                         적분 lat_i, 포화 비율 sat, 경로 곡률 kappa, 명령 속도 v]  (rad, 1/m, m/s)
 """
 
 import time
@@ -59,6 +62,7 @@ class ControllerNode(Node):
         self.last_input = 0.0
 
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/lane', 10)
+        self.debug_pub = self.create_publisher(Float32MultiArray, '/lane/control_debug', 10)
         self.create_subscription(Path, '/lane/path', self.on_path, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_subscription(Float32, '/encoder/speed', self.on_speed, 10)
@@ -140,6 +144,10 @@ class ControllerNode(Node):
         m.drive.speed = float(v)
         m.drive.steering_angle = float(steer)
         self.pub.publish(m)
+        if 'pp' in info:
+            self.debug_pub.publish(Float32MultiArray(data=[float(x) for x in (
+                info['pp'], info['ff'], info['want'], info['delta'], steer, info['lat_i'], info['sat'],
+                info['kappa'], v)]))
 
 
 def main(args=None):

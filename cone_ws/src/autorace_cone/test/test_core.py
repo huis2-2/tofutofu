@@ -98,3 +98,38 @@ def test_drives_through_s_course_without_hitting_cones():
     assert ran and x > left[-1, 0] - 0.2, x       # 끝까지 통과
     assert min_clear > 0.12, min_clear             # 차 반폭(~0.1) + 여유
     assert worst_off < 0.15, worst_off
+
+
+def test_lidar_only_does_not_create_cones():
+    m = ConeMap(min_hits=1)
+    m.add([[0.8, 0.3]], create=False)          # LiDAR 단독 군집 → 새 콘 X
+    assert len(m.vehicle_cones()) == 0
+    m.add([[0.8, 0.3]])                        # 카메라 콘
+    m.add([[0.83, 0.32]], create=False)        # LiDAR 로 위치 갱신만
+    v = m.vehicle_cones()
+    assert len(v) == 1 and v[0][0] > 0.8
+
+
+def test_start_needs_camera_cone():
+    cc = ConeCourse(require_yolo=True)
+    two = [[0.6, 0.3], [0.6, -0.2]]
+    assert cc.step(0.0, two, course_known=True, cam_count=0) is None
+    assert cc.reason == 'no_camera_cone'
+    assert cc.step(0.0, two, course_known=False, cam_count=2) is None   # 8번 아님 + YOLO 확인 없음
+    assert cc.reason == 'no_arm'
+    assert cc.step(0.0, two, course_known=True, cam_count=2) is not None
+
+
+def test_split_fuse():
+    from autorace_cone.core import split_fuse
+    cones, extra = split_fuse([[1.0, 0.3]], [[1.05, 0.28], [0.3, -0.25]])
+    assert np.allclose(cones, [[1.05, 0.28]])
+    assert np.allclose(extra, [[0.3, -0.25]])
+
+
+def test_slows_without_path():
+    cc = ConeCourse(require_yolo=False, speed=0.5, blind_speed=0.2, exit_distance=1.0)
+    assert cc.step(0.0, [[0.6, 0.3], [0.6, -0.2]]) is not None
+    cc.map.reset()
+    speed, _ = cc.step(0.05, np.zeros((0, 2)))
+    assert speed <= 0.2

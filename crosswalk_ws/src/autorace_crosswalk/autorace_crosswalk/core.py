@@ -13,7 +13,7 @@ class StopAtLine:
     """앞바퀴를 선 앞 stop_before 위치에 세우는 속도 프로파일."""
 
     def __init__(self, stop_before=0.05, decel=1.5, creep_speed=0.12, creep_dist=0.10,
-                 tolerance=0.01, min_measure=0.03, max_measure=1.2, blend=0.4):
+                 tolerance=0.01, min_measure=0.03, max_measure=1.2, blend=0.4, max_rise=0.03):
         self.stop_before = stop_before
         self.decel = decel
         self.creep_speed = creep_speed
@@ -22,10 +22,14 @@ class StopAtLine:
         self.min_measure = min_measure
         self.max_measure = max_measure
         self.blend = blend
+        # 감속 중 목표 위치가 앞으로 갱신돼도 속도가 확 오르지 않게: 한 번 호출에 이만큼만 올림 (m/s, 0 = 제한 없음)
+        self.max_rise = max_rise
         self.target_s = None
+        self.v_last = None
 
     def reset(self):
         self.target_s = None
+        self.v_last = None
 
     def observe(self, line_dist, s_now):
         """line_dist: 앞바퀴→선 거리 (m, 없으면 <0)."""
@@ -49,7 +53,11 @@ class StopAtLine:
         v = math.sqrt(2.0 * self.decel * rem)
         if rem < self.creep_dist:
             v = max(v, self.creep_speed)
-        return min(v_lane, v)
+        v = min(v_lane, v)
+        if self.max_rise > 0 and self.v_last is not None and v > self.v_last + self.max_rise:
+            v = self.v_last + self.max_rise
+        self.v_last = v
+        return v
 
 
 class CrosswalkMission:
@@ -74,11 +82,12 @@ class CrosswalkMission:
     def on_signal(self, t):
         self.last_signal_t = t
 
-    def step(self, t, s, v_meas, crosswalk_dist, v_lane, allowed=True):
+    def step(self, t, s, v_meas, crosswalk_dist, v_lane, allowed=True, ignore_signal=False):
         """v_lane: 기준 속도 (서행 중이면 서행 속도). allowed: 코스 구간상 시작 가능.
+        ignore_signal: 코스상 5번 횡단보도 구간이라 신호등 검출로 시작을 막지 않음.
         반환: 명령 속도 (None = 이 미션 비활성, lane 에 맡김)."""
         if self.state == self.WAIT:
-            near_signal = t - self.last_signal_t < self.signal_ignore_sec
+            near_signal = not ignore_signal and t - self.last_signal_t < self.signal_ignore_sec
             if allowed and (self.count < self.max_count or self.max_count <= 0) and not near_signal \
                     and self.min_trigger <= crosswalk_dist <= self.trigger_dist:
                 self.state = self.APPROACH

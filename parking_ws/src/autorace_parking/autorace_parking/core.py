@@ -59,6 +59,7 @@ class Parking:
         self.grid_s = None   # 구역 시작 가장자리의 s (뒷바퀴 기준)
         self.mark_s = None
         self.arm_s = None
+        self.lines = []      # 진단: 지금까지 본 주차선 위치 s (뒷바퀴 기준, 가까운 것끼리 묶음)
 
     def geometry(self):
         """차로 중앙 기준 깊이 계산 (m). ok=False 면 칸 안에 못 들어감 → 실측/후진 주차 검토."""
@@ -91,11 +92,29 @@ class Parking:
         if parking_dist is None or not (self.min_measure <= parking_dist <= self.max_measure):
             return
         est = s + parking_dist + self.L  # 뒷바퀴 기준 위치로
+        self._record_line(est)
         if self.grid_s is None:
             self.grid_s = est
         else:
             # 가장 가까운 선이 구역 시작이므로, 더 앞쪽 값(다음 칸 선)으로 끌려가지 않게 작은 쪽 우선
             self.grid_s = min(self.grid_s, est) if est < self.grid_s + 0.1 else self.grid_s
+
+    def _record_line(self, est, merge=0.08):
+        for i, ls in enumerate(self.lines):
+            if abs(est - ls) < merge:
+                self.lines[i] += 0.3 * (est - ls)
+                return
+        self.lines.append(est)
+        self.lines.sort()
+
+    def line_report(self):
+        """진단 문자열: 본 선들의 위치와 간격. 간격이 slot_width 의 2배쯤이면 선 하나를 놓친 것."""
+        if not self.lines:
+            return '주차선 못 봄'
+        gaps = [b - a for a, b in zip(self.lines, self.lines[1:])]
+        g = ', '.join(f'{x:.2f}' for x in gaps)
+        return (f'주차선 {len(self.lines)}개 (첫 선 {self.lines[0]:.2f}, 간격 [{g}], '
+                f'칸 폭 {self.slot_width:.2f})')
 
     def turn_s(self):
         return self.grid_s + self.slot_index * self.slot_width - self.R + self.turn_offset

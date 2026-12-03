@@ -27,6 +27,8 @@ class ControlParams:
     lat_ki: float = 0.0            # rad / (m·s). 0 = 끔
     lat_i_max: float = 0.06        # rad. 적분 조향 최대
     lat_i_steer: float = 0.15      # rad. PP 조향이 이보다 크면(커브) 적분을 멈춤
+    lat_i_decay: float = 0.0       # 1/s. 커브에서 적분값을 이 비율로 줄임 (0 = 예전처럼 유지).
+                                   #   커브 전 직선에서 쌓인 값이 코너 출구·직선 복귀까지 남지 않게
     sat_slowdown: float = 0.6      # 조향 한계에 걸리면 v *= (한계/필요각)^이 값 (0 = 감속 안 함)
     steer_filter: float = 0.6      # 0~1, 1 = 필터 없음
     v_max: float = 1.2             # m/s 직선 최고 속도
@@ -222,6 +224,8 @@ class LaneController:
             if p.lat_ki > 0 and lat is not None:
                 if abs(pp) < p.lat_i_steer and measured_speed > 0.2:
                     self.lat_i = float(np.clip(self.lat_i + p.lat_ki * lat * dt, -p.lat_i_max, p.lat_i_max))
+                elif abs(pp) >= p.lat_i_steer and p.lat_i_decay > 0:
+                    self.lat_i *= max(0.0, 1.0 - p.lat_i_decay * dt)
                 want += self.lat_i
             lo, hi = steer_limits(p)
             delta = float(np.clip(want, lo, hi))
@@ -238,6 +242,7 @@ class LaneController:
                 v = min(v, hint['speed_cap'])   # 지도: 코너 전 감속 / 카메라 의심 (낮추기만)
             self.lost_odo = None
             info = {'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
+                    'pp': pp, 'delta': delta,
                     'trusted': trusted}
         elif self._map_lost_follow(hint, odo):
             # 지도 보조: 차선을 놓쳐도 lost_dist 까지는 지도 곡률대로 천천히 가며 다시 찾기

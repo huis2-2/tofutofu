@@ -31,3 +31,19 @@ def test_ignored_near_signal():
     m = CrosswalkMission(StopAtLine())
     m.on_signal(0.0)
     assert m.step(0.1, 0.0, 1.0, 0.5, 1.0) is None
+
+
+def test_known_course_ignores_far_signal():
+    m = CrosswalkMission(StopAtLine())
+    m.on_signal(0.0)
+    assert m.step(0.1, 0.0, 1.0, 0.5, 1.0, ignore_signal=True) is not None
+    assert m.state == m.APPROACH
+
+
+def test_target_update_does_not_jump_speed():
+    st = StopAtLine(stop_before=0.0, decel=1.5, max_rise=0.03)
+    st.observe(0.3, 0.0)
+    v0 = st.speed(0.0, 1.0)
+    st.target_s = 0.8          # 정지선이 더 멀리 있었던 것으로 갱신
+    v1 = st.speed(0.0, 1.0)
+    assert v1 <= v0 + 0.03 + 1e-9
