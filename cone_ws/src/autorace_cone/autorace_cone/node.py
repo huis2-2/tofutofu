@@ -1,9 +1,6 @@
 """라바콘 미션 (교수님 규칙 8번, 차선 무시 S자) → /mission/cone/command_06 (자체 조향).
 
-센서 퓨전: 카메라(YOLO cone 박스 바닥 → 지면 좌표)가 주. LiDAR 콘 군집은 카메라 콘 위치 보정과
-          이미 지도에 있는 콘 추적에만 쓴다 (core.py 참고).
-시작: 코스 8번이면 YOLO /yolo/cone 이벤트 없이도 카메라 콘으로 시작. 6·7번(코스가 늦게 넘어온 경우)은
-      YOLO cone 확인 + 카메라 콘이 있어야 시작. 시작 못 하는 이유는 1초마다 로그.
+센서 퓨전: 카메라(YOLO cone 박스 바닥 → 지면 좌표) 위주 + LiDAR 콘 군집 보조. core.py 참고.
 입력: /yolo/detections (Float32MultiArray), /scan, /yolo/cone (Bool), /encoder/distance,
       /drive/cmd (실제 조향 → 자기 위치 적분), /course/stage
 출력: /mission/cone/command_06, /cone/active (Bool)
@@ -21,7 +18,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8
 
-from .core import ConeCourse, ConeMap, boxes_to_pixels, clusters, scan_to_points, split_fuse
+from .core import ConeCourse, ConeMap, boxes_to_pixels, clusters, fuse, scan_to_points
 
 try:
     from autorace_yolo.classes import SIGN_NAMES
@@ -41,7 +38,6 @@ class ConeNode(Node):
                           lidar_yaw=float(d('lidar_yaw', 3.14159265).value),
                           flip=bool(d('lidar_flip', False).value))
         self.use_lidar = bool(d('use_lidar', True).value)
-        # true: 카메라와 안 맞은 LiDAR 군집으로 지도에 있는 콘 위치 갱신 (새 콘은 카메라로만 만든다)
         self.use_lidar_only = bool(d('use_lidar_only', True).value)
         self.use_camera = bool(d('use_camera', True).value)
         self.cluster_gap = float(d('cluster_gap', 0.08).value)
@@ -50,8 +46,7 @@ class ConeNode(Node):
         self.cam_conf = float(d('cam_min_conf', 0.4).value)
         self.cam_max_range = float(d('cam_max_range', 2.0).value)
         self.cone_idx = int(d('cone_class', CONE_IDX).value)
-        self.stages = [int(x) for x in d('stages', [6, 7, 8]).value]
-        self.known_stages = [int(x) for x in d('course_known_stages', [8]).value]
+        self.stages = [int(x) for x in d('stages', [7, 8]).value]
         wheelbase = float(d('wheelbase', 0.26).value)
         self.core = ConeCourse(
             wheelbase=wheelbase,
@@ -65,8 +60,6 @@ class ConeNode(Node):
             require_yolo=bool(d('require_yolo', True).value),
             link_max=float(d('link_max', 0.7).value),
             max_turn_deg=float(d('max_turn_deg', 75.0).value),
-            min_cam_cones=int(d('min_cam_cones', 1).value),
-            blind_speed=float(d('blind_speed', 0.25).value),
             cone_map=ConeMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.12).value),
                              min_hits=int(d('min_hits', 2).value)))
 
@@ -101,13 +94,10 @@ class ConeNode(Node):
                                  lambda m: setattr(self, 'steer_cmd', m.drive.steering_angle), 10)
         self.create_timer(1.0 / 30.0, self.tick)
         self.was_active = False
-        self.yolo_seen = False
-        self.last_reason_t = 0.0
 
     def on_yolo(self, msg):
         if msg.data:
             self.core.on_yolo(self.s)
-            self.yolo_seen = True
 
     def on_dets(self, msg):
         if self.ground is None:
@@ -134,32 +124,15 @@ class ConeNode(Node):
         now = time.monotonic()
         cam = self.cam_cones if now - self.cam_t < 0.2 else np.zeros((0, 2))
         lid = self.lidar_cones if now - self.lidar_t < 0.12 else np.zeros((0, 2))
-        n_cam = len(cam)
-        if self.ground is None:
-            n_cam = None   # 카메라 없이 시험할 때만 LiDAR 로 (경고는 시작할 때 한 번)
-            cones, extra = lid, np.zeros((0, 2))
-        else:
-            cones, extra = split_fuse(cam, lid, self.match_dist)
-            if not self.use_lidar_only:
-                extra = np.zeros((0, 2))
+        cones = fuse(cam, lid, self.match_dist, self.use_lidar_only)
         self.cam_cones = np.zeros((0, 2))   # 같은 관측을 지도에 두 번 넣지 않게
         allowed = self.stage < 0 or self.stage in self.stages
-        # 시작: 카메라 콘 필수 (기둥 같은 작은 LiDAR 물체로 시작하지 않게).
-        # 코스 8번이면 YOLO cone 이벤트 없이도, 6·7번이면 YOLO cone 확인이 있어야
-        known = self.stage in self.known_stages
-        out = self.core.step(self.s, cones, self.steer_cmd, allowed, course_known=known,
-                             cam_count=n_cam, lidar_only=extra)
+        # 시작은 YOLO cone 확인 필수 (갈림길 표지판 기둥 같은 작은 LiDAR 물체로 시작하지 않게)
+        out = self.core.step(self.s, cones, self.steer_cmd, allowed)
         active = out is not None
         if active != self.was_active:
-            self.get_logger().info(
-                f'cone {"시작" if active else "종료"} ({self.core.reason}, 구간 {self.stage}, '
-                f'카메라 콘 {n_cam}, LiDAR 군집 {len(lid)})')
+            self.get_logger().info(f'cone {"시작" if active else "종료"}')
             self.was_active = active
-        elif not active and allowed and (len(cam) or len(lid)) and now - self.last_reason_t > 1.0:
-            self.last_reason_t = now
-            self.get_logger().info(
-                f'cone 대기: {self.core.reason} (구간 {self.stage}, 카메라 콘 {n_cam}, '
-                f'LiDAR 군집 {len(lid)}, YOLO cone {"봄" if self.yolo_seen else "못 봄"})')
         self.active_pub.publish(Bool(data=active))
         if not active:
             return

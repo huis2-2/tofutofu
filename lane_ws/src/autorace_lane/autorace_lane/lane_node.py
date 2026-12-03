@@ -3,7 +3,7 @@
 입력
   /yolo/lane_mask    sensor_msgs/Image mono8 (값 = 클래스, yolo_ws 참고)
   /yolo/LR_sign      std_msgs/Int8   +1 A(왼쪽) / -1 B(오른쪽) → fork_hold_distance 동안 bias
-  /lane/change       std_msgs/Int8   +1 왼쪽 / -1 오른쪽 차선 변경, 0 현재 차로 재획득 (objavoid)
+  /lane/change       std_msgs/Int8   +1 왼쪽 / -1 오른쪽 차선 변경 요청 (objavoid)
   /lane/offset       std_msgs/Float32 경로를 옆으로 옮김 (m, + 왼쪽, offset_timeout 동안 유효. parking)
   /course/stage      std_msgs/Int8   갈림길 표지는 fork_stages 에서만 사용
   /encoder/distance  std_msgs/Float64 (갈림길 bias 유지 거리 계산)
@@ -77,8 +77,6 @@ class LaneNode(Node):
         self.create_subscription(Float64, '/encoder/distance', self.on_distance, 10)
         self.path_pub = self.create_publisher(Path, '/lane/path', 10)
         self.target_pub = self.create_publisher(Float32MultiArray, '/lane/target', 10)
-        self.reacquired_pub = self.create_publisher(Float32MultiArray, '/lane/reacquired', 10)
-        self.reacquiring = False
         self.zig_pub = self.create_publisher(UInt8, '/lane/zigzag', 10)
         self.debug_pub = self.create_publisher(Image, '/lane/debug', qos)
         self.t_sum = 0.0
@@ -106,10 +104,7 @@ class LaneNode(Node):
         self.bias_until = self.distance + self.fork_hold_distance
 
     def on_change(self, msg):
-        if msg.data == 0:
-            self.est.reset()   # 실패한 상대 변경을 취소하고 다음 영상에서 현재 차로 재획득
-            self.reacquiring = True
-        else:
+        if msg.data != 0:
             self.est.lane_change(1 if msg.data > 0 else -1)
             self.get_logger().info(f'차선 변경 요청 {msg.data:+d}')
 
@@ -148,9 +143,6 @@ class LaneNode(Node):
         tgt = Float32MultiArray()
         tgt.data = [float(v) for v in res.target_array(self.bias)]
         self.target_pub.publish(tgt)
-        if self.reacquiring and res.valid:
-            self.reacquired_pub.publish(tgt)
-            self.reacquiring = False
         self.zig_pub.publish(UInt8(data=res.zigzag))
 
         if self.publish_debug:

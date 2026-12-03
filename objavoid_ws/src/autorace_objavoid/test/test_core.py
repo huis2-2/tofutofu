@@ -1,160 +1,28 @@
 import numpy as np
 
-from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ObjAvoid, ObstacleMap,
-                                    boxes_to_footprints, refine_with_lidar, scan_to_points)
+from autorace_objavoid.core import ObjAvoid, scan_to_points
 
 
 def box(x, y, n=10):
-    """LiDAR 로 본 박스 앞면 (점 n 개)."""
     return np.column_stack([np.full(n, x), np.linspace(y - 0.1, y + 0.1, n)])
 
 
-def obs(x, y, half=0.12):
-    """카메라 바닥 자국 [x, y_right, y_left]."""
-    return [x, y - half, y + half]
-
-
-def cam(*items):
-    return np.array([obs(*i) for i in items]).reshape(-1, 3)
-
-
-EMPTY = np.zeros((0, 2))
-
-
-def run(oa, s, cam_obs, pts=EMPTY, left=True, right=True, v_lane=1.0, **kw):
-    """카메라 장애물은 min_hits 번 봐야 쓰므로 같은 위치에서 두 번 넣는다."""
-    oa.step(s, pts, left, right, v_lane, cam_obs=cam_obs, **kw)
-    return oa.step(s, pts, left, right, v_lane, cam_obs=cam_obs, **kw)
-
-
-def test_camera_obstacle_changes_to_free_dashed_side():
+def test_changes_to_free_dashed_side():
     oa = ObjAvoid(prefer=1)
-    v, change = run(oa, 0.0, cam((1.25, 0.0), (0.9, 0.5)), course_known=True)  # 앞, 왼쪽 막힘 → 오른쪽
+    oa.on_yolo(0.0)
+    pts = np.vstack([box(0.8, 0.0), box(0.9, 0.55)])  # 앞, 왼쪽 막힘 → 오른쪽
+    v, change = oa.step(0.0, pts, True, True, 1.0)
     assert change == -1 and v == 0.5
-    assert oa.state == oa.CHANGING
-    v, change = oa.step(0.1, EMPTY, True, True, 1.0, cam_obs=cam(), course_known=True)
-    assert change == 0  # 변경 중
+    v, change = oa.step(0.1, pts, True, True, 1.0)
+    assert change == 0  # cooldown
 
 
-def test_change_completes_when_lateral_settles():
-    oa = ObjAvoid(settle_frames=3)
-    speed, _ = run(oa, 0.0, cam((1.25, 0.0)), course_known=True, now=0)
-    assert oa.state == oa.CHANGING
-    s = 0.0
-    for i in range(1, 161):
-        assert speed > 0
-        s += speed * 0.025
-        speed, _ = oa.step(s, EMPTY, True, True, 1.0, cam_obs=cam(),
-                           lat=0.02 if s >= 2 * oa.arc_length else 0.4,
-                           steer=oa.planned_steer or 0, course_known=True, now=i * 0.025)
-        if oa.state == oa.ACTIVE:
-            break
-    assert oa.state == oa.ACTIVE and oa.reason == 'change_done'
-    assert abs(oa.map.y - oa.w) < 0.02 and abs(oa.map.yaw) < 0.03
-
-
-def test_change_timeout_replans():
-    oa = ObjAvoid(change_timeout=1.0)
-    run(oa, 0.0, cam((1.25, 0.0)), course_known=True)
-    assert oa.state == oa.CHANGING
-    oa.step(1.2, EMPTY, True, True, 1.0, cam_obs=cam(), lat=0.4, course_known=True)
-    assert oa.reason in ('change_timeout', 'exit') or oa.state != oa.CHANGING
-
-
-def test_lidar_only_object_does_not_start_avoidance_with_camera():
-    oa = ObjAvoid()
-    v, change = run(oa, 0.0, cam(), pts=box(0.8, 0.0), course_known=True)   # 카메라엔 없음, LiDAR 만
-    assert v is None and change == 0                     # 라벨 없는 물체로 회피 시작 X (멀리 있음)
-
-
-def test_lidar_safety_stop_for_close_unknown_object():
-    oa = ObjAvoid()
-    v, _ = run(oa, 0.0, cam(), pts=box(0.26 + 0.15, 0.0), course_known=True)
-    assert v == 0.0 and oa.reason == 'lidar_safety'
-
-
-def test_no_change_over_solid():
-    oa = ObjAvoid()
-    v, change = run(oa, 0.0, cam((0.6, 0.0)), left=False, right=False, course_known=True)
-    assert change == 0 and v is not None and v <= 0.25
-    assert oa.info['rejected'] == {0: 'blocked 0.34', 1: SOLID, -1: SOLID}
-
-
-def test_unknown_boundary_uses_recent_state():
-    oa = ObjAvoid()
-    oa.step(0.0, EMPTY, True, True, 1.0, cam_obs=cam(), course_known=True)   # 점선 확인
-    # 0.3 m 뒤 경계 인식 실패 (가림) → 직전 점선 상태로 변경 가능
-    v, change = run(oa, 0.3, cam((1.25, 0.0)), left=False, right=False, left_tracked=False,
-                    right_tracked=False, course_known=True)
-    assert change == 1
-
-
-def test_unknown_boundary_without_history_does_not_cross():
-    oa = ObjAvoid()
-    v, change = run(oa, 0.0, cam((0.8, 0.0)), left=False, right=False, left_tracked=False,
-                    right_tracked=False, course_known=True)
-    assert change == 0
-    assert oa.info['rejected'][1] == UNKNOWN
-
-
-def test_lane_speed_zero_is_reported():
-    oa = ObjAvoid()
-    v, change = run(oa, 0.0, cam((1.25, 0.0)), v_lane=0.0, course_known=True)
-    assert change == 1 and v == 0.0 and oa.info.get('lane_zero')
-
-
-def test_yield_to_cone():
-    oa = ObjAvoid()
-    run(oa, 0.0, cam((0.8, 0.0)), course_known=True)
-    assert oa.step(0.1, EMPTY, True, True, 1.0, cam_obs=cam(), cone_active=True) == (None, 0)
-    assert oa.state == oa.IDLE
-
-
-def test_side_blind_spot_uses_lidar():
-    oa = ObjAvoid()
-    # 왼쪽 차로 바로 옆(카메라 사각)에 LiDAR 점 → 왼쪽 탈락, 오른쪽으로
-    v, change = run(oa, 0.0, cam((1.25, 0.0)), pts=box(0.1, 0.5), course_known=True)
-    assert change == -1
-
-
-def test_obstacle_map_remembers_passing_obstacle():
-    m = ObstacleMap(min_hits=1)
-    m.add(cam((0.6, 0.5)))
-    m.move(0.5, 0.0)
-    v = m.vehicle()
-    assert np.allclose(v[0], [0.1, 0.38, 0.62], atol=1e-6)
-
-
-def test_refine_with_lidar():
-    out = refine_with_lidar(cam((0.9, 0.0)), box(0.82, 0.0))
-    assert abs(out[0, 0] - 0.82) < 1e-9
-
-
-def test_boundary_hold():
-    b = Boundary(hold=0.5)
-    b.update(0.0, True, True)
-    b.update(0.3, False, False)
-    assert b.get(0.3) == DASHED
-    assert b.get(0.6) == UNKNOWN
-
-
-def test_footprints_from_boxes():
-    class Flat:
-        def image_to_ground(self, uv):
-            uv = np.asarray(uv)
-            return np.column_stack([2.0 - uv[:, 1] / 480 * 1.5, (320 - uv[:, 0]) / 640])
-    dets = [8, 0.9, 0.4, 0.3, 0.6, 0.6, 7, 0.9, 0, 0, 0.1, 0.1]   # fixed_obstacle + cone
-    fp = boxes_to_footprints(dets, 8, 640, 480, Flat())
-    assert fp.shape == (1, 3)
-    assert abs(fp[0, 0] - 1.1) < 1e-6 and fp[0, 1] < 0 < fp[0, 2]
-
-
-def test_lidar_fallback_without_camera():
+def test_no_change_over_yellow():
     oa = ObjAvoid()
     oa.on_yolo(0.0)
-    pts = np.vstack([box(1.25, 0.0), box(0.9, 0.55)])
-    v, change = oa.step(0.0, pts, True, True, 1.0)        # cam_obs=None → 예전처럼 LiDAR
-    assert change == -1
+    pts = box(0.6, 0.0)
+    v, change = oa.step(0.0, pts, False, False, 1.0)
+    assert change == 0 and v is not None and v <= 0.25
 
 
 def test_scan_conversion():
@@ -165,68 +33,22 @@ def test_scan_conversion():
 def test_fork_moves_to_outer_lane_on_sign_side():
     oa = ObjAvoid()
     oa.on_fork(+1, 0.0)                       # A → 왼쪽
-    v, change = oa.step(0.0, EMPTY, True, True, 1.0, course_known=True, cam_obs=cam())
+    empty = np.zeros((0, 2))
+    v, change = oa.step(0.0, empty, True, True, 1.0, course_known=True)
     assert v is None and change == 1          # 가운데 차선(왼쪽 점선) → 왼쪽으로
-    v, change = oa.step(0.3, EMPTY, True, True, 1.0, course_known=True, cam_obs=cam())
+    v, change = oa.step(0.3, empty, True, True, 1.0, course_known=True)
     assert change == 0                        # cooldown
-    v, change = oa.step(1.0, EMPTY, False, True, 1.0, course_known=True, cam_obs=cam())
+    v, change = oa.step(1.0, empty, False, True, 1.0, course_known=True)
     assert change == 0                        # 왼쪽이 실선 = 바깥 차선 도착
 
 
 def test_blocked_prefers_fork_side():
     oa = ObjAvoid(prefer=1)
     oa.on_fork(-1, 0.0)                       # B → 오른쪽
-    c = cam((0.8, 0.0))
-    _, first = oa.step(0.0, EMPTY, True, True, 1.0, cam_obs=c, course_known=True)
-    _, second = oa.step(0.0, EMPTY, True, True, 1.0, cam_obs=c, course_known=True)
-    assert first == -1 and second == 0        # 한 번만, 갈림길 방향으로
+    v, change = oa.step(0.0, box(0.8, 0.0), True, True, 1.0, course_known=True)
+    assert change == -1
 
 
 def test_not_allowed_outside_stage():
     oa = ObjAvoid(require_yolo=False)
     assert oa.step(0.0, box(0.8, 0.0), True, True, 1.0, allowed=False) == (None, 0)
-
-
-def test_checks_swept_body_before_choosing_side():
-    oa = ObjAvoid()
-    # 차로별 검사 범위 사이(y=0.20~0.30)에만 걸치는 장애물
-    _, change = run(oa, 0, cam((1.25, 0), (0.55, 0.25, 0.05)), course_known=True)
-    assert change == -1 and oa.info['rejected'][1] == 'change_path'
-    oa = ObjAvoid()
-    # 앞 박스가 너무 가까우면 어느 쪽으로 꺾어도 차체가 닿는다.
-    assert run(oa, 0, cam((0.8, 0)), course_known=True) == (0.0, 0)
-
-
-def test_passing_box_extends_past_its_front_face():
-    oa = ObjAvoid()
-    for _ in range(2):
-        oa.map.add(cam((0.6, 0.5)))
-    oa.map.move(0.65, 0)
-    bounds = oa.map.bounds()
-    assert np.allclose(bounds, [[-0.05, 0.35, 0.38, 0.62]])
-    assert not oa.side_free(bounds, EMPTY, 1)
-    assert not oa.side_free(oa.map.vehicle(), EMPTY, 1)
-    oa.map.move(0.6, 0)
-    assert oa.side_free(oa.map.bounds(), EMPTY, 1)
-
-
-def test_stall_replans_without_advancing_odometer():
-    oa = ObjAvoid()
-    assert run(oa, 0, cam((1.4, 0)), course_known=True, now=10)[1] == 1
-    def tick(now, pts, **kw):
-        return oa.step(0.1, pts, True, True, 1, cam_obs=cam(), lat=0.4, now=now, **kw)
-    hazard = box(0.36, 0)
-    assert tick(10.1, hazard) == (0.0, 0)
-    assert tick(11.2, hazard) == (0.0, 0) and oa.info['cancel_change']
-    assert tick(11.3, hazard) == (0.0, 0) and 'rejected' in oa.info
-    assert tick(11.4, EMPTY, scan_fresh=False) == (0.0, 0)
-    # 새 스캔: 정면은 열렸고 이전에 요청한 왼쪽 차로가 막혔다.
-    assert tick(11.5, box(0.5, 0.5)) == (oa.avoid_speed, -1)
-
-
-def test_time_limit_with_continuous_small_progress():
-    oa = ObjAvoid(change_seconds=2.0)
-    run(oa, 0, cam((1.4, 0)), course_known=True, now=0)
-    for i in range(1, 5):
-        oa.step(0.03*i, EMPTY, True, True, 1, cam_obs=cam(), lat=0.4, now=i/2)
-    assert oa.info['cancel_change'] and oa.state == oa.ACTIVE

@@ -42,7 +42,7 @@ class CourseNode(Node):
     def announce(self):
         c = self.course
         name = NAMES.get(c.stage, str(c.stage))
-        self.get_logger().info(f'구간 → {name} (원인 {c.reason}, s={self.s:.2f} m)')
+        self.get_logger().info(f'구간 → {name} ({c.reason})')
         self.name_pub.publish(String(data=name))
 
     def fire(self, event):
