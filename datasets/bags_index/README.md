@@ -21,3 +21,4 @@ rosbag 원본은 GitHub Releases (`bags-YYYYMMDD`) 에 zip 으로 있습니다. 
 | run_20261202_142305 | ✅ OK | 184.7 | 133.41 | 0.97 | 50.5 | lane | [보고서](run_20261202_142305.md) | [zip](https://github.com/huis2-2/tofutofu/releases/download/bags-20261202/run_20261202_142305.zip) |
 | run_20261202_144027 | ⚠️ CAUTION | 50.4 | 3.9 | 0.78 | 49.8 | lane,none | [보고서](run_20261202_144027.md) | [zip](https://github.com/huis2-2/tofutofu/releases/download/bags-20261202/run_20261202_144027.zip) |
 | run_20261203_132616 | ❌ BAD | 22.6 | 0.0 | 0.0 | 50.5 | - | [보고서](run_20261203_132616.md) | [zip](https://github.com/huis2-2/tofutofu/releases/download/bags-20261203/run_20261203_132616.zip) |
+| run_20261203_212056 | ✅ OK | 59.0 | 32.04 | 0.69 | 48.3 | crosswalk,lane,slow | [보고서](run_20261203_212056.md) | [zip](https://github.com/huis2-2/tofutofu/releases/download/bags-20261203/run_20261203_212056.zip) |
