@@ -41,7 +41,9 @@ class CrosswalkNode(Node):
             pass_distance=float(d('pass_distance', 0.8).value),
             max_count=int(d('max_count', 1).value),
             signal_ignore_sec=float(d('signal_ignore_sec', 4.0).value),
-            min_trigger=float(d('min_trigger', 0.15).value))
+            min_trigger=float(d('min_trigger', 0.15).value),
+            arrival_distance=float(d('arrival_distance', 0.05).value),
+            arrival_frames=int(d('arrival_frames', 3).value))
         self.stages = [int(x) for x in d('stages', [3, 4, 5]).value]
         self.stage = -1
         self.slow = None
@@ -53,6 +55,8 @@ class CrosswalkNode(Node):
         self.lane_t = 0.0
         self.dist = -1.0
         self.cw_raw = -1.0
+        self.target_received = -float('inf')
+        self.target_pending = False
         self.s = 0.0
         self.v = float('inf')
         self.speed_t = -float('inf')
@@ -89,6 +93,9 @@ class CrosswalkNode(Node):
         self.speed_t = time.monotonic()
 
     def on_target(self, msg):
+        self.target_received = time.monotonic()
+        self.target_pending = True
+        self.dist = self.cw_raw = -1.0
         if len(msg.data) > T_CROSS:
             cw = self.cw_raw = msg.data[T_CROSS]
             stop = msg.data[T_STOP]
@@ -110,7 +117,10 @@ class CrosswalkNode(Node):
             v_lane = min(v_lane, self.slow)   # 서행 구간에서 정지선까지 서행 유지
         allowed = self.stage < 0 or self.stage in self.stages
         # 시작은 횡단보도 줄무늬가 보일 때만 (다른 흰 선에서 서지 않게). 시작 후에는 정지선 거리로
-        dist = self.dist
+        target_fresh = now - self.target_received < self.lane_timeout
+        dist = self.dist if target_fresh else -1.0
+        observation_new = target_fresh and self.target_pending
+        self.target_pending = False
         if self.mission.state == self.mission.WAIT and not (0 <= self.cw_raw <= self.mission.trigger_dist + 0.1):
             dist = -1.0
         stopping = (self.mission.APPROACH, self.mission.HOLD)
@@ -121,7 +131,7 @@ class CrosswalkNode(Node):
         # 코스상 횡단보도 구간이면 멀리 보이는 신호등(10번) 때문에 시작을 막지 않음
         measured = self.v if now - self.speed_t < self.lane_timeout else float('inf')
         v = self.mission.step(now, self.s, measured, dist, v_lane, allowed,
-                              ignore_signal=self.stage >= 0)
+                              ignore_signal=self.stage >= 0, observation_new=observation_new)
         if self.mission.state not in stopping:
             self.cap = None
         if self.mission.state != self.last_state:

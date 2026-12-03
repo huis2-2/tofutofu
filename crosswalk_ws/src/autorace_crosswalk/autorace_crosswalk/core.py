@@ -64,7 +64,8 @@ class CrosswalkMission:
     WAIT, APPROACH, HOLD, PASS, DONE = 'WAIT', 'APPROACH', 'HOLD', 'PASS', 'DONE'
 
     def __init__(self, stop: StopAtLine, trigger_dist=1.0, hold_sec=3.5, stop_speed=0.02,
-                 pass_distance=0.8, max_count=1, signal_ignore_sec=4.0, min_trigger=0.15):
+                 pass_distance=0.8, max_count=1, signal_ignore_sec=4.0, min_trigger=0.15,
+                 arrival_distance=0.05, arrival_frames=3):
         self.stop = stop
         self.trigger_dist = trigger_dist
         self.min_trigger = min_trigger
@@ -78,11 +79,15 @@ class CrosswalkMission:
         self.stopped_at = None
         self.pass_until = None
         self.last_signal_t = -1e9
+        self.arrival_distance = arrival_distance
+        self.arrival_frames = max(1, arrival_frames)
+        self.arrival_count = 0
 
     def on_signal(self, t):
         self.last_signal_t = t
 
-    def step(self, t, s, v_meas, crosswalk_dist, v_lane, allowed=True, ignore_signal=False):
+    def step(self, t, s, v_meas, crosswalk_dist, v_lane, allowed=True, ignore_signal=False,
+             observation_new=True):
         """v_lane: 기준 속도 (서행 중이면 서행 속도). allowed: 코스 구간상 시작 가능.
         ignore_signal: 코스상 5번 횡단보도 구간이라 신호등 검출로 시작을 막지 않음.
         반환: 명령 속도 (None = 이 미션 비활성, lane 에 맡김)."""
@@ -95,13 +100,26 @@ class CrosswalkMission:
             else:
                 return None
         if self.state == self.APPROACH:
-            self.stop.observe(crosswalk_dist, s)
+            if observation_new:
+                self.stop.observe(crosswalk_dist, s)
             v = self.stop.speed(s, v_lane)
             remaining = self.stop.remaining(s)
             at_target = remaining is not None and abs(remaining) <= self.stop.tolerance
-            if at_target and abs(v_meas) < self.stop_speed:
+            stopped = math.isfinite(v_meas) and abs(v_meas) < self.stop_speed
+            # 가까운 선은 감속 목표 갱신의 min_measure보다 작아도 도착 확인에 쓴다.
+            # 타이머 재호출로 같은 영상 한 장을 여러 관측으로 세지 않는다.
+            if not stopped or not 0.0 <= crosswalk_dist <= self.arrival_distance:
+                self.arrival_count = 0
+            elif observation_new:
+                self.arrival_count += 1
+            camera_arrived = self.arrival_count >= self.arrival_frames
+            if stopped and (at_target or camera_arrived):
+                if camera_arrived:
+                    self.stop.target_s = s  # 확인된 정차 위치를 기준으로 대기 중 밀림 감시
                 self.state = self.HOLD
                 self.stopped_at = t  # 완전 정지 확인 시점부터 3초 카운트
+                self.arrival_count = 0
+                return 0.0
             return v
         if self.state == self.HOLD:
             if abs(self.stop.remaining(s)) > self.stop.tolerance:

@@ -56,3 +56,30 @@ def test_stopped_early_resumes_before_hold_timer_can_start():
     assert m.step(5.1, 0, 0, -1, 0.45) > 0
     assert m.step(7, 0.78, 0.1, -1, 0.45) == 0 and m.state == m.APPROACH
     assert m.step(7.1, 0.78, 0, -1, 0.45) == 0 and m.state == m.HOLD
+
+
+def test_camera_confirmed_stop_recovers_drifted_target_and_departs():
+    m = CrosswalkMission(StopAtLine(stop_before=0.02), hold_sec=3.3)
+    m.step(0, 0, 0.45, 0.8, 0.45)
+    m.stop.target_s = 23.99  # run_20261203_200424의 정차 시점 추정 목표
+    for t in (1.0, 1.05, 1.10):
+        assert m.step(t, 24.514, 0, 0.022, 0.98) == 0
+    assert m.state == m.HOLD
+    assert m.step(4.39, 24.514, 0, -1, 0.98) == 0
+    assert m.step(4.41, 24.514, 0, -1, 0.98) is None
+    assert m.state == m.PASS and m.count == 1
+
+
+def test_arrival_requires_new_valid_frames_and_stopped_encoder():
+    m = CrosswalkMission(StopAtLine(stop_before=0.02))
+    m.step(0, 0, 0.45, 0.8, 0.45)
+    for distance, speed in ((-1, 0), (0.8, 0), (0.022, 0.1), (0.022, float('inf'))):
+        for i in range(4):
+            m.step(i, 2, speed, distance, 0)
+        assert m.state == m.APPROACH and m.arrival_count == 0
+    m.step(5, 2, 0, 0.022, 0)
+    for i in range(100):
+        m.step(5 + i / 30, 2, 0, 0.022, 0, observation_new=False)
+    assert m.state == m.APPROACH and m.arrival_count == 1
+    m.step(9, 2, 0, -1, 0, observation_new=False)
+    assert m.arrival_count == 0
