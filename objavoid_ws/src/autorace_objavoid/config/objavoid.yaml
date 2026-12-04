@@ -22,9 +22,9 @@ objavoid_node:
     lidar_flip: false
     range_min: 0.05
     range_max: 3.0
-    lane_width: 0.50       # 도면: 3차선 각 500 mm (+ 선 20 mm). TODO 실측
+    lane_width: 0.62       # 도면: 3차선 각 500 mm (+ 선 20 mm). TODO 실측
     front: 0.26            # 뒷바퀴 → 차 앞 끝. 범퍼가 앞바퀴보다 튀어나와 있으면 그만큼 더하기
-    check_dist: 1.3        # 변경 원호와 차체 앞부분을 고려해 박스에 닿기 전에 후보 검사
+    check_dist: 1.6        # 변경 원호와 차체 앞부분을 고려해 박스에 닿기 전에 후보 검사
     stop_gap: 0.25         # 앞 범퍼 → 물체 이보다 가까우면 정지 (분류 안 된 LiDAR 물체 포함. 차선 변경 중엔 절반)
     side_near: 0.35        # 카메라 사각(차 바로 옆 ~ 범퍼 앞 이 거리)은 LiDAR 로 옆 차로 점유 확인
     corridor_half: 0.12    # 차 폭/2 + 여유
@@ -50,5 +50,5 @@ objavoid_node:
     course_known_stages: [6]  # 이 구간에서는 YOLO 이벤트 없이 카메라 장애물로 바로 회피
     fork_stages: [5, 6, 7]
     fork_distance: 3.0     # A/B 표지 후 이 거리 동안 그쪽 바깥 차선으로 이동
-    lane_timeout: 0.3
+    lane_timeout: 0.5
     rate: 30.0

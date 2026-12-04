@@ -360,6 +360,8 @@ class ObjAvoid:
 
     def can_cross(self, side, s):
         state = (self.left if side > 0 else self.right).get(s)
+        if state == UNKNOWN and (self.right if side > 0 else self.left).get(s) == SOLID:
+            state = DASHED   # 3차선: 반대쪽이 실선(가장자리 차로)이면 이쪽은 점선
         return state == DASHED or not self.require_dashed
 
     # ----- 경로 선택 -----
