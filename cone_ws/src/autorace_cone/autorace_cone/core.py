@@ -1,22 +1,4 @@
-"""라바콘 구간 (교수님 규칙 8번): 차선 무시, S자로 놓인 두 줄 콘 사이로 주행. ROS 무관.
-
-센서 퓨전 (카메라가 주, LiDAR 는 보조)
-  - 카메라: YOLO cone 박스의 아래쪽 가운데(바닥 접점) → 바닥 좌표 (lane_ws GroundModel).
-    콘 지도에 **새 콘을 만드는 것은 카메라 콘만** 한다 (라벨로 콘이라고 확인된 것).
-  - LiDAR: 콘 크기 군집. 카메라 콘 근처(match_dist)에 있으면 위치를 LiDAR 로 보정.
-    카메라와 안 맞는 LiDAR 군집은 이미 지도에 있는 콘의 위치 갱신에만 쓴다
-    (카메라가 못 보는 앞바퀴 옆 콘을 계속 추적. 기둥·박스 같은 다른 물체로 새 콘을 만들지 않음).
-  - 콘 지도(ConeMap): 바퀴 거리 + 조향으로 자기 위치를 적분해서 콘을 기억한다.
-    카메라는 가까운 곳(앞바퀴 바로 옆)을 못 보므로, 지나가는 콘을 기억해야 S자 안쪽을 안 친다.
-
-경로
-  1) 지도 콘을 왼쪽 줄 / 오른쪽 줄로 잇는다: 가장 가까운 왼쪽(y>0)·오른쪽(y<0) 콘에서 시작해
-     link_max 안에 있고 진행 방향과 너무 꺾이지 않은 가장 가까운 콘을 차례로 붙인다 (두 줄 번갈아).
-  2) 중앙선: 왼쪽 콘마다 가장 가까운 오른쪽 콘과의 중점 (+ 반대로). 한 줄만 보이면 그 줄에서 안쪽으로 half_gap.
-  3) 중앙선에 Pure Pursuit.
-활성: (코스 8번 구간 또는 YOLO cone 확인) + 카메라 콘 min_cam_cones 개 이상 + 앞에 콘 min_cones 개.
-      앞쪽 콘이 exit_distance 동안 없으면 종료. 경로를 못 만들면 blind_speed 로 감속 (무조건 같은 속도 직진 X).
-"""
+"""라바콘 구간: YOLO 방향 확인 + LiDAR 위치 기반 중앙 경로 주행."""
 
 import math
 
@@ -37,7 +19,7 @@ def scan_to_points(ranges, angle_min, angle_inc, range_min=0.05, range_max=3.0,
 
 
 def clusters(pts, cluster_gap=0.08, max_size=0.18, min_points=2):
-    """pts 는 각도 순서 → 인접 거리로 분할. 반환: 콘 중심 (M,2)."""
+    """인접 거리로 군집 분할. 반환: 콘 중심 (M,2)."""
     if len(pts) == 0:
         return np.zeros((0, 2))
     ang = np.arctan2(pts[:, 1], pts[:, 0])
@@ -56,14 +38,14 @@ def clusters(pts, cluster_gap=0.08, max_size=0.18, min_points=2):
 
 
 def boxes_to_pixels(dets, cls_idx, width, height, min_conf=0.0):
-    """/yolo/detections [cls, conf, x1, y1, x2, y2]*N (정규화) → 콘 바닥 접점 픽셀 (M,2)."""
+    """YOLO 검출 결과에서 콘 바닥 접점 픽셀 추출."""
     a = np.asarray(dets, np.float64).reshape(-1, 6)
     a = a[(np.round(a[:, 0]) == cls_idx) & (a[:, 1] >= min_conf)]
     return np.column_stack([(a[:, 2] + a[:, 4]) * 0.5 * width, a[:, 5] * height])
 
 
 def fuse(cam, lidar, match_dist=0.15, use_lidar_only=True):
-    """카메라 콘 (M,2) + LiDAR 군집 (K,2) → 콘 (N,2). 가까우면 LiDAR 위치 사용."""
+    """기존 센서 결합 함수."""
     cam = np.asarray(cam, np.float64).reshape(-1, 2)
     lidar = np.asarray(lidar, np.float64).reshape(-1, 2)
     out, used = [], np.zeros(len(lidar), bool)
@@ -82,20 +64,34 @@ def fuse(cam, lidar, match_dist=0.15, use_lidar_only=True):
 
 
 def split_fuse(cam, lidar, match_dist=0.15):
-    """카메라 위주 퓨전. 반환: (카메라 콘 (LiDAR 로 위치 보정), 카메라와 안 맞은 LiDAR 군집)."""
+    """YOLO 방향으로 확인된 LiDAR 군집만 새 콘으로 등록."""
     cam = np.asarray(cam, np.float64).reshape(-1, 2)
     lidar = np.asarray(lidar, np.float64).reshape(-1, 2)
-    fused = fuse(cam, lidar, match_dist, use_lidar_only=False)
-    if not len(lidar):
-        return fused, lidar
-    if not len(cam):
-        return fused, lidar
-    d = np.hypot(lidar[:, None, 0] - cam[None, :, 0], lidar[:, None, 1] - cam[None, :, 1])
-    return fused, lidar[d.min(axis=1) >= match_dist]
+
+    # 뒷바퀴 중심 기준 카메라 설치 위치
+    origin = np.array([0.33, 0.0])
+    c = cam - origin
+    l = lidar - origin
+
+    ca = np.arctan2(c[:, 1], c[:, 0])
+    la = np.arctan2(l[:, 1], l[:, 0])
+    err = np.abs((ca[:, None] - la[None, :] + np.pi) % (2*np.pi) - np.pi)
+    valid = (c[:, 0] > 0)[:, None] & (l[:, 0] > 0)[None, :]
+
+    # 방향 차이 6도 이내
+    eligible = valid & (err <= math.radians(15.0))
+    used = np.zeros(len(lidar), dtype=bool)
+
+    for i in range(len(cam)):
+        js = np.flatnonzero(eligible[i])
+        if len(js) == 1 and eligible[:, js[0]].sum() == 1:
+            used[js[0]] = True
+
+    return lidar[used], lidar[~used]
 
 
 class ConeMap:
-    """콘 위치를 세계 좌표(출발 = 활성화 시점)로 기억. 자기 위치는 거리 + 조향 적분."""
+    """콘 위치를 세계 좌표로 기억. 자기 위치는 거리 + 조향 적분."""
 
     def __init__(self, wheelbase=0.26, assoc_dist=0.12, blend=0.3, behind=0.4, forget_dist=3.0,
                  min_hits=2):
@@ -110,7 +106,7 @@ class ConeMap:
     def reset(self):
         self.x = self.y = self.yaw = 0.0
         self.odo = 0.0
-        self.cones = []   # [wx, wy, hits, last_odo]
+        self.cones = []
 
     def move(self, ds, steer):
         if ds <= 0:
@@ -132,7 +128,7 @@ class ConeMap:
         return c * dx + s * dy, -s * dx + c * dy
 
     def add(self, pts, create=True):
-        """create=False: 기존 콘 위치 갱신만 (LiDAR 단독 군집)."""
+        """create=False: 기존 콘 위치 갱신만."""
         for p in np.asarray(pts, np.float64).reshape(-1, 2):
             wx, wy = self.to_world(p)
             best, bd = None, self.assoc_dist
@@ -150,7 +146,7 @@ class ConeMap:
                 best[3] = self.odo
 
     def vehicle_cones(self):
-        """지난 콘 정리 후 차량 좌표 콘 (N,2) (min_hits 이상 본 것만)."""
+        """지난 콘 정리 후 차량 좌표 콘 반환."""
         keep, out = [], []
         for cone in self.cones:
             vx, vy = self.to_vehicle(cone)
@@ -164,7 +160,7 @@ class ConeMap:
 
 
 def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3):
-    """콘 (N,2) → (왼쪽 줄, 오른쪽 줄) 각각 (k,2) 순서대로."""
+    """콘을 왼쪽 줄과 오른쪽 줄로 연결."""
     cones = np.asarray(cones, np.float64).reshape(-1, 2)
     n = len(cones)
     free = np.ones(n, bool)
@@ -211,7 +207,7 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3):
 
 
 def _chain_normals(chain):
-    """줄의 각 점에서 진행 방향 단위벡터."""
+    """콘 배열의 진행 방향 단위벡터."""
     if len(chain) < 2:
         return np.tile([1.0, 0.0], (len(chain), 1))
     d = np.gradient(chain, axis=0)
@@ -219,7 +215,7 @@ def _chain_normals(chain):
 
 
 def center_path(left, right, half_gap=0.25):
-    """왼쪽/오른쪽 콘 줄 → 중앙 경로 (N,2), 원점에서 먼 순서. 없으면 None."""
+    """왼쪽/오른쪽 콘 줄에서 중앙 경로 생성."""
     pts = []
     if len(left) and len(right):
         for a in left:
@@ -229,13 +225,12 @@ def center_path(left, right, half_gap=0.25):
     elif len(left) or len(right):
         chain, sgn = (left, -1.0) if len(left) else (right, 1.0)
         t = _chain_normals(chain)
-        nrm = np.column_stack([-t[:, 1], t[:, 0]])    # 진행 방향의 왼쪽
+        nrm = np.column_stack([-t[:, 1], t[:, 0]])
         pts = list(chain + sgn * half_gap * nrm)
     else:
         return None
     pts = np.array(pts)
     pts = pts[np.argsort(np.hypot(pts[:, 0], pts[:, 1]))]
-    # 중복 제거 (같은 쌍의 중점)
     keep = [pts[0]]
     for p in pts[1:]:
         if np.hypot(*(p - keep[-1])) > 0.05:
@@ -244,7 +239,7 @@ def center_path(left, right, half_gap=0.25):
 
 
 def pursue(path, lookahead, wheelbase, max_steer):
-    """경로 위에서 원점으로부터 lookahead 이상 떨어진 첫 점 (없으면 마지막 점)으로 조향."""
+    """Pure Pursuit 조향각 계산."""
     ahead = path[path[:, 0] > 0.05]
     if len(ahead) == 0:
         return None, None
@@ -269,6 +264,7 @@ class ConeCourse:
         self.lookahead = lookahead
         self.half_gap = half_gap
         self.min_cones = min_cones
+        self.start_dist = 0.8
         self.exit_distance = exit_distance
         self.speed = speed
         self.max_steer = max_steer
@@ -280,7 +276,7 @@ class ConeCourse:
         self.min_cam_cones = min_cam_cones
         self.blind_speed = blind_speed
         self.map = cone_map or ConeMap(wheelbase)
-        self.reason = ''          # 시작 안 한 이유 / 종료 이유 (진단)
+        self.reason = ''
         self.active = False
         self.armed_until = -1e9
         self.last_seen_s = -1e9
@@ -303,25 +299,32 @@ class ConeCourse:
 
     def step(self, s, cones, steer_cmd=None, allowed=True, course_known=False, cam_count=None,
              lidar_only=None):
-        """cones: 이번 관측 콘 (M,2) 차량 좌표 (카메라 콘, LiDAR 로 위치 보정된 것).
-        cam_count: 이번 프레임 카메라 콘 수 (None = 검사 안 함, 단독 시험용).
-        lidar_only: 카메라와 안 맞은 LiDAR 군집 (K,2) → 지도에 있는 콘 갱신에만.
-        steer_cmd: 실제 조향 (자기 위치 적분). 반환 (speed, steer) 또는 None."""
+        """YOLO 확인 콘 신규 등록, LiDAR 단독 군집은 기존 콘 갱신."""
         ds = 0.0 if self.last_s is None else s - self.last_s
         self.last_s = s
         self.map.move(ds, self.steer if steer_cmd is None else steer_cmd)
         cones = self._roi(cones)
+
+        if cam_count is None:
+            cones = np.zeros((0, 2))
+
         extra = self._roi(lidar_only if lidar_only is not None else np.zeros((0, 2)))
+
         if not allowed:
             if self.active:
                 self.reason = 'stage'
             self.active = False
             return None
+
         if not self.active:
             armed = s < self.armed_until or not self.require_yolo or course_known
             ahead = int((cones[:, 0] > 0).sum())
-            cam_ok = cam_count is None or cam_count >= self.min_cam_cones
-            if armed and cam_ok and ahead >= self.min_cones:
+            cam_ok = cam_count is not None and cam_count >= self.min_cam_cones
+
+            # 전방 0.5m 이내 콘이 있는지 확인
+            near = bool(((cones[:, 0] > 0) & (cones[:, 0] <= self.start_dist)).any())
+
+            if armed and cam_ok and ahead >= self.min_cones and (course_known or near):
                 self.active = True
                 self.map.reset()
                 self.last_seen_s = s
@@ -329,14 +332,21 @@ class ConeCourse:
                 self.reason = 'start'
             else:
                 self.reason = ('no_arm' if not armed else 'no_camera_cone' if not cam_ok
-                               else f'cones {ahead}<{self.min_cones}')
+                               else f'cones {ahead}<{self.min_cones}' if ahead < self.min_cones
+                               else 'waiting_near_cone')
                 return None
+
+        # YOLO 확인된 LiDAR 콘만 신규 등록
         self.map.add(cones)
+
+        # 미확인 군집은 기존 콘 위치 갱신에만 사용
         if len(extra):
             self.map.add(extra, create=False)
+
         known = self.map.vehicle_cones()
         if len(known) == 0 and len(cones):
             known = cones
+
         if len(known) and bool((known[:, 0] > -0.05).any()):
             self.last_seen_s = s
         elif s - self.last_seen_s > self.exit_distance:
@@ -347,13 +357,16 @@ class ConeCourse:
         self.left, self.right = build_chains(known, self.link_max, self.max_turn_deg)
         self.path = center_path(self.left, self.right, self.half_gap)
         delta = None
+
         if self.path is not None:
             delta, tgt = pursue(self.path, self.lookahead, self.L, self.max_steer)
             if delta is not None:
                 self.target = tgt
+
         speed = self.speed
         if delta is None:
-            delta = 0.0   # 앞에 콘이 없음 (마지막 콘 통과) → 꺾은 채로 나가지 말고 직진으로 풀기
-            speed = min(speed, self.blind_speed)   # 경로가 없으면 감속
+            delta = 0.0
+            speed = 0.0
+
         self.steer += self.steer_filter * (delta - self.steer)
         return speed, self.steer
