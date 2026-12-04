@@ -233,3 +233,71 @@ def test_no_counter_steer_before_curve():
     c = LaneController(p)
     _, steer, _ = c.step(0.0, 0.03, True, straight, 0.1, 1.0, lat=0.1)
     assert steer > 0.02
+
+
+def test_heading_toward_curve_keeps_floor():
+    # 12-04 bag 173155 121~128 s: 안쪽 선에 붙어 우커브를 돌 때 PP 는 왼쪽인데 경로는 이미 오른쪽을 향함
+    # → 게이트가 ff 를 끄면 0° 로 직진해 바깥으로 밀림. 경로 방향이 커브 쪽이면 ff 유지.
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, curvature_floor
+    p = ControlParams(curv_ff=0.8, curv_ff_x=0.3, curv_ff_gate_heading=0.03)
+    xs = np.linspace(0.4, 1.0, 16)
+    R = 0.7
+    right = np.column_stack([xs, -(R - np.sqrt(R * R - (xs - 0.4) ** 2))])
+    want, ff = curvature_floor(0.15, right, p, heading=-0.10)    # 경로가 오른쪽을 향함 → ff 사용
+    assert ff < -0.2 and want == ff
+    assert curvature_floor(0.15, right, p, heading=0.20) == (0.15, 0.0)   # 왼쪽을 향함 → 예전처럼 게이트
+    assert curvature_floor(0.15, right, p, heading=-0.01) == (0.15, 0.0)  # 기준 미만
+    p.curv_ff_gate_heading = 0.0
+    assert curvature_floor(0.15, right, p, heading=-0.10) == (0.15, 0.0)  # 끄면 예전과 같음
+
+
+def _arc_right(R=0.7):
+    import numpy as np
+    th = np.linspace(0.0, 1.0, 16)
+    return np.column_stack([0.35 + R * np.sin(th), -R * (1 - np.cos(th))])
+
+
+def test_lost_in_curve_searches_toward_curve_then_stops():
+    from autorace_lane.control_core import ControlParams, LaneController
+    p = ControlParams(curv_ff=0.8, curv_ff_x=0.3, lost_search_dist=0.8, lost_search_speed=0.3,
+                      steer_filter=1.0, accel=100.0)
+    c = LaneController(p)
+    t, dt, odo = 0.0, 0.033, 10.0
+    for _ in range(5):                                     # 우커브 주행
+        c.step(t, dt, True, _arc_right(), -0.3, 0.8, lat=0.0, odo=odo)
+        t += dt
+        odo += 0.03
+    v, steer, info = c.step(t, dt, False, None, 0.0, 0.8, odo=odo)   # 놓침
+    assert info.get('lost_search') == -1 and v == 0.3 and steer == -p.max_steer_right
+    v, steer, info = c.step(t + dt, dt, False, None, 0.0, 0.3, odo=odo + 0.5)
+    assert info.get('lost_search') == -1
+    v, _, info = c.step(t + 0.5, dt, False, None, 0.0, 0.3, odo=odo + 0.85)  # 0.8 m 넘음 → 정지
+    assert 'lost_search' not in info and v == 0.0
+    v, _, info = c.step(t + 0.6, dt, False, None, 0.0, 0.0, odo=odo + 0.85)  # 다시 찾지 않음
+    assert 'lost_search' not in info and v == 0.0
+    v, _, info = c.step(t + 0.7, dt, True, _arc_right(), -0.3, 0.0, lat=0.0, odo=odo + 0.85)
+    assert v > 0.0                                          # 다시 잡으면 출발
+
+
+def test_lost_on_straight_stops_as_before():
+    from autorace_lane.control_core import ControlParams, LaneController
+    p = ControlParams(lost_search_dist=0.8, accel=100.0)
+    c = LaneController(p)
+    t, dt = 0.0, 0.033
+    for _ in range(5):
+        c.step(t, dt, True, _straight(0.0), 0.0, 0.8, lat=0.0, odo=1.0)
+        t += dt
+    _, _, info = c.step(t, dt, False, None, 0.0, 0.8, odo=1.0)
+    assert 'lost_search' not in info                        # 직선 → 예전처럼 잠깐 유지 후 정지
+    v, _, _ = c.step(t + 1.0, dt, False, None, 0.0, 0.0, odo=1.0)
+    assert v == 0.0
+
+
+def test_lost_search_vetoed_when_heading_opposes():
+    from autorace_lane.control_core import ControlParams, LaneController
+    p = ControlParams(curv_ff=0.8, curv_ff_x=0.3, lost_search_dist=0.8)
+    c = LaneController(p)
+    c.step(0.0, 0.033, True, _arc_right(), 0.5, 0.8, lat=0.0, odo=1.0)   # 우커브인데 경로가 왼쪽 30° 향함
+    _, _, info = c.step(0.033, 0.033, False, None, 0.0, 0.8, odo=1.0)
+    assert 'lost_search' not in info

@@ -48,6 +48,7 @@ class ControllerNode(Node):
         self.map_hint = None
         self.map_hint_t = -1e9
         self.map_mode = None
+        self.search_mode = 0
         d = self.declare_parameter
         self.sign_gate = SignGate(
             stages=[int(x) for x in d('sign_boost_stages', [2, 3]).value],
@@ -126,6 +127,14 @@ class ControllerNode(Node):
         hint = self.current_hint(now)
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
                                         heading, self.speed, boost, lat, hint, self.distance, single)
+        search = info.get('lost_search', 0)
+        if search != self.search_mode:
+            if search:
+                self.get_logger().warn(f'커브에서 차선 놓침 → {"왼쪽" if search > 0 else "오른쪽"}으로 꺾어 다시 찾는 중 '
+                                       f'(최대 {self.ctrl.p.lost_search_dist:.1f} m)')
+            elif self.search_mode and not valid:
+                self.get_logger().warn('차선 다시 찾기 실패 → 정지')
+            self.search_mode = search
         mode = 'lost' if info.get('map_lost_follow') else ('on' if hint is not None else None)
         if mode != self.map_mode:
             self.get_logger().info({'lost': '지도 보조: 차선 놓침 → 지도 곡률로 이어 감',

@@ -29,6 +29,9 @@ class ControlParams:
     curv_block_counter: float = 1.0      # 1 = 앞에 커브가 보이면(|곡률| >= curv_ff_min) 커브 반대쪽으로는 안 꺾고 0 으로 묶음. 0 = 끔
     curv_ff_pp_tol: float = 0.02   # rad. PP 가 이보다 크게 반대 방향을 원하면 ff 를 안 씀
                                    #   (PP 가 왼쪽을 원한다 = 이미 우커브 안쪽으로 파고든 상태)
+    curv_ff_gate_heading: float = 0.0  # rad. 경로 방향(heading)이 이미 커브 쪽으로 이만큼 꺾여 있으면
+                                   #   PP 가 반대를 겨눠도 ff 를 씀 (안쪽 선에 붙어 돌 때 PP 가 경로 앞부분만 보고
+                                   #   반대쪽을 겨눔 → 직진해서 바깥으로 밀림). 0 = 끔
     # 횡오차 적분: 작은 조향각이 바퀴에 안 먹어서(서보·링크 유격) 한쪽으로 붙은 채 가는 것 보정
     lat_ki: float = 0.0            # rad / (m·s). 0 = 끔
     lat_i_max: float = 0.06        # rad. 적분 조향 최대
@@ -46,6 +49,11 @@ class ControlParams:
     heading_speed_gain: float = 0.6  # 헤딩 오차가 크면 감속
     lost_hold_sec: float = 0.4     # 차선 놓치면 이 시간 동안 직전 조향 유지
     lost_speed: float = 0.3
+    # 커브에서 차선을 놓치면(안쪽 선이 화면 밖으로 빠짐) 바로 서지 않고 커브 쪽으로 끝까지 꺾어 다시 찾기
+    lost_search_dist: float = 0.0  # m. 놓친 뒤 이 거리까지만 찾고 그래도 없으면 정지. 0 = 끔
+    lost_search_speed: float = 0.3  # m/s
+    lost_search_curve_sec: float = 1.0  # s. 놓치기 전 이 시간 안에 커브가 보였어야 그쪽으로 찾음
+    lost_search_heading: float = 0.26  # rad. 마지막 경로 방향이 커브 반대로 이보다 크면 찾지 않음 (엉뚱한 방향 방지)
     # 차선 신뢰: 차선을 다시 잡은 직후나 차선 위치가 갑자기 바뀌면 (엉뚱한 선을 잡았을 수 있음)
     # trust_frames 동안 연속으로 안정될 때까지 trust_speed 이하로 (그 사이 추정이 바로잡힐 시간)
     trust_speed: float = 0.5       # m/s. v_boost 이상이면 사실상 끔
@@ -141,9 +149,10 @@ def curve_ahead(path, p: ControlParams):
     return k
 
 
-def curvature_floor(want, path, p: ControlParams, single=False):
+def curvature_floor(want, path, p: ControlParams, single=False, heading=None):
     """pure pursuit 조향(want)이 경로 곡률이 요구하는 조향보다 작으면 그만큼으로 키운다.
-    single: 한쪽 선만 보임 → '이미 안쪽' 판정 기준을 curv_ff_inside_single 로."""
+    single: 한쪽 선만 보임 → '이미 안쪽' 판정 기준을 curv_ff_inside_single 로.
+    heading: 경로 방향 (rad, /lane/target). 이미 커브 쪽을 향하면 PP 반대 게이트를 건너뜀."""
     if p.curv_ff <= 0:
         return want, 0.0
     k = curve_ahead(path, p)
@@ -151,7 +160,12 @@ def curvature_floor(want, path, p: ControlParams, single=False):
         return want, 0.0
     # PP 가 커브 반대쪽으로 꺾으려 하면 차가 이미 커브 안쪽을 향하고 있다 → 덮어쓰지 않는다
     # (12-04 bag: PP +0.03~+0.26 인데 ff 가 -0.2 로 덮어써서 우커브 안쪽 선으로 파고듦)
-    if want * k < 0 and abs(want) > p.curv_ff_pp_tol:
+    heading_in = (p.curv_ff_gate_heading > 0 and heading is not None
+                  and heading * k > 0 and abs(heading) >= p.curv_ff_gate_heading)
+    # 12-04 bag 173155: 우커브 안쪽 선에 붙어 돌 때 PP +5~14° (왼쪽) → ff 꺼짐 → 7 초 직진 → 선 놓치고 정지.
+    # 경로 방향이 이미 커브 쪽이면 PP 가 반대를 겨누는 건 경로 앞부분이 옆으로 비켜 있어서일 뿐 → ff 유지.
+    # (아침 bag 105906 처럼 경로가 커브 반대쪽을 향하다 꺾이는 곳에서는 그대로 게이트가 막음)
+    if want * k < 0 and abs(want) > p.curv_ff_pp_tol and not heading_in:
         return want, 0.0
     # 차가 이미 커브 안쪽에 있으면(경로 시작점이 커브 반대쪽) 쓰지 않는다 → PP 가 되돌리게 둔다
     y0 = float(path[0, 1])
@@ -228,6 +242,12 @@ class LaneController:
         self.distrust = ''           # 마지막으로 신뢰를 잃은 이유 ('재획득' / '급변')
         self.lat_i = 0.0             # 횡오차 적분 조향 (rad)
         self.lost_odo = None         # 지도 보조(lost_follow): 차선을 놓친 순간의 엔코더 거리
+        self.last_heading = 0.0      # 마지막 유효 프레임의 경로 방향
+        self.curve_sign = 0          # 최근에 본 커브 방향 (+1 왼쪽 / -1 오른쪽)
+        self.curve_t = None
+        self.search_dir = 0          # 차선 다시 찾기: 꺾는 방향 (0 = 안 함)
+        self.search_odo = None       # 찾기 시작한 엔코더 거리
+        self.search_done = False     # 이번 놓침에서 찾기를 끝냈거나 안 하기로 함
 
     def _trust(self, lat, heading):
         """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
@@ -256,7 +276,12 @@ class LaneController:
             trusted = self._trust(lat, heading)
             want, target, ld = pure_pursuit(path, measured_speed, p)
             pp = want
-            want, ff = curvature_floor(want, path, p, single)
+            want, ff = curvature_floor(want, path, p, single, heading)
+            kc_now = curve_ahead(path, p)
+            if kc_now != 0.0:
+                self.curve_sign, self.curve_t = (1 if kc_now > 0 else -1), t
+            self.last_heading = heading
+            self.search_odo, self.search_done, self.search_dir = None, False, 0
             if p.lat_ki > 0 and lat is not None:
                 if abs(pp) < p.lat_i_steer and measured_speed > 0.2:
                     self.lat_i = float(np.clip(self.lat_i + p.lat_ki * lat * dt, -p.lat_i_max, p.lat_i_max))
@@ -294,6 +319,14 @@ class LaneController:
             self.steer += p.steer_filter * (float(np.clip(hint['lost_steer'], lo, hi)) - self.steer)
             v = hint['lost_speed']
             info = {'map_lost_follow': True}
+        elif self._lost_search(t, odo):
+            # 커브에서 놓침: 안쪽 선이 커브 쪽 화면 밖으로 빠진 것 → 그쪽으로 끝까지 꺾어 천천히 다시 찾기
+            self.prev_valid = False
+            self.lat_i = 0.0
+            lo, hi = steer_limits(p)
+            self.steer += p.steer_filter * ((hi if self.search_dir > 0 else lo) - self.steer)
+            v = p.lost_search_speed
+            info = {'lost_search': self.search_dir}
         elif self.last_valid_t is not None and t - self.last_valid_t < p.lost_hold_sec:
             self.prev_valid = False
             self.lat_i = 0.0
@@ -308,6 +341,23 @@ class LaneController:
             v = max(min(v, self.speed_cmd + p.accel * dt), floor)
         self.speed_cmd = v
         return v, self.steer, info
+
+    def _lost_search(self, t, odo):
+        """차선을 놓친 이번 프레임에 다시 찾기를 할지. 놓친 순간 방향을 정하고 lost_search_dist 까지만."""
+        p = self.p
+        if p.lost_search_dist <= 0 or odo is None or self.search_done:
+            return False
+        if self.search_odo is None:
+            d = self.curve_sign if (self.curve_t is not None
+                                    and t - self.curve_t < p.lost_search_curve_sec) else 0
+            if d == 0 or self.last_heading * d < -p.lost_search_heading:
+                self.search_done = True
+                return False
+            self.search_dir, self.search_odo = d, odo
+        if abs(odo - self.search_odo) >= p.lost_search_dist:
+            self.search_done = True
+            return False
+        return True
 
     def _map_lost_follow(self, hint, odo):
         """차선을 놓친 이번 프레임에 지도 보조로 이어 갈지. 처음 놓친 순간부터 lost_dist 까지만."""
