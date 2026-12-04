@@ -28,7 +28,7 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
 
 from .control_core import ControlParams, LaneController, SignGate
-from .lane_core import T_HEADING, T_LAT, T_LEFT, T_RIGHT, T_VALID
+from .lane_core import T_BIAS, T_HEADING, T_LAT, T_LEFT, T_RIGHT, T_VALID
 
 
 class ControllerNode(Node):
@@ -113,20 +113,23 @@ class ControllerNode(Node):
         heading = msg.data[T_HEADING] if valid else 0.0
         lat = msg.data[T_LAT] if valid else None
         single = valid and len(msg.data) > T_RIGHT and (msg.data[T_LEFT] > 0.5) != (msg.data[T_RIGHT] > 0.5)
-        self.publish(now, valid, heading, lat, single)
+        only_line = (1 if msg.data[T_LEFT] > 0.5 else -1) if single else 0
+        bias = int(round(msg.data[T_BIAS])) if valid and len(msg.data) > T_BIAS else 0
+        self.publish(now, valid, heading, lat, single, only_line, bias)
 
     def watchdog(self):
         now = time.monotonic()
         if now - self.last_input > self.input_timeout:
             self.publish(now, False, 0.0)  # 마스크가 끊기면 정지 쪽으로
 
-    def publish(self, now, valid, heading, lat=None, single=False):
+    def publish(self, now, valid, heading, lat=None, single=False, only_line=0, bias=0):
         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
         self.last_t = now
         boost = self.distance < self.boost_until or self.stage in self.boost_stages
         hint = self.current_hint(now)
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
-                                        heading, self.speed, boost, lat, hint, self.distance, single)
+                                        heading, self.speed, boost, lat, hint, self.distance, single,
+                                        only_line=only_line, bias=bias)
         search = info.get('lost_search', 0)
         if search != self.search_mode:
             if search:

@@ -40,6 +40,8 @@ objavoid_node:
     fork_bonus: 0.5        # 경로 비용: 갈림길 표지 방향이면 감산
     exit_distance: 0.8     # 장애물이 이 거리 동안 안 보이면 종료
     avoid_speed: 0.5
+    watch_speed: 0.6       # m/s. 회피 전, 내 구간(stages)에서 장애물 찾으며 가는 속도 상한 (예전 코드에 0.4 고정 → 6·7 구간 내내 0.4).
+                           #   check_dist 1.6 m 앞에서 박스를 보면 0.6 m/s 로 약 2.7 초 여유. 박스에 늦게 반응하면 ↓
     require_dashed: true   # 점선 쪽으로만 변경 (노란 실선 = 트랙 밖). 경계 인식 불확실도 넘지 않음
     dashed_threshold: 0.3
     boundary_hold: 0.8     # 경계가 잠깐 가려지면 마지막으로 본 상태(점선/실선)를 이 거리 동안 사용

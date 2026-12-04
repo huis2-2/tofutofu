@@ -77,6 +77,7 @@ class ObjAvoidNode(Node):
                                      min_hits=int(d('min_hits', 2).value),
                                      box_depth=float(d('box_depth', 0.40).value)))
         self.stages = [int(x) for x in d('stages', [6, 7]).value]
+        self.watch_speed = float(d('watch_speed', 0.4).value)   # 회피 전 내 구간 주행 상한 (장애물 찾는 중)
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
         self.known_stages = [int(x) for x in d('course_known_stages', [6]).value]
         self.dashed_threshold = float(d('dashed_threshold', 0.3).value)
@@ -230,8 +231,8 @@ class ObjAvoidNode(Node):
         if active:
             self._diag(v, v_lane, lane_ok, now)
         if not active:
-            if lane_ok and self.stage in self.stages and v_lane > 0.4:
-                v = 0.4
+            if lane_ok and self.stage in self.stages and v_lane > self.watch_speed:
+                v = self.watch_speed
             else:
                 return
         m = AckermannDriveStamped()
