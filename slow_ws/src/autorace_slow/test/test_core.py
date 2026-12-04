@@ -133,7 +133,8 @@ def test_first_slow_waits_for_visual_exit_despite_distance_jump():
     m.step(0.25, 1, 1, stage=2)
     assert m.step(30, 1, 1, stage=2) == m.target
     m.on_free_sign()
-    assert m.state == IDLE and m.end_reason == 'free_sign'
+    assert m.state == SLOW                              # 표지만으로는 안 끝남 (선을 넘을 때 끝)
+    assert m.step(30.1, 1, 1, stage=2) is None and m.end_reason == 'free_sign'   # 선을 못 봤어도 충분히 왔으면 끝
     start_zone4(m)
     m.on_free_sign()
     assert m.state == SLOW
@@ -147,3 +148,14 @@ def test_missed_first_slow_exit_hands_off_to_crosswalk():
     assert m.mission == 'crosswalk'
     assert m.step(10, 1, 0, stage=5, done={'crosswalk': 0}) == m.target
     assert m.step(10, 1, 0, stage=6, done={'crosswalk': 1}) is None
+
+
+def test_free_sign_waits_for_line():
+    m = SlowMission(ratio=0.5, max_speed=1.0, until_line_min=1.0, until_line_max=3.0)
+    m.step(0.0, 1.0, 1.0, marker_dist=0.5, line_dist=0.4, stage=1)
+    assert m.step(0.45, 1.0, 1.0, stage=1) is not None and m.state == SLOW
+    m.on_free_sign()                                   # 표지가 선보다 먼저 보임
+    assert m.state == SLOW and m.step(1.0, 1.0, 0.5, stage=1) is not None
+    m.step(1.2, 1.0, 0.5, line_dist=0.5, stage=1)      # 다음 선이 앞에 보임 (s=1.7)
+    assert m.step(1.6, 1.0, 0.5, stage=1) is not None
+    assert m.step(1.75, 1.0, 0.5, stage=1) is None and m.end_reason == 'next_line'

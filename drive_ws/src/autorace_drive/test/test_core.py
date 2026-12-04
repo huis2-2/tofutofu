@@ -34,3 +34,14 @@ def test_negative_encoder_speed_does_not_run_away():
         v_real += (max(0.0, us - 1765) / 150.0 - v_real) * 0.1
     assert max(outs) < p.max_forward_us       # 상한(1950)에 붙지 않음
     assert abs(v_real - 0.3) < 0.05           # 목표 속도로 수렴
+
+
+def test_brakes_when_much_faster_than_target():
+    from autorace_drive.core import SpeedParams, SpeedPID
+    p = SpeedParams()
+    pid = SpeedPID(p)
+    pid.target = 0.45                    # 가속 제한 때문에 목표를 미리 올려 둠
+    us = pid.step(0.45, 1.6, 0.02)       # 목표 0.45 인데 1.6 m/s
+    assert p.brake_us <= us < p.neutral_us
+    us = pid.step(0.45, 0.6, 0.02)       # 0.15 초과 → 브레이크 아님
+    assert us >= p.neutral_us

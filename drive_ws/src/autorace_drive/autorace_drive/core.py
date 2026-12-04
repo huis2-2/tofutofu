@@ -43,6 +43,8 @@ class SpeedParams:
     max_forward_us: float = 1950.0
     brake_us: float = 1580.0     # 정지 명령 + 아직 움직이면 브레이크 (ESC 역방향 = 브레이크)
     brake_speed: float = 0.10    # 이 속도 이상일 때만 브레이크
+    brake_margin: float = 0.60   # 측정 속도가 목표보다 이만큼(m/s) 넘게 빠르면 감속용 브레이크 (0 = 끔)
+    brake_gain: float = 100.0    # 그 초과분 1 m/s 당 중립에서 내리는 µs (최대 neutral_us - brake_us)
     accel: float = 3.0           # 목표 속도 증가율 제한 m/s^2
     stop_speed: float = 0.02     # 목표가 이보다 작으면 정지
     open_loop: bool = False      # 엔코더 없을 때 피드포워드만
@@ -78,6 +80,12 @@ class SpeedPID:
             self.reset()
             return min(p.max_forward_us, ff)
         err = target - measured
+        if p.brake_margin > 0.0 and err < -p.brake_margin:
+            # 목표가 갑자기 낮아졌는데(서행 선·코너) 중립 + 마찰로만 줄이면 선을 한참 지나서야 느려진다 → 브레이크
+            self.i = 0.0
+            self.prev_err = err
+            depth = min(p.neutral_us - p.brake_us, p.brake_gain * (-err - p.brake_margin) + 20.0)
+            return p.neutral_us - depth
         d = (err - self.prev_err) / dt if dt > 0 else 0.0
         self.prev_err = err
         self.i = max(-p.i_limit, min(p.i_limit, self.i + p.ki * err * dt))

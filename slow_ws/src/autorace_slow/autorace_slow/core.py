@@ -48,6 +48,8 @@ class SlowMission:
         self.match_window = match_window
         self.arm_distance = arm_distance
         self.until_line_min = until_line_min
+        self.until_line_max = until_line_max
+        self.free_pending = False   # NO SPEED LIMIT 표지를 봤다 → 다음 흰 선을 넘을 때 서행 끝 (표지가 선보다 멀리서 먼저 보임)
         self.handoff_max = handoff_max
         self.handoff_stop = handoff_stop
         self.min_measure = min_measure
@@ -98,6 +100,7 @@ class SlowMission:
 
     def _start(self, s, v_lane, v_meas, stage, reason, done):
         self.state = SLOW
+        self.free_pending = False
         self.trigger_s = s
         self.trigger_stage = stage
         self.v_entry = v_meas if v_meas > 0.05 else v_lane
@@ -133,8 +136,10 @@ class SlowMission:
     def on_free_sign(self):
         """확인된 no_speed_limit 표지는 첫 서행만 해제한다."""
         if self.state in (ARMED, SLOW) and self.zone_count == 0:
-            if self.state == ARMED or self.mode == 'line':
+            if self.state == ARMED:
                 self._end('free_sign')
+            elif self.mode == 'line':
+                self.free_pending = True   # 표지는 선보다 먼저 보인다. 선을 넘을 때까지 서행 유지
 
     def on_crosswalk(self, done):
         """첫 서행 해제 단서를 놓쳤으면 횡단보도 완료를 새 종료 조건으로 쓴다."""
@@ -182,8 +187,11 @@ class SlowMission:
         # SLOW
         run = s - self.trigger_s
         if self.mode == 'line':
-            if self.crossed is not None and run >= self.until_line_min:
+            if self.crossed is not None and (run >= self.until_line_min or self.free_pending):
                 self._end('next_line')
+                return None
+            if self.free_pending and run >= self.until_line_max:
+                self._end('free_sign')   # 선을 끝내 못 봤어도 표지를 봤고 충분히 왔으면 끝
                 return None
         else:
             if self._mission_done(done):

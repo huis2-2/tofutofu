@@ -24,7 +24,7 @@ encoder_node:
     neutral_us: 1680            # (use_count: false 일 때만) 방향 = /drive/throttle_us 가 이보다 크면 전진, 작으면 후진
     switch_stop_time: 0.1       # 바퀴가 이 시간 이상 멈춰 있을 때만 방향 전환 (주행 중 1680 아래 = 브레이크)
     stop_timeout: 0.3
-    speed_filter_tau: 0.05
+    speed_filter_tau: 0.2       # 0.05 → 0.2: count 1개 = ±0.2 m/s 노이즈가 속도 PID 를 흔들어 가다 서다 함 (12-04 bag 212056)
 
 sllidar_node:
   ros__parameters:
