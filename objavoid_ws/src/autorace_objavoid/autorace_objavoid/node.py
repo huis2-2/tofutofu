@@ -127,7 +127,7 @@ class ObjAvoidNode(Node):
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
         self.create_subscription(AckermannDriveStamped, '/drive/cmd',
                                  lambda m: setattr(self, 'steer', m.drive.steering_angle), 10)
-        self.create_subscription(Int8, '/yolo/LR_sign', self.on_fork, 10)
+        # self.create_subscription(Int8, '/yolo/LR_sign', self.on_fork, 10)
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.create_subscription(Bool, '/cone/active', lambda m: setattr(self, 'cone_active', m.data), 10)
         self.create_timer(1.0 / rate, self.tick)
@@ -165,12 +165,32 @@ class ObjAvoidNode(Node):
             self.on_target(msg)
 
     def on_dets(self, msg):
+        self.fork_vote(msg.data)
         if self.ground is None:
             return
         self.cam_obs = boxes_to_footprints(msg.data, self.obstacle_idx, self.ground.width,
                                            self.ground.height, self.ground, self.cam_conf,
                                            self.cam_max_range)
         self.cam_t = time.monotonic()
+
+    def fork_vote(self, data):
+        if not (self.stage < 0 or self.stage in self.fork_stages) or getattr(self, 'fork_locked', False):
+            return
+        best, best_h = 0, 0.0
+        for c, conf, x1, y1, x2, y2 in np.asarray(data, np.float64).reshape(-1, 6):
+            side = 1 if round(c) == 1 else (-1 if round(c) == 2 else 0)
+            if side and (y2 - y1) * 480 > best_h:
+                best, best_h = side, (y2 - y1) * 480
+        if not best or best_h < 30:
+            return
+        self.votes = (getattr(self, 'votes', []) + [best])[-5:]
+        for side in (1, -1):
+            if self.votes.count(side) >= 4:
+                if self.core.fork_side != side:
+                    self.get_logger().info(f'갈림길 확정 {"A(왼쪽)" if side > 0 else "B(오른쪽)"} ({best_h:.0f} px)')
+                self.core.on_fork(side, self.s)
+                if best_h >= 45:
+                    self.fork_locked = True
 
     def on_scan(self, msg):
         self.pts = scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar)
@@ -210,7 +230,10 @@ class ObjAvoidNode(Node):
         if active:
             self._diag(v, v_lane, lane_ok, now)
         if not active:
-            return
+            if lane_ok and self.stage in self.stages and v_lane > 0.4:
+                v = 0.4
+            else:
+                return
         m = AckermannDriveStamped()
         m.header.stamp = self.get_clock().now().to_msg()
         m.header.frame_id = 'base_link'
