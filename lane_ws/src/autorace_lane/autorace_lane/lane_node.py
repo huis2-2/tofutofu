@@ -132,6 +132,9 @@ class LaneNode(Node):
 
         offset = self.offset if time.monotonic() - self.offset_t < self.offset_timeout else 0.0
         res = self.est.update(xy, cls, self.bias, offset)
+        if res.flip_rejected:
+            self.get_logger().warn('한쪽 선 횡오차 급변 → 반대편 선으로 잘못 잡은 것으로 보고 이 프레임 버림',
+                                   throttle_duration_sec=1.0)
 
         path = Path()
         path.header.stamp = msg.header.stamp

@@ -159,3 +159,45 @@ def test_curve_hug_moves_to_outside():
     assert 0.05 < curve_hug(right_curve, p) <= p.hug_max      # 오른쪽 커브 → 왼쪽(+)으로
     assert -p.hug_max <= curve_hug(left_curve, p) < -0.05     # 왼쪽 커브 → 오른쪽(-)으로
     assert curve_hug(straight, p) == 0.0
+
+
+def _line_points(y, cls=YELLOW):
+    xs = np.repeat(np.arange(0.33, 1.15, 0.01), 3)
+    ys = y + np.tile([-0.005, 0.0, 0.005], len(xs) // 3)
+    return np.column_stack([xs, ys]), np.full(len(xs), cls, np.uint8)
+
+
+def test_single_line_flip_rejected():
+    # 커브 안쪽(오른쪽) 선을 다음 프레임에 왼쪽 선으로 잘못 잡으면 경로가 차선 폭만큼 넘어간다 → 버림
+    est = LaneEstimator(LaneParams())
+    xy, cls = _line_points(0.05)
+    est.prev_lat = 0.05 + 0.25                    # 직전: 이 선이 오른쪽 선 → 횡오차 +0.30
+    est.prev_left = np.array([0.0, 0.0, 0.05])    # 추적 상태가 꼬여 같은 선을 왼쪽으로 잡게 됨
+    est.prev_right = np.array([0.0, 0.0, -0.45])
+    res = est.update(xy, cls)
+    assert res.flip_rejected and not res.valid
+    assert np.allclose(est.prev_left, [0.0, 0.0, 0.05])     # 추적 상태는 그대로
+    # 계속 같은 상태면 lost 로 쌓이다가 reset → 다시 잡음
+    for _ in range(16):
+        res = est.update(xy, cls)
+    res = est.update(xy, cls)
+    assert res.valid and not res.flip_rejected
+
+
+def test_flip_check_skips_lane_change_and_two_lines():
+    est = LaneEstimator(LaneParams())
+    xy, cls = _line_points(0.25)
+    est.prev_left = np.array([0.0, 0.0, 0.25])
+    est.prev_right = np.array([0.0, 0.0, -0.25])
+    res = est.update(xy, cls)
+    assert res.valid and abs(res.lateral_error) < 0.03
+    est.lane_change(1)                            # 왼쪽 차선으로: 같은 선이 이제 오른쪽 선 → 횡오차 +0.5 가 정상
+    res = est.update(xy, cls)
+    assert res.valid and not res.flip_rejected and res.lateral_error > 0.4
+    # 양쪽 선이 다 보이면 검사 안 함
+    est = LaneEstimator(LaneParams())
+    est.prev_lat = 0.4
+    a, ca = _line_points(0.25)
+    b, cb = _line_points(-0.25)
+    res = est.update(np.vstack([a, b]), np.concatenate([ca, cb]))
+    assert res.valid and abs(res.lateral_error) < 0.03

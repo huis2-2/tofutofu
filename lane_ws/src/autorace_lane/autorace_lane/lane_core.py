@@ -52,6 +52,9 @@ class LaneParams:
     hug_gain: float = 0.10       # 곡률 1 당 이동 (m)
     hug_max: float = 0.10        # 최대 이동 (m). 차선폭 0.5 에서 차가 선을 밟지 않을 만큼
     hug_filter: float = 0.3      # 0~1, 프레임마다 목표로 다가가는 비율 (갑자기 튀지 않게)
+    # 한쪽 선만 보일 때 횡오차가 한 프레임에 (차선 폭 × 이 값)보다 크게 튀면 그 프레임은 버림 (valid = 0).
+    # 커브에서 안쪽 선을 반대편 선으로 잘못 잡으면 경로가 차선 밖으로 넘어가 탈선한다 (12-04 bag). 0 = 끔
+    flip_jump_ratio: float = 0.5
 
 
 @dataclass
@@ -79,6 +82,7 @@ class LaneResult:
     diamond: float = -1.0
     zigzag: int = 0
     width: float = 0.50
+    flip_rejected: bool = False  # 한쪽 선 횡오차 급변으로 이번 프레임을 버림
 
     def target_array(self, bias):
         t = [0.0] * TARGET_LEN
@@ -135,6 +139,7 @@ class LaneEstimator:
         self.width = self.p.lane_width
         self.lost_frames = 0
         self.hug = 0.0
+        self.prev_lat = None         # 마지막으로 받아들인 프레임의 횡오차 (hug·offset 전)
 
     # ----- 상태 조작 -----
     def lane_change(self, direction):
@@ -150,10 +155,12 @@ class LaneEstimator:
                 _shift_poly(self.prev_left, -w))
             self.prev_left = base
             self.prev_right = _shift_poly(base, -w)
+        self.prev_lat = None         # 차선 변경은 횡오차가 차선 폭만큼 바뀌는 게 정상 → 급변 검사 건너뜀
 
     def reset(self):
         self.prev_left = None
         self.prev_right = None
+        self.prev_lat = None
 
     # ----- 추적 -----
     def _track(self, pts, cls, prev, y0, other_poly=None):
@@ -283,6 +290,10 @@ class LaneEstimator:
         else:
             path = None
 
+        if path is not None and self._flip_jump(path, left, right):
+            res.flip_rejected = True
+            path = None              # 이전 추적 상태는 그대로 두고 이번 프레임만 버림
+
         if path is None:
             self.lost_frames += 1
             if self.lost_frames > 15:
@@ -300,6 +311,7 @@ class LaneEstimator:
             d1 = np.polyval(np.polyder(cpoly), xr)
             d2 = np.polyval(np.polyder(cpoly, 2), xr)
             res.lateral_error = float(np.polyval(cpoly, xr))
+            self.prev_lat = res.lateral_error
             res.heading = float(math.atan(d1))
             res.curvature = float(d2 / (1.0 + d1 * d1) ** 1.5)
 
@@ -313,6 +325,16 @@ class LaneEstimator:
             res.path = res.path + np.array([0.0, offset])
             res.lateral_error += offset
         return res
+
+    def _flip_jump(self, path, left, right):
+        """한쪽 선만 보이는데 횡오차가 직전보다 차선 폭의 flip_jump_ratio 배 넘게 바뀌었으면 True."""
+        p = self.p
+        if p.flip_jump_ratio <= 0 or self.prev_lat is None:
+            return False
+        if (left.poly is None) == (right.poly is None):
+            return False
+        lat = float(np.polyval(np.polyfit(path[:, 0], path[:, 1], 2), p.x_ref))
+        return abs(lat - self.prev_lat) > p.flip_jump_ratio * self.width
 
     def _features(self, xy, cls, res):
         """앞바퀴 → 특징 가장 가까운 가장자리 거리 (m). 없으면 -1."""

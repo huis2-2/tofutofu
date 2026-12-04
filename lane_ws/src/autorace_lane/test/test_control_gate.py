@@ -150,3 +150,47 @@ def test_map_hint_speed_cap_and_lost_follow():
     assert on[-1][2] < -0.2                               # 오른쪽으로 꺾음
     assert max(f[0] for f in on) < 0.5                    # lost_dist 까지만
     assert follow[-1][1] == 0.0                           # 그 뒤 예전처럼 정지
+
+
+def test_curvature_floor_skips_when_pp_opposite():
+    # 12-04 bag: 우커브 진입에서 PP 는 왼쪽(+)을 원하는데 ff 가 오른쪽으로 덮어써 안쪽 선으로 파고들었다
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, curvature_floor
+    p = ControlParams(curv_ff=0.8, curv_ff_x=0.3)
+    xs = np.linspace(0.4, 1.0, 16)
+    R = 0.7
+    right = np.column_stack([xs, -(R - np.sqrt(R * R - (xs - 0.4) ** 2))])
+    assert curvature_floor(0.15, right, p) == (0.15, 0.0)     # PP 반대 방향 → 그대로
+    want, ff = curvature_floor(0.01, right, p)                 # 잡음 수준(tol 이하)이면 ff 사용
+    assert ff < -0.2 and want == ff
+
+
+def test_curvature_floor_caps_curvature():
+    import math
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, curvature_floor
+    p = ControlParams(curv_ff=0.8, curv_ff_x=0.3, curv_ff_kmax=2.0)
+    R = 0.15                                                   # 엉터리로 급한 경로 (곡률 6.7)
+    th = np.linspace(0.0, 1.4, 16)
+    path = np.column_stack([0.35 + R * np.sin(th), -R * (1 - np.cos(th))])
+    p.curv_ff_span = 0.1
+    _, ff = curvature_floor(-0.05, path, p)
+    assert math.isclose(ff, -0.8 * math.atan(0.26 * 2.0), rel_tol=1e-6)
+
+
+def test_local_curvature_ignores_far_curve():
+    # 직선 0.4 m 뒤에 R0.6 커브: 앞부분은 직선이라 곡률 ~0 이어야 한다 (2차식 재피팅은 -0.9 정도로 번짐)
+    import math
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, path_curvature_ahead
+    p = ControlParams(curv_ff_x=0.3)
+    xs = list(np.arange(0.35, 0.75, 0.03))
+    ys = [-0.0] * len(xs)
+    for t in np.linspace(0.05, 1.0, 10):
+        xs.append(0.75 + 0.6 * math.sin(t))
+        ys.append(-0.6 * (1 - math.cos(t)))
+    path = np.column_stack([xs, ys])
+    assert abs(path_curvature_ahead(path, p)) < 0.1
+    th = np.linspace(0.0, 1.2, 20)
+    arc = np.column_stack([0.35 + 0.6 * np.sin(th), -0.6 * (1 - np.cos(th))])
+    assert math.isclose(path_curvature_ahead(arc, p), -1 / 0.6, rel_tol=0.02)

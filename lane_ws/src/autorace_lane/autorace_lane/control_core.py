@@ -19,10 +19,13 @@ class ControlParams:
     # pure pursuit 은 목표점 하나만 겨눠서, 바깥 선만 보이고 차가 경로 바깥에 있는 급커브에서 조향이 작게 나온다.
     # 더하지 않고 '최소값'으로만 써서, 경로 위에 잘 있을 때(PP ≈ 곡률 조향)는 두 배로 꺾지 않는다.
     curv_ff: float = 0.0
-    curv_ff_x: float = 0.5         # 경로 시작에서 이 거리(m) 안의 최대 곡률을 쓴다
+    curv_ff_x: float = 0.5         # 경로 시작에서 경로를 따라 이 거리(m) 구간의 국소 곡률을 쓴다
     curv_ff_min: float = 0.3       # 1/m. 이보다 완만한 곡률(R 3.3 m 이상)은 무시 (직선 잡음)
     curv_ff_inside: float = 0.10   # m. 경로 시작점이 커브 반대쪽으로 이만큼 넘으면(차가 확실히 안쪽) 끔
     curv_ff_span: float = 0.30     # m. 경로가 이보다 짧으면 곡률이 튀어서 안 씀
+    curv_ff_kmax: float = 2.0      # 1/m. 곡률 상한 (R0.5). 엉터리 곡률(12-04 bag 에서 6~9)로 끝까지 꺾지 않게. 0 = 상한 없음
+    curv_ff_pp_tol: float = 0.02   # rad. PP 가 이보다 크게 반대 방향을 원하면 ff 를 안 씀
+                                   #   (PP 가 왼쪽을 원한다 = 이미 우커브 안쪽으로 파고든 상태)
     # 횡오차 적분: 작은 조향각이 바퀴에 안 먹어서(서보·링크 유격) 한쪽으로 붙은 채 가는 것 보정
     lat_ki: float = 0.0            # rad / (m·s). 0 = 끔
     lat_i_max: float = 0.06        # rad. 적분 조향 최대
@@ -97,16 +100,30 @@ def pure_pursuit(path, speed, p: ControlParams):
 
 
 def path_curvature_ahead(path, p: ControlParams):
-    """경로 앞부분(시작 ~ +curv_ff_x)의 부호 있는 최대 곡률 (1/m, + 왼쪽). 2차 피팅이라 잡음이 적다."""
+    """경로 앞부분의 부호 있는 국소 곡률 (1/m, + 왼쪽).
+
+    경로 전체를 2차식으로 다시 맞추면 '직선 다음 급커브' 모양에서 먼 커브의 곡률이 가까운 직선까지 번진다
+    (직선 위인데 R1.1 커브로 나옴). 그래서 경로 시작점부터 경로를 따라 curv_ff_x 만큼의 구간만 보고,
+    시작·중간·끝 세 점을 지나는 원의 곡률을 쓴다."""
     if path is None or len(path) < 3:
         return 0.0
-    poly = np.polyfit(path[:, 0], path[:, 1], 2)
-    xs = path[:, 0]
-    xs = xs[xs <= xs[0] + p.curv_ff_x]
-    d1 = np.polyval(np.polyder(poly), xs)
-    d2 = np.polyval(np.polyder(poly, 2), xs)
-    k = d2 / (1.0 + d1 * d1) ** 1.5
-    return float(k[np.argmax(np.abs(k))])
+    seg = np.hypot(*np.diff(path, axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    span = min(max(p.curv_ff_x, 0.15), s[-1])
+    if span < 0.1:
+        return 0.0
+
+    def at(a):
+        j = min(max(int(np.searchsorted(s, a)), 1), len(path) - 1)
+        t = (a - s[j - 1]) / max(1e-9, s[j] - s[j - 1])
+        return path[j - 1] + t * (path[j] - path[j - 1])
+
+    a, b, c = path[0], at(0.5 * span), at(span)
+    ab, bc, ca = b - a, c - b, a - c
+    den = np.linalg.norm(ab) * np.linalg.norm(bc) * np.linalg.norm(ca)
+    if den < 1e-9:
+        return 0.0
+    return float(2.0 * (ab[0] * bc[1] - ab[1] * bc[0]) / den)
 
 
 def curvature_floor(want, path, p: ControlParams):
@@ -117,6 +134,12 @@ def curvature_floor(want, path, p: ControlParams):
         return want, 0.0
     k = path_curvature_ahead(path, p)
     if abs(k) < p.curv_ff_min:
+        return want, 0.0
+    if p.curv_ff_kmax > 0:
+        k = float(np.clip(k, -p.curv_ff_kmax, p.curv_ff_kmax))
+    # PP 가 커브 반대쪽으로 꺾으려 하면 차가 이미 커브 안쪽을 향하고 있다 → 덮어쓰지 않는다
+    # (12-04 bag: PP +0.03~+0.26 인데 ff 가 -0.2 로 덮어써서 우커브 안쪽 선으로 파고듦)
+    if want * k < 0 and abs(want) > p.curv_ff_pp_tol:
         return want, 0.0
     # 차가 이미 커브 안쪽에 있으면(경로 시작점이 커브 반대쪽) 쓰지 않는다 → PP 가 되돌리게 둔다
     y0 = float(path[0, 1])
