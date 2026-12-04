@@ -100,6 +100,11 @@ class LaneNode(Node):
         if self.stage >= 0 and self.stage not in self.fork_stages:
             return  # 갈림길 구간 밖의 A/B 오검출 무시
         b = 1 if msg.data > 0 else -1
+        if self.bias and b != self.bias:
+            self.flip_n = getattr(self, 'flip_n', 0) + 1
+            if self.flip_n < 5:
+                return
+        self.flip_n = 0
         if b != self.bias:
             self.get_logger().info(f'갈림길 표지: {"A(왼쪽)" if b > 0 else "B(오른쪽)"}')
         self.bias = b

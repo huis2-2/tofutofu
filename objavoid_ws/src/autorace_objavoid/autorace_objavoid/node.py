@@ -181,7 +181,7 @@ class ObjAvoidNode(Node):
             side = 1 if round(c) == 1 else (-1 if round(c) == 2 else 0)
             if side and (y2 - y1) * 480 > best_h:
                 best, best_h = side, (y2 - y1) * 480
-        if not best or best_h < 30:
+        if not best or best_h < 15:
             return
         self.votes = (getattr(self, 'votes', []) + [best])[-5:]
         for side in (1, -1):
@@ -189,7 +189,7 @@ class ObjAvoidNode(Node):
                 if self.core.fork_side != side:
                     self.get_logger().info(f'갈림길 확정 {"A(왼쪽)" if side > 0 else "B(오른쪽)"} ({best_h:.0f} px)')
                 self.core.on_fork(side, self.s)
-                if best_h >= 45:
+                if best_h >= 30:
                     self.fork_locked = True
 
     def on_scan(self, msg):

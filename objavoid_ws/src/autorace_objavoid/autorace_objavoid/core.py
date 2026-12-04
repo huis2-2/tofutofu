@@ -124,7 +124,7 @@ class ObstacleMap:
     def add(self, footprints):
         for x, y0, y1 in np.asarray(footprints, np.float64).reshape(-1, 3):
             wx, wy = self._to_world(x, 0.5 * (y0 + y1))
-            half = 0.5 * (y1 - y0)
+            half = min(0.5 * (y1 - y0), 0.18)   # 실측 박스 가로 30 cm → 반폭 0.15 (+여유)
             best, bd = None, self.assoc_dist
             for o in self.obs:
                 d = math.hypot(o[0] - wx, o[1] - wy)
@@ -145,7 +145,7 @@ class ObstacleMap:
         keep, out = [], []
         for o in self.obs:
             vx, vy = self._to_vehicle(o[0], o[1], heading)
-            angle = o[5] - heading
+            angle = 0.0   # 박스는 차선과 나란하다고 봄 (조향 적분 오차로 돌아가 내 차선을 침범하지 않게)
             c, s = math.cos(angle), math.sin(angle)
             dx, dy = self.box_depth * c, self.box_depth * s
             half_x, half_y = abs(s) * o[2], abs(c) * o[2]

@@ -258,6 +258,8 @@ class LaneEstimator:
             else:
                 self.width = 0.9 * self.width + 0.1 * float(np.clip(
                     gap, 0.8 * p.lane_width, 1.2 * p.lane_width))
+        elif left.poly is not None or right.poly is not None:
+            self.width += 0.05 * (p.lane_width - self.width)
 
         # 갈림길: 지시 방향 경계만 사용
         if bias > 0 and left.poly is not None:
@@ -302,8 +304,8 @@ class LaneEstimator:
         else:
             self.lost_frames = 0
             # 추적 상태 갱신 (없는 쪽은 반대편에서 추정)
-            self.prev_left = left.poly if left.poly is not None else _shift_poly(right.poly, self.width)
-            self.prev_right = right.poly if right.poly is not None else _shift_poly(left.poly, -self.width)
+            self.prev_left = left.poly if left.poly is not None else _shift_poly(right.poly, p.lane_width)
+            self.prev_right = right.poly if right.poly is not None else _shift_poly(left.poly, -p.lane_width)
             res.valid = True
             res.path = path
             cpoly = np.polyfit(path[:, 0], path[:, 1], 2)
