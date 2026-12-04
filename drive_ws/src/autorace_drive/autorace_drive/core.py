@@ -34,8 +34,8 @@ def steer_ratio(us, p: SteerParams):
 @dataclass
 class SpeedParams:
     neutral_us: float = 1680.0   # 실측 정지
-    deadband_us: float = 85.0    # 실측: 1765 부터 바퀴가 돎
-    kff: float = 120.0           # µs per m/s (피드포워드, 실측)
+    deadband_us: float = 40.0    # 피드포워드 시작점 (정지 마찰로는 1765 부터 돌지만, 굴러가는 중엔 1745 µs ≈ 0.4 m/s)
+    kff: float = 70.0            # µs per m/s (피드포워드). 12-04 bag 162051·164418·170619 정속 구간에서 맞춤
     kp: float = 80.0
     ki: float = 120.0
     kd: float = 0.0
@@ -45,6 +45,12 @@ class SpeedParams:
     brake_speed: float = 0.10    # 이 속도 이상일 때만 브레이크
     brake_margin: float = 0.60   # 측정 속도가 목표보다 이만큼(m/s) 넘게 빠르면 감속용 브레이크 (0 = 끔)
     brake_gain: float = 100.0    # 그 초과분 1 m/s 당 중립에서 내리는 µs (최대 neutral_us - brake_us)
+    # 감속 브레이크: 목표가 한 번에 decel_step 이상 떨어졌는데(서행 시작·커브 감속) 측정 속도가 목표보다
+    # decel_trigger 넘게 빠르면, 목표 + decel_release 까지 내려올 때까지 브레이크 (0 = 끔).
+    # brake_margin(0.6) 만으로는 1.0 → 0.45 m/s 를 중립·마찰로만 줄여 2 초 / 1.6 m 걸림 (12-04 bag 164418)
+    decel_step: float = 0.15
+    decel_trigger: float = 0.30
+    decel_release: float = 0.15
     accel: float = 3.0           # 목표 속도 증가율 제한 m/s^2
     stop_speed: float = 0.02     # 목표가 이보다 작으면 정지
     open_loop: bool = False      # 엔코더 없을 때 피드포워드만
@@ -57,6 +63,7 @@ class SpeedPID:
         self.i = 0.0
         self.prev_err = 0.0
         self.target = 0.0
+        self.decel = False           # 감속 브레이크 중
 
     def reset(self):
         self.i = 0.0
@@ -67,11 +74,13 @@ class SpeedPID:
         # 이 차는 앞으로만 간다 (target >= 0). 엔코더 속도 부호가 틀려도(후진으로 읽어도)
         # 크기만 보면 실제 속도와 같다 → 음수 속도를 보고 ESC 를 최대로 올리는 폭주 방지
         measured = abs(measured)
+        prev_target = self.target
         if target > self.target:
             target = min(target, self.target + p.accel * dt)
         self.target = target
         if target < p.stop_speed:
             self.reset()
+            self.decel = False
             if encoder_ok and measured > p.brake_speed:
                 return p.brake_us
             return p.neutral_us
@@ -80,6 +89,16 @@ class SpeedPID:
             self.reset()
             return min(p.max_forward_us, ff)
         err = target - measured
+        if p.decel_trigger > 0.0:
+            if prev_target - target >= p.decel_step and -err > p.decel_trigger:
+                self.decel = True
+            if self.decel and -err <= p.decel_release:
+                self.decel = False
+            if self.decel:
+                self.i = 0.0
+                self.prev_err = err
+                depth = min(p.neutral_us - p.brake_us, p.brake_gain * (-err - p.decel_release) + 20.0)
+                return p.neutral_us - depth
         if p.brake_margin > 0.0 and err < -p.brake_margin:
             # 목표가 갑자기 낮아졌는데(서행 선·코너) 중립 + 마찰로만 줄이면 선을 한참 지나서야 느려진다 → 브레이크
             self.i = 0.0

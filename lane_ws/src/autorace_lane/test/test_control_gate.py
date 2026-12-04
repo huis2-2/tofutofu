@@ -194,3 +194,42 @@ def test_local_curvature_ignores_far_curve():
     th = np.linspace(0.0, 1.2, 20)
     arc = np.column_stack([0.35 + 0.6 * np.sin(th), -0.6 * (1 - np.cos(th))])
     assert math.isclose(path_curvature_ahead(arc, p), -1 / 0.6, rel_tol=0.02)
+
+
+def _right_curve_with_left_bulge():
+    # 12-04 bag 164418 34.3 s 처럼: 시작점이 왼쪽(+0.14)에 있고 왼쪽을 향하다가 오른쪽으로 휘는 경로
+    import numpy as np
+    xs = np.linspace(0.33, 0.98, 16)
+    R = 1.2
+    return np.column_stack([xs, 0.14 - (R - np.sqrt(R * R - (xs - 0.33) ** 2))])
+
+
+def test_single_line_inside_threshold():
+    from autorace_lane.control_core import ControlParams, curvature_floor
+    path = _right_curve_with_left_bulge()
+    p = ControlParams(curv_ff=1.0, curv_ff_x=0.3, curv_ff_inside=0.06, curv_ff_inside_single=0.20,
+                      curv_ff_pp_tol=0.08)
+    assert curvature_floor(0.05, path, p, single=False) == (0.05, 0.0)   # 양쪽 선: 기존처럼 '안쪽' → 끔
+    want, ff = curvature_floor(0.05, path, p, single=True)              # 한쪽 선: 0.14 < 0.20 → ff 사용
+    assert ff < -0.1 and want == ff
+
+
+def test_no_counter_steer_before_curve():
+    # PP 가 왼쪽을 겨눠도 앞에 우커브가 보이면 왼쪽으로는 안 꺾음
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    path = _right_curve_with_left_bulge()
+    p = ControlParams(curv_ff=0.0, curv_ff_x=0.3, steer_filter=1.0, accel=100.0)
+    c = LaneController(p)
+    _, steer, info = c.step(0.0, 0.03, True, path, 0.3, 1.0, lat=0.14)
+    assert info['pp'] > 0.02 and steer == 0.0
+    p.curv_block_counter = 0.0
+    c = LaneController(p)
+    _, steer, _ = c.step(0.0, 0.03, True, path, 0.3, 1.0, lat=0.14)
+    assert steer > 0.02
+    # 직선이면 묶지 않음
+    straight = np.column_stack([np.linspace(0.33, 0.98, 16), np.linspace(0.1, 0.15, 16)])
+    p.curv_block_counter = 1.0
+    c = LaneController(p)
+    _, steer, _ = c.step(0.0, 0.03, True, straight, 0.1, 1.0, lat=0.1)
+    assert steer > 0.02

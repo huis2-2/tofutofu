@@ -24,6 +24,9 @@ class ControlParams:
     curv_ff_inside: float = 0.10   # m. 경로 시작점이 커브 반대쪽으로 이만큼 넘으면(차가 확실히 안쪽) 끔
     curv_ff_span: float = 0.30     # m. 경로가 이보다 짧으면 곡률이 튀어서 안 씀
     curv_ff_kmax: float = 2.0      # 1/m. 곡률 상한 (R0.5). 엉터리 곡률(12-04 bag 에서 6~9)로 끝까지 꺾지 않게. 0 = 상한 없음
+    curv_ff_inside_single: float = 0.20  # m. 한쪽 선만 보일 때의 curv_ff_inside. 한쪽 선 2차식 경로는 커브 직전에
+                                         #   시작점이 커브 반대쪽으로 9~16 cm 밀려 보여서 '이미 안쪽'으로 잘못 판정됨 (12-04 bag 164418)
+    curv_block_counter: float = 1.0      # 1 = 앞에 커브가 보이면(|곡률| >= curv_ff_min) 커브 반대쪽으로는 안 꺾고 0 으로 묶음. 0 = 끔
     curv_ff_pp_tol: float = 0.02   # rad. PP 가 이보다 크게 반대 방향을 원하면 ff 를 안 씀
                                    #   (PP 가 왼쪽을 원한다 = 이미 우커브 안쪽으로 파고든 상태)
     # 횡오차 적분: 작은 조향각이 바퀴에 안 먹어서(서보·링크 유격) 한쪽으로 붙은 채 가는 것 보정
@@ -126,24 +129,34 @@ def path_curvature_ahead(path, p: ControlParams):
     return float(2.0 * (ab[0] * bc[1] - ab[1] * bc[0]) / den)
 
 
-def curvature_floor(want, path, p: ControlParams):
-    """pure pursuit 조향(want)이 경로 곡률이 요구하는 조향보다 작으면 그만큼으로 키운다."""
-    if p.curv_ff <= 0:
-        return want, 0.0
-    if path[-1, 0] - path[0, 0] < p.curv_ff_span:
-        return want, 0.0
+def curve_ahead(path, p: ControlParams):
+    """앞쪽 국소 곡률 (1/m, + 왼쪽). 경로가 짧거나 곡률이 curv_ff_min 보다 완만하면 0 (커브 아님)."""
+    if path is None or len(path) < 3 or path[-1, 0] - path[0, 0] < p.curv_ff_span:
+        return 0.0
     k = path_curvature_ahead(path, p)
     if abs(k) < p.curv_ff_min:
-        return want, 0.0
+        return 0.0
     if p.curv_ff_kmax > 0:
         k = float(np.clip(k, -p.curv_ff_kmax, p.curv_ff_kmax))
+    return k
+
+
+def curvature_floor(want, path, p: ControlParams, single=False):
+    """pure pursuit 조향(want)이 경로 곡률이 요구하는 조향보다 작으면 그만큼으로 키운다.
+    single: 한쪽 선만 보임 → '이미 안쪽' 판정 기준을 curv_ff_inside_single 로."""
+    if p.curv_ff <= 0:
+        return want, 0.0
+    k = curve_ahead(path, p)
+    if k == 0.0:
+        return want, 0.0
     # PP 가 커브 반대쪽으로 꺾으려 하면 차가 이미 커브 안쪽을 향하고 있다 → 덮어쓰지 않는다
     # (12-04 bag: PP +0.03~+0.26 인데 ff 가 -0.2 로 덮어써서 우커브 안쪽 선으로 파고듦)
     if want * k < 0 and abs(want) > p.curv_ff_pp_tol:
         return want, 0.0
     # 차가 이미 커브 안쪽에 있으면(경로 시작점이 커브 반대쪽) 쓰지 않는다 → PP 가 되돌리게 둔다
     y0 = float(path[0, 1])
-    if y0 * k < 0 and abs(y0) > p.curv_ff_inside:
+    inside = p.curv_ff_inside_single if single else p.curv_ff_inside
+    if y0 * k < 0 and abs(y0) > inside:
         return want, 0.0
     ff = p.curv_ff * math.atan(p.wheelbase * k)
     return (min(want, ff) if ff < 0 else max(want, ff)), ff
@@ -230,7 +243,7 @@ class LaneController:
         return self.stable >= p.trust_frames
 
     def step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
-             hint=None, odo=None):
+             hint=None, odo=None, single=False):
         """lat: 횡오차 (m, /lane/target).
         hint: 지도 보조 (map_node /map/hint 를 dict 로, 없으면 None → 예전과 완전히 같음)
               {'speed_cap': m/s, 'lost_steer': rad, 'lost_speed': m/s (0 = 끔), 'lost_dist': m}
@@ -243,13 +256,19 @@ class LaneController:
             trusted = self._trust(lat, heading)
             want, target, ld = pure_pursuit(path, measured_speed, p)
             pp = want
-            want, ff = curvature_floor(want, path, p)
+            want, ff = curvature_floor(want, path, p, single)
             if p.lat_ki > 0 and lat is not None:
                 if abs(pp) < p.lat_i_steer and measured_speed > 0.2:
                     self.lat_i = float(np.clip(self.lat_i + p.lat_ki * lat * dt, -p.lat_i_max, p.lat_i_max))
                 elif abs(pp) >= p.lat_i_steer and p.lat_i_decay > 0:
                     self.lat_i *= max(0.0, 1.0 - p.lat_i_decay * dt)
                 want += self.lat_i
+            if p.curv_block_counter > 0:
+                # 앞에 커브가 보이는데 반대쪽으로 꺾으려 하면 0 으로 묶음 (커브 직전 2차식 착시로 PP 가 반대쪽을 겨눔.
+                # 12-04 bag 164418: 우커브 직전 0.45 초 왼쪽/직진 → 바깥 선 넘음)
+                kc = curve_ahead(path, p)
+                if want * kc < 0:
+                    want = 0.0
             lo, hi = steer_limits(p)
             delta = float(np.clip(want, lo, hi))
             self.steer += p.steer_filter * (delta - self.steer)

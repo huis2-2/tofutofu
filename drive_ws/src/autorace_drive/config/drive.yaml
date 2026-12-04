@@ -20,8 +20,10 @@ drive_node:
     trim_us: 0.0           # 직진이 한쪽으로 쏠리면 조정
     # 속도 PID (엔코더 /encoder/speed 필요)
     neutral_us: 1680.0     # 실측 정지
-    deadband_us: 85.0      # 실측 주행 시작 1765 - 정지 1680
-    kff: 100.0             # TODO(실측) µs per m/s. 재는 법: drive_ws/README.md 'kff 재기'
+    deadband_us: 40.0      # 피드포워드 = 1680 + 40 + 70 × 목표속도. 예전 85·100 은 0.45 m/s 에 1810 µs 를 줘서
+    kff: 70.0              #   늘 목표보다 0.5~0.6 m/s 빨랐음 (12-04 bag 164418: 명령 0.97 → 실제 1.6, 1.3 → 1.9).
+                           #   bag 162051·164418·170619 정속 구간: 브레이크 없이 1745 µs ≈ 0.4 m/s, 1790 µs 이면 1 m/s 근처까지 가속.
+                           #   모자라면 PID(kp·ki)가 채움. 정지에서 출발은 start_speed 가 1765 위로 올려 줌
     kp: 80.0
     ki: 120.0
     kd: 0.0
@@ -31,6 +33,10 @@ drive_node:
     brake_speed: 0.10
     brake_margin: 0.60     # 측정 속도가 목표보다 0.6 m/s 넘게 빠를 때만 감속용 브레이크 (0.3 은 평소 속도 오차·노이즈에도 걸려 가다 서다 함: 12-04 bag 110301 에서 47% 시간 브레이크). 0 = 끔
     brake_gain: 100.0      # 초과분 1 m/s 당 중립에서 내리는 µs (최대 neutral - brake_us = 100)
+    decel_step: 0.15       # 감속 브레이크: 목표가 한 번에 이만큼 이상 떨어졌고(서행 시작·커브 감속)
+    decel_trigger: 0.30    #   측정 속도가 목표보다 이만큼 넘게 빠르면
+    decel_release: 0.15    #   목표 + 이 값까지 내려올 때까지 브레이크. decel_trigger 0 = 끔
+                           #   (12-04 bag 164418: 서행 시작 후 1.7 → 0.5 m/s 에 2 초 / 1.6 m 걸림)
     accel: 1.5
     stop_speed: 0.02
     open_loop: false       # true: 엔코더 없이 피드포워드만 (PID 튜닝 전 시험)

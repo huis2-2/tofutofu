@@ -28,7 +28,7 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
 
 from .control_core import ControlParams, LaneController, SignGate
-from .lane_core import T_HEADING, T_LAT, T_VALID
+from .lane_core import T_HEADING, T_LAT, T_LEFT, T_RIGHT, T_VALID
 
 
 class ControllerNode(Node):
@@ -111,20 +111,21 @@ class ControllerNode(Node):
         valid = len(msg.data) > T_VALID and msg.data[T_VALID] > 0.5
         heading = msg.data[T_HEADING] if valid else 0.0
         lat = msg.data[T_LAT] if valid else None
-        self.publish(now, valid, heading, lat)
+        single = valid and len(msg.data) > T_RIGHT and (msg.data[T_LEFT] > 0.5) != (msg.data[T_RIGHT] > 0.5)
+        self.publish(now, valid, heading, lat, single)
 
     def watchdog(self):
         now = time.monotonic()
         if now - self.last_input > self.input_timeout:
             self.publish(now, False, 0.0)  # 마스크가 끊기면 정지 쪽으로
 
-    def publish(self, now, valid, heading, lat=None):
+    def publish(self, now, valid, heading, lat=None, single=False):
         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
         self.last_t = now
         boost = self.distance < self.boost_until or self.stage in self.boost_stages
         hint = self.current_hint(now)
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
-                                        heading, self.speed, boost, lat, hint, self.distance)
+                                        heading, self.speed, boost, lat, hint, self.distance, single)
         mode = 'lost' if info.get('map_lost_follow') else ('on' if hint is not None else None)
         if mode != self.map_mode:
             self.get_logger().info({'lost': '지도 보조: 차선 놓침 → 지도 곡률로 이어 감',
