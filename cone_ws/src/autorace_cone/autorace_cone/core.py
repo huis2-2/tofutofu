@@ -70,12 +70,18 @@ def fuse(cam, lidar, match_dist=0.15, use_lidar_only=True):
     return np.array(out) if out else np.zeros((0, 2))
 
 
-def split_fuse(cam, lidar, match_dist=0.15):
-    """YOLO 방향으로 확인된 LiDAR 군집만 새 콘으로 등록."""
+def split_fuse(cam, lidar, match_dist=0.15, cam_only=True):
+    """카메라(YOLO cone) 콘을 새 콘으로. 방향이 맞는 LiDAR 군집이 있으면 그 위치로 보정.
+
+    카메라 콘은 YOLO 가 콘이라고 본 것이라 종류는 믿을 만하다. 다만 위치는 박스 바닥점을 바닥에
+    투영한 값이라 멀수록·차가 흔들릴수록 틀어짐 → LiDAR 가 같은 방향에 잡히면 LiDAR 위치를 쓴다.
+    cam_only: LiDAR 에 안 잡힌 카메라 콘도 카메라 위치로 쓴다 (LiDAR 가 콘 높이를 못 잡을 때).
+    반환: (새 콘, 카메라와 안 맞은 LiDAR 군집 → 지도에 있는 콘 갱신에만)
+    """
     cam = np.asarray(cam, np.float64).reshape(-1, 2)
     lidar = np.asarray(lidar, np.float64).reshape(-1, 2)
 
-    # 뒷바퀴 중심 기준 카메라 설치 위치
+    # 뒷바퀴 중심 기준 카메라 설치 위치에서 본 방향으로 짝짓기 (카메라는 거리보다 방향이 정확)
     origin = np.array([0.33, 0.0])
     c = cam - origin
     l = lidar - origin
@@ -85,16 +91,20 @@ def split_fuse(cam, lidar, match_dist=0.15):
     err = np.abs((ca[:, None] - la[None, :] + np.pi) % (2*np.pi) - np.pi)
     valid = (c[:, 0] > 0)[:, None] & (l[:, 0] > 0)[None, :]
 
-    # 방향 차이 6도 이내
+    # 방향 차이 15도 이내, 서로 하나씩만 맞을 때 같은 콘
     eligible = valid & (err <= math.radians(15.0))
     used = np.zeros(len(lidar), dtype=bool)
+    out = []
 
     for i in range(len(cam)):
         js = np.flatnonzero(eligible[i])
         if len(js) == 1 and eligible[:, js[0]].sum() == 1:
             used[js[0]] = True
+            out.append(lidar[js[0]])
+        elif cam_only:
+            out.append(cam[i])
 
-    return lidar[used], lidar[~used]
+    return (np.array(out) if out else np.zeros((0, 2))), lidar[~used]
 
 
 class ConeMap:

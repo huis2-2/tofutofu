@@ -47,6 +47,8 @@ class ConeNode(Node):
         # true: 카메라와 안 맞은 LiDAR 군집으로 지도에 있는 콘 위치 갱신 (새 콘은 카메라로만 만든다)
         self.use_lidar_only = bool(d('use_lidar_only', True).value)
         self.use_camera = bool(d('use_camera', True).value)
+        # true: LiDAR 에 안 잡힌 카메라 콘도 카메라 위치로 새 콘 등록 (false = LiDAR 로 확인된 것만)
+        self.cam_only = bool(d('cam_only_cones', True).value)
         self.cluster_gap = float(d('cluster_gap', 0.08).value)
         self.max_size = float(d('max_cone_size', 0.18).value)
         self.match_dist = float(d('match_dist', 0.15).value)
@@ -176,7 +178,7 @@ class ConeNode(Node):
             n_cam = None   # 카메라 없이 시험할 때만 LiDAR 로 (경고는 시작할 때 한 번)
             cones, extra = lid, np.zeros((0, 2))
         else:
-            cones, extra = split_fuse(cam, lid, self.match_dist)
+            cones, extra = split_fuse(cam, lid, self.match_dist, self.cam_only)
             if not self.use_lidar_only:
                 extra = np.zeros((0, 2))
         self.cam_cones = np.zeros((0, 2))   # 같은 관측을 지도에 두 번 넣지 않게

@@ -128,8 +128,12 @@ def test_start_needs_camera_cone():
 def test_split_fuse():
     from autorace_cone.core import split_fuse
     cones, extra = split_fuse([[1.0, 0.3]], [[1.05, 0.28], [0.3, -0.25]])
-    assert np.allclose(cones, [[1.05, 0.28]])
+    assert np.allclose(cones, [[1.05, 0.28]])          # LiDAR 와 맞음 → LiDAR 위치
     assert np.allclose(extra, [[0.3, -0.25]])
+    cones, _ = split_fuse([[1.0, 0.3], [1.2, -0.3]], [[1.05, 0.28]])
+    assert np.allclose(cones, [[1.05, 0.28], [1.2, -0.3]])   # LiDAR 에 없는 카메라 콘도 씀
+    cones, _ = split_fuse([[1.2, -0.3]], np.zeros((0, 2)), cam_only=False)
+    assert len(cones) == 0
 
 
 def test_slows_without_path():
