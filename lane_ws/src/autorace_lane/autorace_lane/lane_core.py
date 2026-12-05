@@ -6,8 +6,11 @@
 1) 경계선 점 = yellow_line + dashed_line + zigzag_line
 2) 좌/우 경계를 앞쪽으로 bin 단위 추적 (sliding window). 시작 예상 위치는
    직전 프레임 다항식 (없으면 중심 ± 차선폭/2)
-3) 각 경계를 y = a x^2 + b x + c 로 피팅. 지그재그 쪽은 1차(직선)로 피팅 → 직진 헤딩 유지
-4) 중앙 경로: 양쪽 다 있으면 평균, 한쪽만 있으면 경계에서 법선 방향으로 차선폭/2
+3) 각 경계를 y = a x^2 + b x + c 로 피팅 (다음 프레임 추적용). 지그재그 쪽은 1차(직선) → 직진 헤딩 유지
+4) 중앙 경로 (path_from_points 1): 2차식 대신 칸마다 찾은 선 위치(점)를 부드럽게 이어서 만든다.
+   2차식은 '직선 다음 커브'를 곡률이 고르게 퍼진 곡선으로 만들어 커브 0.7 m 전부터 휘어 보인다.
+   양쪽 다 보이면 평균, 한쪽만 보이면 그 선에서 차선폭/2 만큼 옆 (두 경우가 이어지는 곳은 끊기지 않게 맞춤)
+   path_from_points 0 = 예전처럼 2차식끼리 평균 / 법선 방향으로 차선폭/2
 5) 갈림길 bias: +1(A) 왼쪽 경계만, -1(B) 오른쪽 경계만 사용
 6) 차선 변경 요청(+1 왼쪽 / -1 오른쪽): 추적 상태를 차선폭만큼 옮겨 옆 차선을 잡는다
 7) 특징 거리: 정지선/횡단보도/주차선/마름모의 앞바퀴 기준 거리
@@ -55,6 +58,9 @@ class LaneParams:
     # 한쪽 선만 보일 때 횡오차가 한 프레임에 (차선 폭 × 이 값)보다 크게 튀면 그 프레임은 버림 (valid = 0).
     # 커브에서 안쪽 선을 반대편 선으로 잘못 잡으면 경로가 차선 밖으로 넘어가 탈선한다 (12-04 bag). 0 = 끔
     flip_jump_ratio: float = 0.5
+    # 경로를 칸마다 찾은 점에서 만들기 (1) / 예전 2차식 (0)
+    path_from_points: float = 1.0
+    point_smooth: float = 0.15   # m. 점을 앞뒤 이 거리 안의 점들로 2차 피팅해 다듬음 (클수록 매끈, 커브 시작이 무뎌짐)
 
 
 @dataclass
@@ -65,6 +71,9 @@ class Side:
     x_near: float = 0.0          # 실제로 점을 찾은 가장 가까운 x
     dashed_ratio: float = 0.0
     zigzag: bool = False
+    px: np.ndarray = None        # 칸마다 찾은 선 위치 x (m)
+    py: np.ndarray = None        # 다듬은 y
+    pm: np.ndarray = None        # 다듬은 기울기 dy/dx
 
 
 @dataclass
@@ -122,6 +131,90 @@ def curve_hug(path, p):
     return -math.copysign(mag, k)
 
 
+def smooth_points(xs, ys, span, zigzag=False):
+    """칸 점들을 앞뒤 span 안의 점으로 국소 2차 피팅 → (다듬은 y, 기울기). 지그재그는 전체 직선."""
+    xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+    if zigzag or len(xs) < 3:
+        c = np.polyfit(xs, ys, 1) if len(xs) >= 2 else np.array([0.0, ys[0]])
+        return np.polyval(c, xs), np.full(len(xs), c[0])
+    yo, mo = np.empty(len(xs)), np.empty(len(xs))
+    for i, x in enumerate(xs):
+        sel = np.abs(xs - x) <= span + 1e-9
+        if sel.sum() < 3:
+            sel = np.argsort(np.abs(xs - x))[:3]
+        deg = 2 if np.ptp(xs[sel]) >= span else 1
+        c = np.polyfit(xs[sel] - x, ys[sel], deg)
+        yo[i], mo[i] = c[-1], c[-2]
+    return yo, mo
+
+
+def side_at(side, x, ext):
+    """다듬은 선 점에서 x 의 (y, 기울기, 유효). 점 범위 밖은 끝 기울기로 ext 까지만 직선 연장."""
+    px, py, pm = side.px, side.py, side.pm
+    y = np.interp(x, px, py)
+    m = np.interp(x, px, pm)
+    lo, hi = x < px[0], x > px[-1]
+    y = np.where(lo, py[0] + pm[0] * (x - px[0]), y)
+    y = np.where(hi, py[-1] + pm[-1] * (x - px[-1]), y)
+    ok = (x >= px[0] - ext - 1e-9) & (x <= px[-1] + ext + 1e-9)
+    return y, m, ok
+
+
+def _offset_on_grid(side, xs, sgn, half, ext):
+    """선 점을 법선 방향으로 half 만큼 옮긴 곡선을 xs 위에서 (y, 유효). sgn −1 = 왼쪽 선 → 오른쪽으로."""
+    y, m, ok = side_at(side, xs, ext)
+    n = np.sqrt(1.0 + m * m)
+    ox, oy = xs - sgn * m * half / n, y + sgn * half / n
+    ox, oy = ox[ok], oy[ok]
+    keep = np.concatenate([[True], np.diff(np.maximum.accumulate(ox)) > 1e-6]) if len(ox) else ok[:0]
+    ox, oy = ox[keep], oy[keep]                 # 급커브 안쪽으로 접히는 점은 버림
+    if len(ox) < 2:
+        return np.zeros_like(xs), np.zeros(len(xs), bool)
+    return np.interp(xs, ox, oy), (xs >= ox[0] - 1e-9) & (xs <= ox[-1] + 1e-9)
+
+
+def points_center(left, right, xs, half, ext):
+    """점 기반 중앙선 y(xs). 반환 (cy, ok)."""
+    est, oks, raw = [], [], []
+    for side, sgn in ((left, -1.0), (right, 1.0)):
+        if side.px is None:
+            continue
+        e, ok = _offset_on_grid(side, xs, sgn, half, ext)
+        est.append(e)
+        oks.append(ok)
+        raw.append(side_at(side, xs, ext))
+    if len(est) == 1:
+        return est[0], oks[0]
+    (yl, _, okl), (yr, _, okr) = raw
+    both = okl & okr
+    cy = np.where(both, 0.5 * (yl + yr), np.where(oks[0], est[0], est[1]))
+    ok = both | oks[0] | oks[1]
+    if both.any():
+        # 한쪽만 보이는 구간은 양쪽 평균과 맞닿는 곳에서 끊기지 않게 차이만큼 옮김
+        idx = np.nonzero(both)[0]
+        for k in (0, 1):
+            only = oks[k] & ~both & ~oks[1 - k]
+            for j in np.nonzero(only)[0]:
+                b = idx[np.argmin(np.abs(idx - j))]
+                if oks[k][b]:
+                    cy[j] = est[k][j] + (cy[b] - est[k][b])
+    return cy, ok
+
+
+def path_state(path, x_ref, span=0.25):
+    """경로의 x_ref 에서 (횡오차, 헤딩, 곡률). x_ref 앞뒤 span 안의 점만 2차 피팅 (없으면 가까운 5점)."""
+    d = np.abs(path[:, 0] - x_ref)
+    sel = d <= span
+    if sel.sum() < 4:
+        sel = np.argsort(d)[:min(5, len(path))]
+    pts = path[sel]
+    deg = 2 if len(pts) >= 4 and np.ptp(pts[:, 0]) > 0.1 else 1
+    c = np.polyfit(pts[:, 0], pts[:, 1], deg)
+    d1 = np.polyval(np.polyder(c), x_ref)
+    d2 = np.polyval(np.polyder(c, 2), x_ref) if deg == 2 else 0.0
+    return float(np.polyval(c, x_ref)), float(math.atan(d1)), float(d2 / (1.0 + d1 * d1) ** 1.5)
+
+
 def _shift_poly(poly, dy):
     if poly is None:
         return None
@@ -139,7 +232,8 @@ class LaneEstimator:
         self.width = self.p.lane_width
         self.lost_frames = 0
         self.hug = 0.0
-        self.prev_lat = None         # 마지막으로 받아들인 프레임의 횡오차 (hug·offset 전)
+        self.prev_lat = None         # 급변 검사 기준 횡오차 (hug·offset 전). 양쪽 선이 보였거나 변화가 작았던
+                                     #   프레임에서만 갱신 → 문턱 바로 아래로 두 번 나눠 뛰는 오인을 막음
 
     # ----- 상태 조작 -----
     def lane_change(self, direction):
@@ -226,6 +320,8 @@ class LaneEstimator:
         if deg == 1:
             poly = np.concatenate([[0.0], poly])
         side.poly = poly
+        side.px = np.asarray(xs, float)
+        side.py, side.pm = smooth_points(xs, ys, p.point_smooth, side.zigzag)
         side.n_bins = len(xs)
         side.x_far = xs[-1]
         side.x_near = xs[0]
@@ -279,7 +375,10 @@ class LaneEstimator:
         x_start = float(np.clip(x_near - p.bin_size, p.x_min, x_end - 0.2))
         xs = np.linspace(x_start, x_end, p.path_points)
         half = self.width / 2.0
-        if left.poly is not None and right.poly is not None:
+        if p.path_from_points > 0 and (left.poly is not None or right.poly is not None):
+            cy, ok = points_center(left, right, xs, half, p.bin_size)
+            path = np.column_stack([xs, cy])[ok] if ok.sum() >= 3 else None
+        elif left.poly is not None and right.poly is not None:
             cy = 0.5 * (_polyval(left.poly, xs) + _polyval(right.poly, xs))
             path = np.column_stack([xs, cy])
         elif left.poly is not None or right.poly is not None:
@@ -308,14 +407,11 @@ class LaneEstimator:
             self.prev_right = right.poly if right.poly is not None else _shift_poly(left.poly, -p.lane_width)
             res.valid = True
             res.path = path
-            cpoly = np.polyfit(path[:, 0], path[:, 1], 2)
-            xr = p.x_ref
-            d1 = np.polyval(np.polyder(cpoly), xr)
-            d2 = np.polyval(np.polyder(cpoly, 2), xr)
-            res.lateral_error = float(np.polyval(cpoly, xr))
-            self.prev_lat = res.lateral_error
-            res.heading = float(math.atan(d1))
-            res.curvature = float(d2 / (1.0 + d1 * d1) ** 1.5)
+            res.lateral_error, res.heading, res.curvature = self._state(path)
+            both = left.poly is not None and right.poly is not None
+            if both or self.prev_lat is None or \
+                    abs(res.lateral_error - self.prev_lat) < 0.5 * p.flip_jump_ratio * self.width:
+                self.prev_lat = res.lateral_error
 
         self._features(xy, cls, res)
         if res.valid:
@@ -335,8 +431,18 @@ class LaneEstimator:
             return False
         if (left.poly is None) == (right.poly is None):
             return False
-        lat = float(np.polyval(np.polyfit(path[:, 0], path[:, 1], 2), p.x_ref))
+        lat = self._state(path)[0]
         return abs(lat - self.prev_lat) > p.flip_jump_ratio * self.width
+
+    def _state(self, path):
+        """/lane/target 의 횡오차·헤딩·곡률. 점 경로는 x_ref 근처만, 예전 2차식 경로는 전체 2차 피팅."""
+        p = self.p
+        if p.path_from_points > 0:
+            return path_state(path, p.x_ref)
+        c = np.polyfit(path[:, 0], path[:, 1], 2)
+        d1 = np.polyval(np.polyder(c), p.x_ref)
+        d2 = np.polyval(np.polyder(c, 2), p.x_ref)
+        return float(np.polyval(c, p.x_ref)), float(math.atan(d1)), float(d2 / (1.0 + d1 * d1) ** 1.5)
 
     def _features(self, xy, cls, res):
         """앞바퀴 → 특징 가장 가까운 가장자리 거리 (m). 없으면 -1."""

@@ -27,19 +27,21 @@ def _sim(argv, seed):
     return lane_sim.run_once(a, cc, lp, cp, seed=seed)
 
 
-@pytest.mark.parametrize('argv,seed,max_over_cm', [
-    (['--radius', '0.625', '--v-max', '1.0', '--understeer', '0.02'], 0, 1.0),
-    (['--radius', '0.625', '--v-max', '1.5', '--understeer', '0.02'], 1, 1.0),
-    (['--radius', '0.75', '--v-max', '1.5', '--understeer', '0.0'], 0, 1.0),
-    # 인식 잡음 2배 + 한쪽 선 자주 놓침 + 실제 속도가 명령보다 20% 빠름 (12-04 bag 처럼). 지금 2~5 cm 닿음
+@pytest.mark.parametrize('argv,seed,max_over_cm,max_lat_cm', [
+    (['--radius', '0.625', '--v-max', '1.0', '--understeer', '0.02'], 0, 1.0, 9.0),
+    (['--radius', '0.625', '--v-max', '1.5', '--understeer', '0.02'], 1, 1.0, 9.0),
+    (['--radius', '0.75', '--v-max', '1.5', '--understeer', '0.0'], 0, 1.0, 9.0),
+    # 인식 잡음 2배 + 한쪽 선 자주 놓침 + 실제 속도가 명령보다 20% 빠름 (12-04 bag 처럼). 지금 0~1.5 cm 닿음
     (['--radius', '0.625', '--v-max', '1.5', '--understeer', '0.04', '--speed-gain', '1.2',
-      '--drop', '0.5', '--single-drop', '0.15', '--latency', '0.09'], 2, 8.0),
+      '--drop', '0.5', '--single-drop', '0.15', '--latency', '0.09'], 2, 4.0, 25.0),
 ])
-def test_closed_loop_lap_stays_in_lane(argv, seed, max_over_cm):
+def test_closed_loop_lap_stays_in_lane(argv, seed, max_over_cm, max_lat_cm):
     r = _sim(argv, seed)
     assert r['result'] == 'ok', r['result']
     assert r['laps'] >= 1.0
     assert r['max_over_cm'] < max_over_cm     # 몸통 귀퉁이가 선 바깥 끝을 넘은 최대 거리
+    # 앞바퀴 축 중심이 중앙선에서 벗어난 최대 거리. 점 기반 경로 + FF 0.2 로 2~7 cm (2차식·FF 끔 때는 커브에서 8 cm 안팎)
+    assert r['max_lat_front_cm'] < max_lat_cm
 
 
 def test_perfect_perception_never_touches_line():

@@ -4,7 +4,8 @@
   1) 지연 보상: 경로는 카메라가 찍은 순간의 차 기준이다. 그 뒤 인식 지연(age) + 서보 지연(actuator_delay) 동안
      차가 지금 속도·조향으로 더 간 위치로 경로를 옮겨 놓고 PP 를 계산한다
   2) PP: lookahead = base + gain × 속도
-  3) 곡률 피드포워드 (지금은 끔, ff_gain 참고): 경로 앞부분의 국소 곡률이 요구하는 조향을 더함
+  3) 곡률 피드포워드: 카메라가 본 경로 앞부분 곡률을 그 지점의 엔코더 거리로 기억해 두고,
+     차가 거기 닿기 actuator_delay 전에 그 곡률이 요구하는 조향(× ff_gain)을 더한다
 시간에 관한 값은 전부 초 단위 (차선 계산이 초당 몇 번이든 같게 동작).
 """
 
@@ -27,9 +28,8 @@ class ControlParams:
     latency_comp: float = 1.0      # 1 = 켬, 0 = 끔
     actuator_delay: float = 0.08   # s. 명령 → 바퀴가 실제로 도는 지연 + 카메라 자체 지연 (age 에 더함)
     latency_default: float = 0.08  # s. age(카메라 시각 → 지금)를 모를 때 쓰는 값
-    # 곡률 피드포워드: 조향 += ff_gain × atan(축거 × 경로 앞부분 곡률). 0 = 끔
-    #   lane_core 경로는 2차식이라 '직선 다음 커브'의 곡률이 경로 전체에 퍼진다 → 커브 0.7 m 전부터 꺾게 됨.
-    #   경로가 실제 모양을 따라가게 바뀌기 전에는 0 으로 둘 것 (tools/sim/lane_sim.py --true-path 로 비교 가능)
+    # 곡률 피드포워드: 조향 += ff_gain × atan(축거 × 곡률). 0 = 끔
+    #   카메라가 본 곡률을 그 지점의 엔코더 거리로 기억했다가 차가 닿기 직전에 씀 (_ff_from_memory). odo 가 없으면 끔
     ff_gain: float = 0.0
     ff_span: float = 0.40          # m. 경로 시작부터 이 길이 구간의 국소 곡률
     ff_kmax: float = 2.0           # 1/m. 곡률 상한 (R0.5). 엉터리 곡률로 끝까지 꺾는 것 방지
@@ -155,14 +155,12 @@ def local_curvature(path, span):
     return float(2.0 * (ab[0] * bc[1] - ab[1] * bc[0]) / den)
 
 
-def curvature_ff(path, p: ControlParams):
-    """경로 앞부분 곡률이 요구하는 조향 (rad, ff_gain 곱하기 전). 경로가 짧으면 0."""
-    if p.ff_gain <= 0 or path is None or len(path) < 3 or path[-1, 0] - path[0, 0] < p.ff_min_path:
-        return 0.0
+def ff_curvature(path, p: ControlParams):
+    """경로 앞부분(ff_span)의 곡률 (1/m, ff_kmax 로 자름). 보이는 경로가 ff_min_path 보다 짧으면 None."""
+    if path is None or len(path) < 3 or path[-1, 0] - path[0, 0] < p.ff_min_path:
+        return None
     k = local_curvature(path, p.ff_span)
-    if p.ff_kmax > 0:
-        k = float(np.clip(k, -p.ff_kmax, p.ff_kmax))
-    return math.atan(p.wheelbase * k)
+    return float(np.clip(k, -p.ff_kmax, p.ff_kmax)) if p.ff_kmax > 0 else k
 
 
 def steer_limits(p: ControlParams):
@@ -235,6 +233,7 @@ class LaneController:
         self.search_odo = None
         self.search_done = False
         self.path_end_dir = 0.0      # 마지막 유효 경로 끝의 방향 (rad, + 왼쪽)
+        self.kmem = []               # 곡률 피드포워드: [(그 곡률이 있는 곳의 엔코더 거리, 곡률)], 거리 순
 
     def _trust(self, t, lat, heading):
         p = self.p
@@ -277,7 +276,7 @@ class LaneController:
             else:
                 path_c = path
             pp, target, ld = pure_pursuit(path_c, measured_speed, p)
-            ff = p.ff_gain * curvature_ff(path_c, p)
+            ff = p.ff_gain * self._ff_from_memory(path, measured_speed, odo, age)
             want = pp + ff
             if p.lat_ki > 0 and lat is not None:
                 if abs(want) < p.lat_i_steer and measured_speed > 0.2:
@@ -331,6 +330,26 @@ class LaneController:
             v = max(min(v, self.speed_cmd + p.accel * dt), floor)
         self.speed_cmd = v
         return v, self.steer, info
+
+    def _ff_from_memory(self, path, speed, odo, age):
+        """곡률 피드포워드 (ff_gain 곱하기 전, rad).
+
+        카메라는 뒷바퀴 0.5 m 앞부터 보므로, 지금 본 경로 앞부분 곡률은 차가 그만큼 더 가야 필요한 값이다.
+        곡률을 '그 지점의 엔코더 거리'로 기억해 두고, 차가 거기 닿기 actuator_delay 만큼 전에 꺼내 쓴다."""
+        p = self.p
+        if p.ff_gain <= 0 or odo is None:
+            return 0.0
+        v = max(0.0, speed)
+        k = ff_curvature(path, p)
+        if k is not None:
+            a = p.latency_default if age is None else age
+            s_obs = odo - v * a + math.hypot(path[0, 0], path[0, 1]) + 0.5 * p.ff_span
+            self.kmem = [e for e in self.kmem if e[0] < s_obs - 1e-6]   # 더 가까이서 다시 본 값으로 바꿈
+            self.kmem.append((s_obs, k))
+        s_q = odo + v * p.actuator_delay
+        self.kmem = [e for e in self.kmem if e[0] > s_q - 1.0]          # 1 m 넘게 지난 건 버림
+        past = [e for e in self.kmem if e[0] <= s_q]
+        return math.atan(p.wheelbase * past[-1][1]) if past else 0.0
 
     def _lost_search(self, odo):
         """차선을 놓친 이번 프레임에 다시 찾기를 할지. 방향은 놓친 순간 한 번 정하고 lost_search_dist 까지만."""

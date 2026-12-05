@@ -208,18 +208,48 @@ def test_steer_filter_same_in_time_at_any_frame_rate():
     assert a < -0.1 and abs(a - b) < 0.02
 
 
-def test_ff_off_by_default_and_additive():
+def test_ff_off_by_default_and_curvature():
     import math
-    from autorace_lane.control_core import ControlParams, LaneController, curvature_ff
-    path = _arc(0.8, -1)
+    from autorace_lane.control_core import ControlParams, ff_curvature
     assert ControlParams().ff_gain == 0.0
-    p = ControlParams(ff_gain=1.0, ff_span=0.4)
-    assert abs(curvature_ff(path, p) - math.atan(0.26 * -1 / 0.8)) < 0.02
-    base = LaneController(ControlParams(steer_tau=0.0, latency_comp=0.0, trust_speed=3.0))
-    ff = LaneController(ControlParams(steer_tau=0.0, latency_comp=0.0, trust_speed=3.0, ff_gain=0.3))
-    _, s0, i0 = base.step(0.0, 0.06, True, path, 0.0, 0.8, lat=0.0)
-    _, s1, i1 = ff.step(0.0, 0.06, True, path, 0.0, 0.8, lat=0.0)
-    assert i0['ff'] == 0.0 and abs(i1['want'] - (i1['pp'] + i1['ff'])) < 1e-9 and s1 < s0
+    p = ControlParams(ff_span=0.4)
+    assert abs(ff_curvature(_arc(0.8, -1), p) + 1 / 0.8) < 0.07       # 16 점 원호 근사 오차
+    tight = ControlParams(ff_span=0.4, ff_min_path=0.2)                          # R0.3 원호는 x 로 0.3 m 도 못 감
+    assert ff_curvature(_arc(0.3, -1, length=0.5), tight) == -p.ff_kmax              # 상한
+    assert ff_curvature(_arc(0.8, -1, length=0.2), p) is None              # 경로가 짧으면 안 씀
+    assert math.isfinite(ff_curvature(_straight(0.0), p))
+
+
+def test_ff_waits_until_car_reaches_seen_curve():
+    # 카메라는 0.55 m 앞부터 본다 → 거기서 본 곡률은 차가 그만큼 가야 필요 (그 전에 꺾으면 커브 안쪽을 깎음)
+    import math
+    from autorace_lane.control_core import ControlParams, LaneController
+    path = _arc(0.8, -1, x0=0.55)                       # 커브가 0.55 m 앞에서 시작
+    p = ControlParams(ff_gain=0.5, ff_span=0.4, steer_tau=0.0, latency_comp=0.0, trust_speed=3.0,
+                      actuator_delay=0.08, latency_default=0.08)
+    c = LaneController(p)
+    first = c.step(0.0, 0.05, True, path, 0.0, 1.0, lat=0.0, odo=0.0)[2]
+    assert first['ff'] == 0.0
+    # 처음 본 곡률의 위치 = 0 − 1.0×0.08 + 0.55 + 0.2 = 0.67 m → 0.08 m 앞서 0.59 m 부터 씀
+    on = []
+    for i in range(1, 21):                      # odo 1.0 m 넘으면 보이는 경로가 너무 짧아짐
+        odo = 0.05 * i
+        seen = _arc(0.8, -1, x0=0.55 - odo, n=40, length=1.5)       # 같은 커브가 차 쪽으로 다가옴
+        seen = seen[seen[:, 0] >= 0.32]
+        info = c.step(0.05 * i, 0.05, True, seen, 0.0, 1.0, lat=0.0, odo=odo)[2]
+        on.append((odo, info['ff']))
+    first_on = next(odo for odo, ff in on if ff != 0.0)
+    assert 0.58 <= first_on <= 0.65                     # 그 전(직선)에는 꺾지 않음
+    ff = dict(on)[first_on]
+    assert abs(ff - 0.5 * math.atan(0.26 * -1 / 0.8)) < 0.03
+
+
+def test_ff_is_added_to_pp():
+    from autorace_lane.control_core import ControlParams, LaneController
+    c = LaneController(ControlParams(ff_gain=0.3, steer_tau=0.0, latency_comp=0.0, trust_speed=3.0))
+    for i in range(20):
+        info = c.step(0.05 * i, 0.05, True, _arc(0.8, -1, x0=0.4), 0.0, 1.0, lat=0.0, odo=0.05 * i)[2]
+    assert info['ff'] < 0 and abs(info['want'] - (info['pp'] + info['ff'] + info['lat_i'])) < 1e-9
 
 
 def test_no_curve_patches_left():

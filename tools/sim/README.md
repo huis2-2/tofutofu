@@ -57,4 +57,4 @@ pip install mcap mcap-ros2-support
 python3 tools/sim/lane_replay.py datasets/bags/run_xxx/run_xxx_0.mcap --from 30 --to 40 --plot   # → out/lane_replay.png
 ```
 
-기록된 `/lane/path`·`/lane/target`·엔코더를 지금 컨트롤러에 넣어 그 순간 몇 도를 냈을지 봅니다. 차는 기록대로 움직이니 폐루프 확인은 lane_sim 으로 하세요. `--save` 로 자른 조각은 `fixtures/` 에 넣어 회귀 테스트(`test_lane_regression.py`)에 씁니다.
+기록된 `/lane/path`·`/lane/target`·엔코더를 지금 컨트롤러에 넣어 그 순간 몇 도를 냈을지 봅니다. 차는 기록대로 움직이니 폐루프 확인은 lane_sim 으로 하세요. `--save` 로 자른 조각은 `fixtures/` 에 넣어 회귀 테스트(`test_lane_regression.py`)에 씁니다. 지금 fixtures 는 12-04 bag 이라 경로가 예전 2차식입니다. 점 기반 경로의 효과는 lane_sim 으로 보세요.

@@ -201,3 +201,49 @@ def test_flip_check_skips_lane_change_and_two_lines():
     b, cb = _line_points(-0.25)
     res = est.update(np.vstack([a, b]), np.concatenate([ca, cb]))
     assert res.valid and abs(res.lateral_error) < 0.03
+
+
+def _line_pts(y, x0=0.35, x1=1.2):
+    xs = np.repeat(np.arange(x0, x1, 0.005), 3)
+    ys = np.full_like(xs, y) + np.tile([-0.004, 0.0, 0.004], len(xs) // 3)
+    return np.column_stack([xs, ys]), np.full(len(xs), YELLOW, np.uint8)
+
+
+def test_flip_check_does_not_ratchet():
+    # 12-05 시뮬: 횡오차가 0 → 0.25 → 0.47 로 문턱(차선 폭 × 0.5 = 0.25) 바로 아래씩 두 번 뛰어
+    # 바깥 선을 반대편 선으로 잡은 경로가 통과했다. 기준은 양쪽 선이 보였거나 변화가 작았던 값으로만 갱신
+    p = LaneParams(lane_width=0.5, first_margin=0.5, flip_jump_ratio=0.5)
+    est = LaneEstimator(p)
+    est.prev_lat = 0.0
+    xy, cls = _line_pts(0.25 + 0.20)              # 왼쪽 선만, 횡오차 +0.20 (문턱 아래)
+    res = est.update(xy, cls)
+    assert res.valid and abs(res.lateral_error - 0.20) < 0.02
+    assert est.prev_lat == 0.0                    # 크게 바뀐 한쪽 선 프레임은 기준을 안 옮김
+    est.prev_left = est.prev_right = None
+    xy, cls = _line_pts(0.25 + 0.40)              # 다시 +0.20 더 (합 0.40)
+    res = est.update(xy, cls)
+    assert res.flip_rejected and not res.valid
+
+
+def test_points_path_follows_straight_then_curve():
+    # 2차식 경로는 '직선 다음 커브'를 고르게 휜 곡선으로 만들어 직선 위에서도 휘어 보였다
+    R, x_c = 0.8, 0.9                             # 0.9 m 앞부터 오른쪽 커브
+
+    def line(off):
+        xs = np.arange(0.35, 1.3, 0.004)
+        y = np.where(xs < x_c, off, off - ((R - off) - np.sqrt(np.maximum((R - off) ** 2 - (xs - x_c) ** 2, 0))))
+        keep = xs < x_c + (R - off) * 0.9
+        return np.column_stack([xs[keep], y[keep]])
+
+    pts = np.vstack([line(0.25), line(-0.25)])
+    cls = np.full(len(pts), YELLOW, np.uint8)
+    new = LaneEstimator(LaneParams(path_from_points=1.0)).update(pts, cls)
+    old = LaneEstimator(LaneParams(path_from_points=0.0)).update(pts, cls)
+    from autorace_lane.control_core import ControlParams, ff_curvature
+    straight = new.path[:, 0] < x_c - 0.1
+    assert np.max(np.abs(new.path[straight, 1])) < 0.005          # 직선 구간은 곧게
+    cp = ControlParams(ff_span=0.4)
+    assert abs(ff_curvature(new.path, cp)) < 0.05                 # 경로 앞부분(직선) 곡률 ≈ 0
+    assert ff_curvature(old.path, cp) < -0.2                       # 예전 2차식은 직선 위인데도 R3 커브로 보임
+    curve = new.path[new.path[:, 0] > x_c + 0.15]
+    assert len(curve) and curve[-1, 1] < -0.05                     # 커브는 따라감
