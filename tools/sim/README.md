@@ -33,3 +33,28 @@ python3 tools/sim/cone_sim.py --half 0.22 --spacing 0.35 --cone-radius 0.05   # 
 - 출력: 통과 여부, 차 몸통 ↔ 콘 최소 거리, 통로 중앙에서 벗어난 최대 거리, `out/cone_sim.png`
 - 트랙에서 콘 배치(진폭·주기·통로 폭·간격)를 재서 넣어 보고 `speed`, `lookahead` 를 고르세요
 - 통로 중앙선의 회전 반경이 차 최소 회전 반경(약 0.71 m)보다 작으면 안쪽을 깎아야 해서 여유가 줄어듭니다
+
+## lane_sim.py — 차선 주행 폐루프 (위에서 본 트랙 한 바퀴)
+
+```bash
+python3 tools/sim/lane_sim.py --seeds 5 --plot          # → out/lane_sim.png
+python3 tools/sim/lane_sim.py --radius 0.625 --v-max 1.5 --understeer 0.04 --speed-gain 1.2
+```
+
+실제 `lane_core`(차선 추적) + `control_core`(조향·속도) + `lane.yaml` 로 둥근 사각형 트랙을 돕니다. 카메라 시야는 `camera_calib.yaml` 의 어안 캘리브레이션을 그대로 씁니다. 그래서 커브에서 안쪽 선이 화면 밖으로 빠지는 것까지 실제와 같습니다.
+가짜인 것: 마스크(선 픽셀을 무작위로 빼서 인식 잡음 흉내), 차량(자전거 모델 + 서보 지연 + 언더스티어), 속도 PID(1차 지연). 타이밍은 bag 실측값(차선 계산 약 17번/초, 카메라 → 경로 0.075 s).
+- `--radius`, `--width`: 커브 반지름·차선 폭 (도면 R0.625, 트랙에서 실측해서 넣기)
+- `--understeer`, `--speed-gain`: 달릴 때 덜 도는 정도, 명령 대비 실제 속도
+- `--true-path`: 인식 대신 실제 중앙선을 줌. 이걸로도 실패하면 컨트롤러·차 문제, 이걸로는 되는데 원래대로는 실패하면 인식 문제
+- `--controller old.py --yaml old.yaml`: 예전 코드와 비교
+
+판정: 차 몸통 귀퉁이가 선 바깥 끝을 10 cm 넘으면 이탈, 0.5 초 넘게 서 있으면 정지. opencv 필요 (`pip install opencv-python-headless`).
+
+## lane_replay.py — bag 재생 (open-loop)
+
+```bash
+pip install mcap mcap-ros2-support
+python3 tools/sim/lane_replay.py datasets/bags/run_xxx/run_xxx_0.mcap --from 30 --to 40 --plot   # → out/lane_replay.png
+```
+
+기록된 `/lane/path`·`/lane/target`·엔코더를 지금 컨트롤러에 넣어 그 순간 몇 도를 냈을지 봅니다. 차는 기록대로 움직이니 폐루프 확인은 lane_sim 으로 하세요. `--save` 로 자른 조각은 `fixtures/` 에 넣어 회귀 테스트(`test_lane_regression.py`)에 씁니다.

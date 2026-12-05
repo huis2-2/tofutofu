@@ -1,8 +1,8 @@
-"""차선 추종 제어: Pure Pursuit (lookahead ∝ 속도) + 곡률 기반 속도 → /mission/lane.
+"""차선 추종 제어: 지연 보상 Pure Pursuit (lookahead ∝ 속도) + 곡률 기반 속도 → /mission/lane.
 
 입력
-  /lane/path            nav_msgs/Path
-  /lane/target          std_msgs/Float32MultiArray (valid, heading 사용)
+  /lane/path            nav_msgs/Path (header.stamp = 카메라 스탬프 → 인식 지연 age 계산)
+  /lane/target          std_msgs/Float32MultiArray (valid, lat, heading 사용)
   /encoder/speed        std_msgs/Float32 (m/s) → lookahead
   /encoder/distance     std_msgs/Float64
   /yolo/no_speed_limit  std_msgs/Bool → boost_distance 동안 v_boost
@@ -28,7 +28,7 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
 
 from .control_core import ControlParams, LaneController, SignGate
-from .lane_core import T_BIAS, T_HEADING, T_LAT, T_LEFT, T_RIGHT, T_VALID
+from .lane_core import T_HEADING, T_LAT, T_VALID
 
 
 class ControllerNode(Node):
@@ -56,6 +56,7 @@ class ControllerNode(Node):
             require_course=bool(d('sign_boost_need_course', True).value))
 
         self.path = None
+        self.path_stamp = None       # 카메라 스탬프 (s, ROS 시계)
         self.speed = 0.0
         self.distance = 0.0
         self.boost_until = -1.0
@@ -105,6 +106,15 @@ class ControllerNode(Node):
 
     def on_path(self, msg):
         self.path = np.array([[p.pose.position.x, p.pose.position.y] for p in msg.poses])
+        st = msg.header.stamp
+        self.path_stamp = st.sec + st.nanosec * 1e-9 if (st.sec or st.nanosec) else None
+
+    def image_age(self):
+        """카메라 스탬프 → 지금 (s). 모르거나 이상하면 None (control_core 가 latency_default 사용)."""
+        if self.path_stamp is None:
+            return None
+        age = self.get_clock().now().nanoseconds * 1e-9 - self.path_stamp
+        return age if 0.0 <= age < 0.5 else None
 
     def on_target(self, msg):
         now = time.monotonic()
@@ -112,24 +122,20 @@ class ControllerNode(Node):
         valid = len(msg.data) > T_VALID and msg.data[T_VALID] > 0.5
         heading = msg.data[T_HEADING] if valid else 0.0
         lat = msg.data[T_LAT] if valid else None
-        single = valid and len(msg.data) > T_RIGHT and (msg.data[T_LEFT] > 0.5) != (msg.data[T_RIGHT] > 0.5)
-        only_line = (1 if msg.data[T_LEFT] > 0.5 else -1) if single else 0
-        bias = int(round(msg.data[T_BIAS])) if valid and len(msg.data) > T_BIAS else 0
-        self.publish(now, valid, heading, lat, single, only_line, bias)
+        self.publish(now, valid, heading, lat, self.image_age() if valid else None)
 
     def watchdog(self):
         now = time.monotonic()
         if now - self.last_input > self.input_timeout:
             self.publish(now, False, 0.0)  # 마스크가 끊기면 정지 쪽으로
 
-    def publish(self, now, valid, heading, lat=None, single=False, only_line=0, bias=0):
+    def publish(self, now, valid, heading, lat=None, age=None):
         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
         self.last_t = now
         boost = self.distance < self.boost_until or self.stage in self.boost_stages
         hint = self.current_hint(now)
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
-                                        heading, self.speed, boost, lat, hint, self.distance, single,
-                                        only_line=only_line, bias=bias)
+                                        heading, self.speed, boost, lat, hint, self.distance, age=age)
         search = info.get('lost_search', 0)
         if search != self.search_mode:
             if search:
@@ -149,7 +155,7 @@ class ControllerNode(Node):
                 self.get_logger().info('차선 안정 → 속도 제한 해제')
             else:
                 self.get_logger().info(f'차선 {self.ctrl.distrust} → {self.ctrl.p.trust_speed:.2f} m/s 이하로 '
-                                       f'(연속 {int(self.ctrl.p.trust_frames)} 프레임 안정될 때까지)')
+                                       f'({self.ctrl.p.trust_sec:.1f} 초 연속 안정될 때까지)')
             self.trusted = trusted
         m = AckermannDriveStamped()
         m.header.stamp = self.get_clock().now().to_msg()
