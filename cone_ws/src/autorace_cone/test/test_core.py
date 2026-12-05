@@ -63,11 +63,16 @@ def test_chains_split_s_shape():
     assert all(any(np.allclose(p, q) for q in right) for p in R)
 
 
-def test_drives_through_s_course_without_hitting_cones():
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize('kw', [dict(max_steer=0.349),
+                                dict(max_steer=0.30, steer_gain=0.85, lookahead=0.55)])  # cone.yaml
+def test_drives_through_s_course_without_hitting_cones(kw):
     """차량 모델 + 카메라 시야(앞 0.35~1.8 m, ±50°)로 S자 통과."""
     left, right, f = s_course()
     world = np.vstack([left, right])
-    cc = ConeCourse(require_yolo=False, speed=0.5, max_steer=0.349)
+    cc = ConeCourse(require_yolo=False, speed=0.5, **kw)
     x, y, yaw, s, dt, L = 0.0, 0.0, 0.0, 0.0, 0.033, 0.26
     min_clear, worst_off, ran = 9.0, 0.0, False
     rng = np.random.default_rng(0)
@@ -133,3 +138,49 @@ def test_slows_without_path():
     cc.map.reset()
     speed, _ = cc.step(0.05, np.zeros((0, 2)))
     assert speed <= 0.2
+
+
+def test_no_start_before_fork():
+    cc = ConeCourse(require_yolo=False)
+    two = [[0.6, 0.3], [0.6, -0.2]]
+    assert cc.step(0.0, two, course_known=True, cam_count=2, fork_ok=False) is None
+    assert cc.reason == 'before_fork'
+    assert cc.step(0.01, two, course_known=True, cam_count=2, fork_ok=True) is not None
+
+
+def test_single_cone_starts_and_moves():
+    cc = ConeCourse(require_yolo=False)
+    out = cc.step(0.0, [[0.6, 0.3]], cam_count=1)   # 왼쪽 콘 하나
+    assert out is not None
+    speed, steer = out
+    assert speed > 0
+    assert cc.path is not None and cc.path[0][1] < 0.3   # 콘보다 오른쪽(안쪽)으로
+
+
+def test_start_ignores_far_side_cones():
+    cc = ConeCourse(require_yolo=False, start_max_y=0.6)
+    assert cc.step(0.0, [[0.6, 0.9]], cam_count=1) is None   # 옆 갈래 쪽 콘
+
+
+def test_keeps_moving_when_path_lost():
+    """콘이 옆으로 지나가 앞에 갈 점이 없어도 서지 않고, 결국 종료된다."""
+    cc = ConeCourse(require_yolo=False, speed=0.5, blind_speed=0.25, exit_distance=0.6)
+    assert cc.step(0.0, [[0.6, 0.3]]) is not None
+    s, ended = 0.0, False
+    for _ in range(200):
+        out = cc.step(s, np.zeros((0, 2)), 0.0)
+        if out is None:
+            ended = True
+            break
+        assert out[0] > 0          # 멈추지 않음
+        s += out[0] * 0.033
+    assert ended and cc.reason == 'exit'
+
+
+def test_steer_gain_and_limit():
+    path = [[0.6, 0.3]]
+    full = ConeCourse(require_yolo=False, steer_gain=1.0, max_steer=0.349, steer_filter=1.0)
+    soft = ConeCourse(require_yolo=False, steer_gain=0.6, max_steer=0.26, steer_filter=1.0)
+    a = full.step(0.0, path + [[0.6, -0.2]])[1]
+    b = soft.step(0.0, path + [[0.6, -0.2]])[1]
+    assert 0 < b < a and b <= 0.26 + 1e-9

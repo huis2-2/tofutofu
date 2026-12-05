@@ -8,7 +8,11 @@
 4. 왼쪽 줄 / 오른쪽 줄 잇기 (가까운 콘부터 `link_max` 안, 꺾임 `max_turn_deg` 이하) → 두 줄 중앙선 (한 줄만 보이면 `half_gap` 안쪽)
 5. 중앙선에 Pure Pursuit
 
-시작: 코스 7~8번 구간 + YOLO `cone` 확인 + 앞에 콘 `min_cones` 개. 앞쪽 콘이 `exit_distance` 동안 없으면 종료 → lane 복귀.
+시작: **갈림길을 지난 뒤에만**. 갈림길 표지(`/yolo/LR_sign`)를 마지막으로 본 곳에서 `fork_pass_distance`(1.0 m) 더 가야 시작할 수 있다.
+그다음 코스 7~8번 구간 + YOLO `cone` 확인 + 앞쪽 통로 안(`start_max_y`)에 콘 `min_cones`(1) 개.
+콘이 하나만 보여도 그 콘에서 `half_gap` 안쪽으로 간다. 갈 경로가 없으면 서지 않고 `blind_speed` 로 직진하며 풀고,
+앞쪽 콘이 `exit_distance` 동안 없으면 종료 → lane 복귀. (예전엔 경로가 없으면 속도 0 → 거리가 안 늘어 종료도 못 하고 그대로 섰음)
+조향: Pure Pursuit 값에 `steer_gain`(0.85)을 곱하고 `max_steer`(0.30 rad)로 자른다. 갈림길 앞에서 아직 시작하면 `fork_pass_distance` 를 늘리기.
 한계: 최소 회전 반경 약 0.71 m (좌 20°). S 가 이보다 급하면 통로 안에서 안쪽을 깎으며 돌아야 해서 `speed`, `lookahead` 를 낮춰 시험.
 시뮬레이션 시험: `test/test_core.py` (S자 콘 통과, 콘과 12 cm 이상).
 

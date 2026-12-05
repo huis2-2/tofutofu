@@ -1,4 +1,11 @@
-"""라바콘 구간: YOLO 방향 확인 + LiDAR 위치 기반 중앙 경로 주행."""
+"""라바콘 구간: YOLO 방향 확인 + LiDAR 위치 기반 중앙 경로 주행.
+
+시작: 갈림길을 지난 뒤(fork_ok)에만. 앞 start_dist 안, 좌우 start_max_y 안에 콘이 min_cones 개(기본 1).
+주행: 콘 줄 중앙선 Pure Pursuit. 조향은 steer_gain 배 + max_steer 로 작게 (S 가 완만함).
+     콘이 하나만 보여도 그 콘에서 half_gap 만큼 안쪽으로 간다.
+     경로를 못 만들면 멈추지 않고 blind_speed 로 직진 쪽으로 풀면서 간다
+     (멈추면 엔코더 거리가 안 늘어서 exit_distance 종료가 영원히 안 됨).
+"""
 
 import math
 
@@ -255,16 +262,19 @@ def pursue(path, lookahead, wheelbase, max_steer):
 class ConeCourse:
 
     def __init__(self, wheelbase=0.26, roi_x=(-0.3, 2.0), roi_y=1.2, lookahead=0.5,
-                 half_gap=0.25, min_cones=2, exit_distance=0.6, speed=0.5, max_steer=0.349,
+                 half_gap=0.25, min_cones=1, exit_distance=0.6, speed=0.5, max_steer=0.349,
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
-                 max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25):
+                 max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
+                 steer_gain=1.0, start_dist=0.8, start_max_y=0.6):
         self.L = wheelbase
         self.roi_x = roi_x
         self.roi_y = roi_y
         self.lookahead = lookahead
         self.half_gap = half_gap
         self.min_cones = min_cones
-        self.start_dist = 0.8
+        self.start_dist = start_dist
+        self.start_max_y = start_max_y
+        self.steer_gain = steer_gain
         self.exit_distance = exit_distance
         self.speed = speed
         self.max_steer = max_steer
@@ -298,16 +308,14 @@ class ConeCourse:
         return pts
 
     def step(self, s, cones, steer_cmd=None, allowed=True, course_known=False, cam_count=None,
-             lidar_only=None):
-        """YOLO 확인 콘 신규 등록, LiDAR 단독 군집은 기존 콘 갱신."""
+             lidar_only=None, fork_ok=True):
+        """YOLO 확인 콘 신규 등록, LiDAR 단독 군집은 기존 콘 갱신.
+        cam_count: 이번 프레임 카메라 콘 수 (None = 검사 안 함, 단독 시험용).
+        fork_ok: 갈림길을 지났는지. False 면 시작하지 않는다 (이미 주행 중이면 영향 없음)."""
         ds = 0.0 if self.last_s is None else s - self.last_s
         self.last_s = s
         self.map.move(ds, self.steer if steer_cmd is None else steer_cmd)
         cones = self._roi(cones)
-
-        if cam_count is None:
-            cones = np.zeros((0, 2))
-
         extra = self._roi(lidar_only if lidar_only is not None else np.zeros((0, 2)))
 
         if not allowed:
@@ -317,12 +325,15 @@ class ConeCourse:
             return None
 
         if not self.active:
+            if not fork_ok:
+                self.reason = 'before_fork'
+                return None
             armed = s < self.armed_until or not self.require_yolo or course_known
-            ahead = int((cones[:, 0] > 0).sum())
-            cam_ok = cam_count is not None and cam_count >= self.min_cam_cones
-
-            # 전방 0.5m 이내 콘이 있는지 확인
-            near = bool(((cones[:, 0] > 0) & (cones[:, 0] <= self.start_dist)).any())
+            cam_ok = cam_count is None or cam_count >= self.min_cam_cones
+            # 앞쪽, 통로 근처(좌우 start_max_y 안)의 콘만 센다 → 옆 갈래·멀리 있는 콘으로 시작 X
+            front = (cones[:, 0] > 0) & (np.abs(cones[:, 1]) < self.start_max_y)
+            ahead = int(front.sum())
+            near = bool((front & (cones[:, 0] <= self.start_dist)).any())
 
             if armed and cam_ok and ahead >= self.min_cones and (course_known or near):
                 self.active = True
@@ -359,14 +370,19 @@ class ConeCourse:
         delta = None
 
         if self.path is not None:
-            delta, tgt = pursue(self.path, self.lookahead, self.L, self.max_steer)
+            delta, tgt = pursue(self.path, self.lookahead, self.L, math.inf)
             if delta is not None:
                 self.target = tgt
 
         speed = self.speed
         if delta is None:
+            # 앞에 갈 점이 없음 (콘이 차 옆·뒤로 지나감, 잠깐 놓침) → 서지 말고 직진 쪽으로 풀며 서행.
+            # speed 0 이면 거리가 안 늘어 exit 판정을 못 해서 그 자리에 계속 서 있게 된다.
             delta = 0.0
-            speed = 0.0
+            speed = min(speed, self.blind_speed)
+        else:
+            # S 가 완만해서 PP 그대로면 과하게 꺾음 → gain 으로 줄이고 max_steer 로 자름
+            delta = max(-self.max_steer, min(self.max_steer, delta * self.steer_gain))
 
         self.steer += self.steer_filter * (delta - self.steer)
         return speed, self.steer
