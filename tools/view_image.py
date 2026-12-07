@@ -4,6 +4,7 @@
 import argparse
 
 import cv2
+import numpy as np
 import rclpy
 from cv_bridge import CvBridge, CvBridgeError
 from rclpy.node import Node
@@ -33,6 +34,10 @@ def main():
 
     try:
         cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+        waiting = np.zeros((240, 480, 3), dtype=np.uint8)
+        cv2.putText(waiting, 'Waiting for video...', (24, 125),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        cv2.imshow(window, waiting)
         node.create_subscription(
             CompressedImage if compressed else Image,
             args.topic,
@@ -44,7 +49,8 @@ def main():
             rclpy.spin_once(node, timeout_sec=0.05)
             if cv2.waitKey(1) & 0xFF in (ord('q'), 27):
                 break
-            if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
+            # Some OpenCV backends return -1 even when the window is visible.
+            if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) == 0:
                 break
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
