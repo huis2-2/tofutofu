@@ -342,8 +342,7 @@ class ObjAvoid:
                  obstacle_map=None, lidar_fallback=True, change_seconds=4.0, stall_seconds=1.0,
                  turn_radius=0.80, car_front=0.33, car_rear=0.08, two_lane=True, never_stop=True,
                  lane_frame=True, no_path_creep_gap=1.0, center_confirm=0.3, center_max_bend=0.12,
-                 imminent_dist=0.35, center_clear=1.0, stall_move=0.03, switch_min=0.5, switch_max=1.5,
-                 lat_x_ref=0.55):
+                 imminent_dist=0.35, center_clear=1.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -364,13 +363,6 @@ class ObjAvoid:
         self.change_timeout = change_timeout
         self.change_seconds = change_seconds
         self.stall_seconds = stall_seconds
-        # 정체 = LiDAR 앞 거리·카메라 가장 가까운 박스 x 가 stall_seconds 동안 stall_move 안쪽으로 그대로
-        # (거리를 명령 속도로 세면 바퀴가 막혀도 늘어나므로 거리로는 정체를 못 봄)
-        self.stall_move = stall_move
-        # 원호 전환을 카메라(횡오차)로: 거리로 본 첫 원호의 switch_min ~ switch_max 배 안에서만 받아들임
-        self.switch_min = switch_min
-        self.switch_max = switch_max
-        self.lat_x_ref = lat_x_ref   # 차선 노드가 횡오차를 재는 앞 거리 (lane.yaml x_ref)
         self.arc_length = turn_radius * math.acos(1 - lane_width / (2 * turn_radius))
         # 두 차로 변경 (3차선 가장자리에서 옆 두 차로가 다 막혔을 때 반대편 끝 차로로): 원호 하나가 차로 폭만큼 옆으로
         self.two_lane = two_lane and lane_width < turn_radius * 2
@@ -408,10 +400,6 @@ class ObjAvoid:
         self.change_kind = 'avoid'
         self.change_arc = self.arc_length
         self.change_extra = 0.0
-        self.arc_switch = None       # 첫 원호 → 둘째 원호로 바꾼 진행 거리 (None = 아직 첫 원호)
-        self.lat_armed = False       # 차선 노드가 새 차로 기준 횡오차를 내기 시작함 (|lat| 가 크게 보임)
-        self.stall_lidar = self.stall_cam = None
-        self.stall_seen_t = 0.0
         self.can_upgrade = False
         self.settled = 0
         self.changes = 0
@@ -687,10 +675,7 @@ class ObjAvoid:
         self.change_yaw = self.map.yaw
         self.change_xy = (self.map.x, self.map.y)
         self.change_started = self.progress_time = now
-        self.arc_switch = None
-        self.lat_armed = False
-        self.stall_lidar = self.stall_cam = None
-        self.stall_seen_t = now
+        self.progress_s = s
         self.retry = False
         self.settled = 0
         self.changes += 1
@@ -698,69 +683,6 @@ class ObjAvoid:
         self.left.reset()
         self.right.reset()
         return side
-
-    def _arc_end(self):
-        """두 원호가 끝나는 진행 거리. 둘째 원호는 첫 원호와 같은 길이 (방향을 원래대로 되돌림)."""
-        return 2 * (self.change_arc if self.arc_switch is None else self.arc_switch)
-
-    def _nominal_progress(self, progress):
-        """실제 진행 거리 → 경로 검사용 기준 원호(change_arc 두 개) 위의 진행 거리."""
-        if self.arc_switch is None:
-            return min(progress, self.change_arc * 0.999)
-        return self.change_arc + (progress - self.arc_switch) * self.change_arc / max(1e-6, self.arc_switch)
-
-    def _update_arc_switch(self, progress, lat, lane_ok, heading=None):
-        """첫 원호 → 둘째 원호 전환 시점. 카메라: 새 차로 기준 횡오차가 옮길 거리의 절반 아래로 내려오면.
-        차선을 놓쳤으면(lat 없음) 거리(명령 속도 적분)로 첫 원호 길이에서. ESC 출발 지연으로 거리만 먼저
-        늘어 원호를 일찍 바꿔 차선 변경이 덜 되는 것을 카메라가 잡는다."""
-        if self.arc_switch is not None:
-            return
-        half = 0.5 * abs(self.change_side) * self.w
-        cam = lat is not None and lane_ok
-        if cam and heading is not None:
-            # 횡오차는 차 앞 x_ref 에서 잰 값이라 원호 중 차가 틀어지면(최대 ~55°) 실제보다 훨씬 빨리 줄어든다
-            # → 경로 방향(heading)으로 뒷바퀴 축에서 새 차로 중앙선까지 거리로 바꿈 (원호 계산 기준점)
-            lat = lat * math.cos(heading) - self.lat_x_ref * math.sin(heading)
-        if cam and abs(lat) >= 1.5 * half:
-            self.lat_armed = True    # 차선 노드가 목표를 새 차로로 옮김 (이전 차로 기준 lat 로 바로 전환하지 않게)
-        lo, hi = self.switch_min * self.change_arc, self.switch_max * self.change_arc
-        if progress >= hi or (progress >= lo and cam and self.lat_armed and abs(lat) <= half) or \
-                (not cam and progress >= self.change_arc):
-            self.arc_switch = min(max(progress, 1e-3), hi)
-            self.info['arc_switch'] = 'camera' if cam and self.lat_armed and abs(lat) <= half else 'distance'
-
-    def _update_stall(self, now, lidar_front, cam_obs):
-        """LiDAR 앞 거리나 카메라 박스 위치가 stall_move 이상 바뀌면 움직이는 중. 둘 다 안 보인 지
-        stall_seconds 가 넘으면 판단할 근거가 없으므로 정체로 보지 않음 (시간 한도 change_seconds 는 남음)."""
-        seen = moved = False
-        if lidar_front is not None:
-            seen = True
-            moved |= self.stall_lidar is None or abs(lidar_front - self.stall_lidar) >= self.stall_move
-        cam_x = None
-        if cam_obs is not None and len(cam_obs):
-            cam_x = float(np.min(np.asarray(cam_obs)[:, 0]))
-            seen = True
-            moved |= self.stall_cam is None or abs(cam_x - self.stall_cam) >= self.stall_move
-        if seen:
-            self.stall_seen_t = now
-            if moved:
-                self.progress_time = now
-                if lidar_front is not None:
-                    self.stall_lidar = lidar_front
-                if cam_x is not None:
-                    self.stall_cam = cam_x
-        elif now - self.stall_seen_t >= self.stall_seconds:
-            self.progress_time = now
-
-    def _lanes_crossed(self):
-        """이번 변경에서 실제로 옆으로 옮겨 간 차로 수 (0 ~ |change_side|). 변경 시작 자세 기준으로
-        차 앞(카메라 근처, car_front)이 옆으로 간 거리를 차로 폭으로 나눠 반올림."""
-        x0, y0 = self.change_xy
-        c, sn = math.cos(self.change_yaw), math.sin(self.change_yaw)
-        px = self.map.x + math.cos(self.map.yaw) * self.body[1]
-        py = self.map.y + math.sin(self.map.yaw) * self.body[1]
-        dy = -sn * (px - x0) + c * (py - y0)
-        return int(np.clip(round(dy * _sign(self.change_side) / self.w), 0, abs(self.change_side)))
 
     def _fork_change(self, s, obs, pts, now):
         """갈림길 방향 바깥 차선으로. 반환: -1/0/+1."""
@@ -779,11 +701,11 @@ class ObjAvoid:
     # ----- 메인 -----
     def step(self, s, pts, left, right, v_lane, allowed=True, course_known=False, cam_obs=None,
              lat=None, lane_ok=True, steer=0.0, cone_active=False, left_tracked=True,
-             right_tracked=True, now=None, scan_fresh=True, lane_path=None, center=False, heading=None):
+             right_tracked=True, now=None, scan_fresh=True, lane_path=None, center=False):
         """pts: LiDAR (N,2). cam_obs: 카메라 fixed_obstacle 바닥 자국 (M,3) [x, y_right, y_left]
         (None = 카메라 없음 → lidar_fallback 이면 예전처럼 LiDAR 로 판단).
         left/right: 경계가 점선인지 (bool). *_tracked: 그 경계를 이번 프레임에 추적했는지.
-        lat: 횡오차 (차선 변경 완료 확인, 원호 전환). heading: 차선 경로 방향 (lat 와 같은 x_ref, rad). cone_active: 라바콘 미션 활성 → 양보.
+        lat: 횡오차 (차선 변경 완료 확인). cone_active: 라바콘 미션 활성 → 양보.
         lane_path: /lane/path (N,2, 차량 좌표). 있으면 차로 띠를 경로를 따라 휘게 잡는다 (lane_frame).
         center: 가운데 차로 기본 (3차선 장애물 구간).
         반환: (speed or None, lane_change -1/0/+1)."""
@@ -859,35 +781,25 @@ class ObjAvoid:
                     return None, self._fork_change(s, obs, pts, now)
 
         if self.state == self.CHANGING:
-            self._update_stall(now, lidar_front, cam_obs)
-            self._update_arc_switch(max(0.0, s - self.last_change_s), lat, lane_ok, heading)
+            if s - self.progress_s >= 0.02:
+                self.progress_s, self.progress_time = s, now
             if lat is not None and abs(lat) < self.settle_lat:
                 self.settled += 1
             else:
                 self.settled = 0
-            if self.settled >= self.settle_frames and s - self.last_change_s >= self._arc_end():
+            if self.settled >= self.settle_frames and s - self.last_change_s >= 2 * self.change_arc:
                 self.state = self.ACTIVE
                 self.reason = 'change_done'
-            elif blocked_gap is not None and s - self.last_change_s >= self._arc_end():
-                # 두 원호를 다 돌았으면 (방향은 원래대로) 새 차로 앞 박스를 정렬 기다리지 않고 바로 다시 고른다.
-                # 예전: 정렬(settle)을 기다리며 박스로 다가가다 change_timeout 에야 골라서 0.7 m 앞에서 피하려다 갇힘
-                # (12-07 bag 184810, 가운데로 옮긴 직후 가운데 차로 박스. 카메라 범위 밖이라 시작 때는 안 보였음)
-                self.state = self.ACTIVE
-                self.reason = 'change_done_blocked'
             elif (now - self.progress_time >= self.stall_seconds or
                   now - self.change_started >= self.change_seconds * (1 + self.change_extra / max(
                       1e-6, 2 * self.arc_length)) or
-                  s - self.last_change_s > self.change_timeout + self.change_extra +
-                  max(0.0, self._arc_end() - 2 * self.change_arc)):
+                  s - self.last_change_s > self.change_timeout + self.change_extra):
                 self.state = self.ACTIVE
                 self.reason = 'change_timeout'
                 self.retry = True
-                # 차선 노드는 차 위치로 차로를 다시 잡는다 → 번호도 실제로 옆으로 간 거리로 정한다.
-                # 예전: 첫 원호 거리를 넘었으면 옮겨 갔다고 봄. 원호 중간에 서면(앞 박스) 옆으로는 덜 갔는데도
-                # 옮겼다고 세서, 실제 있는 왼쪽 차로를 도로 밖으로 보고 탈락 → 계속 no_path (12-07 bag 184810)
-                if self.lane_idx is not None:
-                    sign = _sign(self.change_side)
-                    self.lane_idx = int(np.clip(self.lane_idx + self.change_side - sign * self._lanes_crossed(), 1, 3))
+                # 첫 원호도 못 마쳤으면 아직 원래 차로 (차선 노드도 차 위치로 다시 잡음). 넘었으면 옮겨 간 차로
+                if self.lane_idx is not None and s - self.last_change_s < self.change_arc:
+                    self.lane_idx = int(np.clip(self.lane_idx + self.change_side, 1, 3))
                 self.idx_cand = None
                 self.left.reset()
                 self.right.reset()
@@ -926,7 +838,7 @@ class ObjAvoid:
             return 0.0, change
         if self.state == self.CHANGING:
             progress = max(0.0, s - self.last_change_s)
-            if self.change_kind == 'center' and self.arc_switch is None and \
+            if self.change_kind == 'center' and progress < self.change_arc and \
                     self._target_lane_box(self.change_side, self.center_clear, pts,
                                           (*self.change_xy, self.change_yaw)):
                 # 가운데로 가는 중 가운데 차로 앞에 박스가 새로 보임 (카메라 2 m 밖이라 시작 때는 안 보였음).
@@ -942,9 +854,7 @@ class ObjAvoid:
                 self.left.reset()
                 self.right.reset()
                 return min(v_lane, self.avoid_speed), change - side
-            if progress < self._arc_end():
-                first_arc = self.arc_switch is None
-                progress = self._nominal_progress(progress)   # 검사는 기준 원호 위치로
+            if progress < 2 * self.change_arc:
                 # 후보를 검사했던 축을 유지한다. 회전할 때마다 박스의 바운딩 박스가
                 # 부풀어 이미 검사한 경로를 중간에서 막지 않도록 한다.
                 heading = self.map.yaw - self.change_yaw
@@ -956,7 +866,7 @@ class ObjAvoid:
                     # 변경을 시작한 뒤 옮겨 갈 차로 앞에 물체가 새로 보임 (엇갈린 박스, 12-07 bag 141204).
                     # 아직 첫 원호 중이면 같은 원호를 더 길게 이어 두 칸 변경으로 → 경로가 비면 멈추지 않고 계속
                     sweep2 = None
-                    if getattr(self, 'can_upgrade', False) and first_arc:
+                    if getattr(self, 'can_upgrade', False) and progress < self.change_arc:
                         sweep2 = change_sweep(self.arcs[2], _sign(self.change_side), *self.body, progress, heading)
                     if sweep2 is not None and not path_blocked(sweep2, plan_obs, plan_pts, self.min_points):
                         sign = _sign(self.change_side)
@@ -964,7 +874,6 @@ class ObjAvoid:
                         self.change_arc = self.arcs[2]
                         self.change_extra = 2 * (self.change_arc - self.arc_length)
                         self.can_upgrade = False
-                        self.lat_armed = False   # 차선 노드 목표가 한 칸 더 옮겨짐 → 새 기준 lat 를 다시 기다림
                         self.changes += 1
                         self.reason = 'change_upgrade_x2'
                         if self.lane_idx is not None:
@@ -982,7 +891,7 @@ class ObjAvoid:
                         # 더 앞(옮겨 갈 차로 앞쪽) 박스: 서지 않고 변경을 마친 뒤 다시 고른다
                         self.reason = 'change_continue'
                         self.info['far_blocked'] = True
-                direction = _sign(self.change_side) * (1 if first_arc else -1)
+                direction = _sign(self.change_side) * (1 if progress < self.change_arc else -1)
                 self.planned_steer = direction * self.arc_steer
         # 차선 변경 중에는 차가 장애물에서 비켜 가는 중이라 정지 거리의 절반까지 허용 (멈춰 버리는 것 방지)
         limit = self.stop_gap * (0.5 if self.state == self.CHANGING else 1.0)
