@@ -41,6 +41,9 @@ class SlowNode(Node):
             handoff_stop=float(d('handoff_stop', 0.0).value))
         self.use_sign = bool(d('use_sign', True).value)
         self.use_zigzag = bool(d('use_zigzag', True).value)
+        self.zigzag_start = bool(d('zigzag_start', True).value)
+        self.zigzag_frames = int(d('zigzag_frames', 3).value)
+        self.zig_count = 0
         self.use_slow_down = bool(d('use_slow_down', True).value)
         self.stages = [int(x) for x in d('stages', [1, 2, 3, 4, 7, 8, 9, 10]).value]
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
@@ -126,9 +129,12 @@ class SlowNode(Node):
         if cone_ok:
             v_lane = self.cone.drive.speed   # 콘 구간은 차선이 안 보여도 콘 경로 속도 기준
         cue = self.cue or (self.use_zigzag and self.zigzag > 0)
+        # 지그재그가 연속 zigzag_frames 틱 보이면 흰 선 없이도 서행 시작 (한두 프레임 오검출 무시)
+        self.zig_count = self.zig_count + 1 if self.zigzag > 0 else 0
+        zig_start = self.use_zigzag and self.zigzag_start and self.zig_count >= self.zigzag_frames
         allowed = self.stage < 0 or self.stage in self.stages
         v = self.mission.step(self.s, v_lane, self.v, self.diamond, self.line, cue,
-                              self.stage, allowed, self.done)
+                              self.stage, allowed, self.done, zigzag=zig_start)
         self.cue = False
         m = self.mission
         active = v is not None and m.state == SLOW

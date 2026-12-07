@@ -159,3 +159,24 @@ def test_free_sign_waits_for_line():
     m.step(1.2, 1.0, 0.5, line_dist=0.5, stage=1)      # 다음 선이 앞에 보임 (s=1.7)
     assert m.step(1.6, 1.0, 0.5, stage=1) is not None
     assert m.step(1.75, 1.0, 0.5, stage=1) is None and m.end_reason == 'next_line'
+
+
+def test_zigzag_starts_without_line():
+    m = SlowMission(ratio=0.5, max_speed=1.0)
+    out = drive(m, 0.0, 1.0, v_lane=1.0, v_meas=1.0, zigzag=lambda s: s >= 0.5, stage=8)
+    slow = [s for s, v in out if v is not None]
+    assert slow and abs(slow[0] - 0.5) < 0.03
+    assert m.reason == 'zigzag'
+
+
+def test_zigzag_waits_for_visible_line():
+    m = SlowMission(ratio=0.5, max_speed=1.0)
+
+    def line(s):
+        d = 1.0 - s
+        return d if 0.06 < d < 1.2 else -1.0
+
+    out = drive(m, 0.0, 1.5, v_lane=1.0, v_meas=1.0, line_dist=line, zigzag=True, stage=8)
+    slow = [s for s, v in out if v is not None]
+    assert slow and abs(slow[0] - 1.0) < 0.05     # 선이 보이면 선에서 시작 (미리 X)
+    assert m.reason == 'line'

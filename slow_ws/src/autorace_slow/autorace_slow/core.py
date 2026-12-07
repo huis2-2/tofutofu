@@ -5,6 +5,7 @@
   기억(v_entry)하고 바로 v_entry * ratio 로 줄인다.
 
 IDLE ─(마름모/서행 글씨/표지/지그재그 보임)→ ARMED ─(앞바퀴가 흰 선 통과)→ SLOW ─(끝 조건)→ IDLE
+지그재그 선이 (몇 프레임 연속) 보이면 흰 선을 못 봐도 바로 SLOW. 앞에 흰 선이 잡혀 있으면 그 선을 넘을 때 시작
 
 - 흰 선 위치: lane_node 의 horizontal_line 거리를 엔코더 거리 s 로 기억 (가까우면 카메라에서 사라지므로)
 - 마름모는 선 바로 뒤(도면 약 10 cm)에 있다 → 마름모 앞 match_window 안의 선만 서행 시작선으로 인정.
@@ -154,22 +155,23 @@ class SlowMission:
 
     # ----- 메인 -----
     def step(self, s, v_lane, v_meas=0.0, marker_dist=-1.0, line_dist=-1.0, cue=False,
-             stage=-1, arm_allowed=True, done=None):
+             stage=-1, arm_allowed=True, done=None, zigzag=False):
         """marker_dist: 마름모 거리 (앞바퀴 기준, 없으면 <0). cue: 서행 글씨/표지/지그재그 보임.
+        zigzag: 지그재그 선이 확실히 보임 → 앞에 잡힌 흰 선이 없으면 흰 선 없이 바로 서행 시작.
         done: {'crosswalk': n, 'signal': m} 정지 미션이 정지·대기를 마치고 PASS 로 간 누적 횟수.
         반환: 명령 속도 (None = 비활성)."""
         self._observe_line(s, line_dist)
         seen = self._observe_marker(s, marker_dist)
 
         if self.state == IDLE:
-            if arm_allowed and (seen or cue):
+            if arm_allowed and (seen or cue or zigzag):
                 self.state = ARMED
                 self.arm_s = s
             else:
                 return None
 
         if self.state == ARMED:
-            if seen or cue:
+            if seen or cue or zigzag:
                 self.arm_s = s
             if not arm_allowed or s - self.arm_s > self.arm_distance:
                 self.state = IDLE
@@ -181,6 +183,8 @@ class SlowMission:
                 self._start(s, v_lane, v_meas, stage, 'line', done)
             elif self.marker_s is not None and s >= self.marker_s - self.line_to_marker:
                 self._start(s, v_lane, v_meas, stage, 'marker', done)   # 선을 못 봄
+            elif zigzag and self.next_line is None:
+                self._start(s, v_lane, v_meas, stage, 'zigzag', done)   # 흰 선 없이 지그재그만
             else:
                 return None
 
