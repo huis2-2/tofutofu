@@ -47,9 +47,11 @@ def run(args):
         exit_distance=g('exit_distance', 0.6),
         speed=args.speed if args.speed else g('speed', 0.5), max_steer=g('max_steer', 0.349),
         steer_filter=g('steer_filter', 0.5), steer_gain=g('steer_gain', 1.0),
+        max_steer_step=g('max_steer_step', 0.0), lock_sides=g('lock_sides', False),
         blind_speed=g('blind_speed', 0.25), start_max_y=g('start_max_y', 0.6), require_yolo=False, link_max=g('link_max', 0.7),
         max_turn_deg=g('max_turn_deg', 75.0),
-        cone_map=ConeMap(wb, assoc_dist=g('assoc_dist', 0.12), min_hits=g('min_hits', 2)))
+        cone_map=ConeMap(wb, assoc_dist=g('assoc_dist', 0.12), min_hits=g('min_hits', 2),
+                         side_lock_votes=g('side_lock_votes', 3)))
     left, right, f = s_course(args.n, args.spacing, args.half, args.amp, args.period)
     world = np.vstack([left, right])
     rng = np.random.default_rng(args.seed)

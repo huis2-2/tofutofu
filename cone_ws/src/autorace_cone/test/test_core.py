@@ -67,7 +67,9 @@ import pytest  # noqa: E402
 
 
 @pytest.mark.parametrize('kw', [dict(max_steer=0.349),
-                                dict(max_steer=0.30, steer_gain=0.85, lookahead=0.55)])  # cone.yaml
+                                dict(max_steer=0.30, steer_gain=0.85, lookahead=0.55),
+                                dict(max_steer=0.30, steer_gain=0.85, lookahead=0.55,
+                                     steer_filter=0.35, max_steer_step=0.03)])  # cone.yaml
 def test_drives_through_s_course_without_hitting_cones(kw):
     """차량 모델 + 카메라 시야(앞 0.35~1.8 m, ±50°)로 S자 통과."""
     left, right, f = s_course()
@@ -188,3 +190,78 @@ def test_steer_gain_and_limit():
     a = full.step(0.0, path + [[0.6, -0.2]])[1]
     b = soft.step(0.0, path + [[0.6, -0.2]])[1]
     assert 0 < b < a and b <= 0.26 + 1e-9
+
+
+def test_pursue_target_interpolated_at_lookahead():
+    """목표점 = 경로 위 정확히 lookahead 거리 (경로 점이 띄엄띄엄이어도 안 튐)."""
+    from autorace_cone.core import pursue
+    path = np.array([[0.3, 0.0], [0.9, 0.3]])
+    _, tgt = pursue(path, 0.55, 0.26, 1.0)
+    assert abs(float(np.hypot(*tgt)) - 0.55) < 1e-6
+    assert 0.3 < tgt[0] < 0.9 and 0.0 < tgt[1] < 0.3
+    # 점이 하나 더 생겨도 같은 선분 위면 목표 그대로
+    _, tgt2 = pursue(np.array([[0.3, 0.0], [0.6, 0.15], [0.9, 0.3]]), 0.55, 0.26, 1.0)
+    assert np.allclose(tgt, tgt2, atol=1e-6)
+
+
+def test_steer_step_limited():
+    cc = ConeCourse(require_yolo=False, steer_filter=1.0, max_steer_step=0.03, max_steer=0.349)
+    _, s1 = cc.step(0.0, [[0.6, 0.45], [0.6, -0.05]])    # 왼쪽으로 크게 꺾을 상황
+    assert 0 < s1 <= 0.03 + 1e-9
+    _, s2 = cc.step(0.01, [[0.6, 0.45], [0.6, -0.05]])
+    assert s2 - s1 <= 0.03 + 1e-9
+
+
+def test_locked_side_not_taken_by_other_chain():
+    """왼쪽으로 고정된 콘은 차 오른쪽(y<0)에 있어도 왼쪽 줄 첫 콘이 되고, 오른쪽 줄로 안 감."""
+    cones = np.array([[0.3, -0.05], [0.5, -0.45], [0.8, 0.1], [0.9, -0.3]])
+    L, R = build_chains(cones)                          # 예전: y 부호로 나눔 → 첫 콘이 오른쪽 줄
+    assert any(np.allclose(p, cones[0]) for p in R)
+    L, R = build_chains(cones, sides=[1, -1, 0, 0])
+    assert np.allclose(L[0], cones[0])
+    assert not any(np.allclose(p, cones[0]) for p in R)
+
+
+def test_side_votes_lock_after_n():
+    m = ConeMap(min_hits=1, side_lock_votes=3)
+    m.add([[0.6, 0.3], [0.6, -0.2]])
+    for k in range(3):
+        m.vehicle_cones()
+        assert (m.sides() == 0).all() if k == 0 else True
+        m.vote_sides([1, -1])
+    m.vehicle_cones()
+    assert list(m.sides()) == [1, -1]
+    m.vote_sides([-1, 1])                    # 고정 뒤에는 반대 표로 안 바뀜
+    assert list(m.sides()) == [1, -1]
+
+
+def test_lock_sides_drives_s_course():
+    left, right, f = s_course()
+    world = np.vstack([left, right])
+    cc = ConeCourse(require_yolo=False, speed=0.5, max_steer=0.30, steer_gain=0.85, lookahead=0.55,
+                    steer_filter=0.35, max_steer_step=0.03, lock_sides=True)
+    x, y, yaw, s, dt, L = 0.0, 0.0, 0.0, 0.0, 0.033, 0.26
+    min_clear, ran = 9.0, False
+    rng = np.random.default_rng(0)
+    for _ in range(400):
+        c, sn = math.cos(yaw), math.sin(yaw)
+        rel = world - [x, y]
+        veh = np.column_stack([c * rel[:, 0] + sn * rel[:, 1], -sn * rel[:, 0] + c * rel[:, 1]])
+        vis = (veh[:, 0] > 0.35) & (veh[:, 0] < 1.8) & (np.abs(np.arctan2(veh[:, 1], veh[:, 0])) < 0.87)
+        out = cc.step(s, veh[vis] + rng.normal(0, 0.02, (int(vis.sum()), 2)), None, course_known=True)
+        if out is None:
+            if ran:
+                break
+            v, steer = 0.5, 0.0
+        else:
+            ran = True
+            v, steer = out
+        x += v * dt * math.cos(yaw)
+        y += v * dt * math.sin(yaw)
+        yaw += v * dt * math.tan(steer) / L
+        s += v * dt
+        for t in np.linspace(-0.08, 0.33, 6):
+            px, py = x + t * math.cos(yaw), y + t * math.sin(yaw)
+            min_clear = min(min_clear, float(np.min(np.hypot(world[:, 0] - px, world[:, 1] - py))))
+    assert ran and x > left[-1, 0] - 0.2
+    assert min_clear > 0.12, min_clear
