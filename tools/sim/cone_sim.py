@@ -43,10 +43,11 @@ def run(args):
     cc = ConeCourse(
         wheelbase=wb, roi_x=(g('roi_x_min', -0.3), g('roi_x_max', 2.0)), roi_y=g('roi_y', 1.2),
         lookahead=args.lookahead if args.lookahead else g('lookahead', 0.6),
-        half_gap=g('half_gap', 0.25), min_cones=g('min_cones', 2),
+        half_gap=g('half_gap', 0.25), min_cones=g('min_cones', 1),
         exit_distance=g('exit_distance', 0.6),
         speed=args.speed if args.speed else g('speed', 0.5), max_steer=g('max_steer', 0.349),
-        steer_filter=g('steer_filter', 0.5), require_yolo=False, link_max=g('link_max', 0.7),
+        steer_filter=g('steer_filter', 0.5), steer_gain=g('steer_gain', 1.0),
+        blind_speed=g('blind_speed', 0.25), start_max_y=g('start_max_y', 0.6), require_yolo=False, link_max=g('link_max', 0.7),
         max_turn_deg=g('max_turn_deg', 75.0),
         cone_map=ConeMap(wb, assoc_dist=g('assoc_dist', 0.12), min_hits=g('min_hits', 2)))
     left, right, f = s_course(args.n, args.spacing, args.half, args.amp, args.period)
