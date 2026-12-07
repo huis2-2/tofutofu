@@ -1,7 +1,5 @@
 """라바콘 구간: YOLO 방향 확인 + LiDAR 위치 기반 중앙 경로 주행.
 
-줄 나누기: 가까운 콘부터 같은 줄 콘을 잇되, 직전 중앙 경로(기준선)의 반대편으로는 잇지 않는다 (build_chains ref).
-
 시작: 갈림길을 지난 뒤(fork_ok)에만. 앞 start_dist 안, 좌우 start_max_y 안에 콘이 min_cones 개(기본 1).
 주행: 콘 줄 중앙선 Pure Pursuit. 조향은 steer_gain 배 + max_steer 로 작게 (S 가 완만함).
      콘이 하나만 보여도 그 콘에서 half_gap 만큼 안쪽으로 간다.
@@ -178,31 +176,15 @@ class ConeMap:
         return np.array(out) if out else np.zeros((0, 2))
 
 
-def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, ref=None, max_offset=0.6,
-                 side_tol=0.05):
-    """콘을 왼쪽 줄과 오른쪽 줄로 연결.
-
-    ref: 직전 중앙 경로 (차량 좌표). 있으면
-      - 줄의 첫 콘을 y 부호 대신 '기준선의 어느 쪽인가'로 고른다 (커브에서 왼쪽 줄 콘이 y<0 에 있어도 왼쪽)
-      - 기준선 반대쪽(side_tol 넘게)에 있는 콘으로는 잇지 않는다 → 줄이 반대편 콘으로 건너가지 못함
-      - 기준선에서 max_offset 보다 먼 콘(다른 줄·사람)은 뺀다
-    12-07 bag 140237 라바콘: 두 줄 간격이 link_max 보다 좁아 줄이 반대편으로 건너가 중앙 경로가 프레임마다 좌우로 튐
-    (조향 ±17° 를 0.2~0.4 초마다 왕복)."""
+def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3):
+    """콘을 왼쪽 줄과 오른쪽 줄로 연결."""
     cones = np.asarray(cones, np.float64).reshape(-1, 2)
     n = len(cones)
     free = np.ones(n, bool)
     cand = cones[:, 0] > -start_behind
-    lat, ref_ok = reference_offsets(cones, ref)
-    if lat is None:
-        side = cones[:, 1]
-        bad = np.zeros(n, bool)
-    else:
-        side = np.where(ref_ok, lat, cones[:, 1])
-        bad = ref_ok & (np.abs(lat) > max_offset)
-        free &= ~bad
     chains = []
     for sgn in (1, -1):
-        idx = np.nonzero(free & cand & (sgn * side > 0))[0]
+        idx = np.nonzero(free & cand & (sgn * cones[:, 1] > 0))[0]
         if len(idx):
             i = idx[np.argmin(np.hypot(cones[idx, 0], cones[idx, 1]))]
             free[i] = False
@@ -211,7 +193,7 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, ref=N
             chains.append([])
     cos_max = math.cos(math.radians(max_turn_deg))
 
-    def best_next(chain, sgn):
+    def best_next(chain):
         if not chain:
             return None, 1e9
         tip = cones[chain[-1]]
@@ -221,14 +203,12 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, ref=N
         for j in np.nonzero(free)[0]:
             v = cones[j] - tip
             d = float(np.hypot(*v))
-            if lat is not None and ref_ok[j] and sgn * lat[j] < -side_tol:
-                continue          # 기준선 반대편 콘
             if 0.03 < d < bd and float(v @ dvec) / d > cos_max:
                 best, bd = j, d
         return best, bd
 
     while True:
-        (jl, dl), (jr, dr) = best_next(chains[0], 1), best_next(chains[1], -1)
+        (jl, dl), (jr, dr) = best_next(chains[0]), best_next(chains[1])
         if jl is None and jr is None:
             break
         if jl is not None and jl == jr:
@@ -241,46 +221,6 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, ref=N
                 chains[k].append(j)
                 free[j] = False
     return cones[chains[0]], cones[chains[1]]
-
-
-def _reference_line(ref, ahead=1.5):
-    """기준선 (차량 좌표). 차 뒤(-0.5,0) → 차(0,0) → 직전 경로(차 앞 부분) → 끝 방향으로 ahead 연장.
-    ref 가 없으면 차 앞 직선."""
-    pts = [[-0.5, 0.0], [0.0, 0.0]]
-    if ref is not None and len(ref):
-        r = np.asarray(ref, np.float64).reshape(-1, 2)
-        r = r[r[:, 0] > 0.05]
-        for q in r:
-            if q[0] > pts[-1][0] + 0.02:      # x 가 늘어나는 점만 (접힌 부분 버림)
-                pts.append(list(q))
-    p = np.array(pts)
-    d = p[-1] - p[-2]
-    p = np.vstack([p, p[-1] + ahead * d / max(1e-6, np.linalg.norm(d))])
-    return p
-
-
-def reference_offsets(cones, ref):
-    """각 콘이 기준선(직전 중앙 경로)의 왼쪽(+)/오른쪽(−)으로 얼마나 떨어졌는지, 그리고 그 값을 믿을 수 있는지
-    (기준선이 실제로 있는 범위 안인지; 연장한 부분·차 뒤는 못 믿음). ref 가 없으면 (None, None)."""
-    cones = np.asarray(cones, np.float64).reshape(-1, 2)
-    if ref is None or not len(cones):
-        return None, None
-    r = np.asarray(ref, np.float64).reshape(-1, 2)
-    r = r[r[:, 0] > 0.05]
-    if not len(r):
-        return None, None
-    line = _reference_line(r)
-    a, b = line[:-1], line[1:]
-    seg = b - a
-    seg_len = np.maximum(1e-9, np.linalg.norm(seg, axis=1))
-    rel = cones[:, None, :] - a[None, :, :]
-    t = np.clip((rel * seg[None]).sum(-1) / seg_len ** 2, 0.0, 1.0)
-    foot = a[None] + t[..., None] * seg[None]
-    j = np.argmin(np.linalg.norm(cones[:, None, :] - foot, axis=-1), axis=1)
-    i = np.arange(len(cones))
-    lat = (seg[j, 0] * rel[i, j, 1] - seg[j, 1] * rel[i, j, 0]) / seg_len[j]
-    ok = (cones[:, 0] > 0.0) & (cones[:, 0] <= r[:, 0].max() + 0.1)
-    return lat, ok
 
 
 def _chain_normals(chain):
@@ -335,8 +275,7 @@ class ConeCourse:
                  half_gap=0.25, min_cones=1, exit_distance=0.6, speed=0.5, max_steer=0.349,
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
-                 steer_gain=1.0, start_dist=0.8, start_max_y=0.6, steer_rate_max=0.0,
-                 odom_steer_tau=0.0, split_offset=0.6, ref_hold=1.0, body_x=(-0.1, 0.35), body_half=0.10):
+                 steer_gain=1.0, start_dist=0.8, start_max_y=0.6):
         self.L = wheelbase
         self.roi_x = roi_x
         self.roi_y = roi_y
@@ -356,17 +295,7 @@ class ConeCourse:
         self.max_turn_deg = max_turn_deg
         self.min_cam_cones = min_cam_cones
         self.blind_speed = blind_speed
-        self.steer_rate_max = steer_rate_max   # rad/s. 0 = 제한 없음
-        self.odom_steer_tau = odom_steer_tau   # s. 지도 자기 위치에 쓸 조향을 서보처럼 늦춤 (0 = 명령 그대로)
-        self.split_offset = split_offset       # 기준선에서 이보다 먼 콘(다른 줄·사람)은 줄에서 뺌
-        self.ref_hold = ref_hold               # 경로를 못 만들 때 직전 기준선을 이 거리 동안 유지
-        self.body_x = body_x                   # 이 차체 영역 안 콘은 유령 (지도 오차) → 경로에서 뺌
-        self.body_half = body_half
         self.map = cone_map or ConeMap(wheelbase)
-        self.ref_world = None                  # 직전 중앙 경로 (세계 좌표, 콘 지도와 같은 좌표계)
-        self.ref_s = -1e9
-        self.odom_steer = 0.0
-        self.last_t = None
         self.reason = ''
         self.active = False
         self.armed_until = -1e9
@@ -389,23 +318,13 @@ class ConeCourse:
         return pts
 
     def step(self, s, cones, steer_cmd=None, allowed=True, course_known=False, cam_count=None,
-             lidar_only=None, fork_ok=True, now=None):
+             lidar_only=None, fork_ok=True):
         """YOLO 확인 콘 신규 등록, LiDAR 단독 군집은 기존 콘 갱신.
         cam_count: 이번 프레임 카메라 콘 수 (None = 검사 안 함, 단독 시험용).
-        fork_ok: 갈림길을 지났는지. False 면 시작하지 않는다 (이미 주행 중이면 영향 없음).
-        now: 시각 (s). 조향 변화율 제한·서보 지연 모델에 씀. None = 한 번에 1/30 초로 봄."""
-        dt = 1.0 / 30.0 if now is None or self.last_t is None else max(1e-3, min(0.2, now - self.last_t))
-        self.last_t = now
+        fork_ok: 갈림길을 지났는지. False 면 시작하지 않는다 (이미 주행 중이면 영향 없음)."""
         ds = 0.0 if self.last_s is None else s - self.last_s
         self.last_s = s
-        cmd = self.steer if steer_cmd is None else steer_cmd
-        # 명령 조향이 좌우로 빨리 바뀌면 실제 바퀴는 다 못 따라간다 → 지도 자기 위치가 실제보다 많이 돌아
-        # 콘이 엉뚱한 곳으로 옮겨지고 유령 콘이 쌓인다 (12-07 bag: 실제 콘 10 개 안팎인데 지도 33~48 개)
-        if self.odom_steer_tau > 0:
-            self.odom_steer += (1.0 - math.exp(-dt / self.odom_steer_tau)) * (cmd - self.odom_steer)
-        else:
-            self.odom_steer = cmd
-        self.map.move(ds, self.odom_steer)
+        self.map.move(ds, self.steer if steer_cmd is None else steer_cmd)
         cones = self._roi(cones)
         extra = self._roi(lidar_only if lidar_only is not None else np.zeros((0, 2)))
 
@@ -431,7 +350,6 @@ class ConeCourse:
                 self.map.reset()
                 self.last_seen_s = s
                 self.steer = 0.0
-                self.ref_world = None
                 self.reason = 'start'
             else:
                 self.reason = ('no_arm' if not armed else 'no_camera_cone' if not cam_ok
@@ -449,11 +367,6 @@ class ConeCourse:
         known = self.map.vehicle_cones()
         if len(known) == 0 and len(cones):
             known = cones
-        if len(known):
-            # 차체 위에 있는 콘은 있을 수 없다 (있었으면 이미 부딪힘) → 지도 오차로 생긴 유령
-            on_body = ((known[:, 0] > self.body_x[0]) & (known[:, 0] < self.body_x[1]) &
-                       (np.abs(known[:, 1]) < self.body_half))
-            known = known[~on_body]
 
         if len(known) and bool((known[:, 0] > -0.05).any()):
             self.last_seen_s = s
@@ -462,15 +375,8 @@ class ConeCourse:
             self.reason = 'exit'
             return None
 
-        ref = None
-        if self.ref_world is not None and s - self.ref_s <= self.ref_hold:
-            ref = np.array([self.map.to_vehicle(p) for p in self.ref_world])
-        self.left, self.right = build_chains(known, self.link_max, self.max_turn_deg, ref=ref,
-                                             max_offset=self.split_offset)
+        self.left, self.right = build_chains(known, self.link_max, self.max_turn_deg)
         self.path = center_path(self.left, self.right, self.half_gap)
-        if self.path is not None:
-            self.ref_world = [self.map.to_world(p) for p in self.path]
-            self.ref_s = s
         delta = None
 
         if self.path is not None:
@@ -488,9 +394,5 @@ class ConeCourse:
             # S 가 완만해서 PP 그대로면 과하게 꺾음 → gain 으로 줄이고 max_steer 로 자름
             delta = max(-self.max_steer, min(self.max_steer, delta * self.steer_gain))
 
-        step = self.steer_filter * (delta - self.steer)
-        if self.steer_rate_max > 0:
-            lim = self.steer_rate_max * dt
-            step = max(-lim, min(lim, step))
-        self.steer += step
+        self.steer += self.steer_filter * (delta - self.steer)
         return speed, self.steer

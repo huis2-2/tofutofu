@@ -81,9 +81,6 @@ class ConeNode(Node):
             max_turn_deg=float(d('max_turn_deg', 75.0).value),
             min_cam_cones=int(d('min_cam_cones', 1).value),
             blind_speed=float(d('blind_speed', 0.25).value),
-            steer_rate_max=float(d('steer_rate_max', 0.0).value),
-            odom_steer_tau=float(d('odom_steer_tau', 0.0).value),
-            split_offset=float(d('split_offset', 0.6).value),
             cone_map=ConeMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.12).value),
                              min_hits=int(d('min_hits', 2).value)))
 
@@ -191,7 +188,7 @@ class ConeNode(Node):
         known = self.stage in self.known_stages
         out = self.core.step(self.s, cones, self.steer_cmd, allowed, course_known=known,
                              cam_count=n_cam if n_cam is not None else 0, lidar_only=extra,
-                             fork_ok=self.fork_ok(), now=now)
+                             fork_ok=self.fork_ok())
         active = out is not None
         if active != self.was_active:
             self.get_logger().info(
