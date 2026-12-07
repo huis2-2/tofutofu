@@ -73,6 +73,8 @@ class ConeNode(Node):
             max_steer=float(d('max_steer', 0.349).value),
             steer_filter=float(d('steer_filter', 0.5).value),
             steer_gain=float(d('steer_gain', 1.0).value),
+            max_steer_step=float(d('max_steer_step', 0.0).value),
+            lock_sides=bool(d('lock_sides', False).value),
             start_dist=float(d('start_dist', 0.8).value),
             start_max_y=float(d('start_max_y', 0.6).value),
             arm_distance=float(d('arm_distance', 3.0).value),
@@ -82,7 +84,8 @@ class ConeNode(Node):
             min_cam_cones=int(d('min_cam_cones', 1).value),
             blind_speed=float(d('blind_speed', 0.25).value),
             cone_map=ConeMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.12).value),
-                             min_hits=int(d('min_hits', 2).value)))
+                             min_hits=int(d('min_hits', 2).value),
+                             side_lock_votes=int(d('side_lock_votes', 3).value)))
 
         # 카메라 → 지면 (lane_ws). lane.yaml 의 /** 블록과 같은 이름
         self.ground = None

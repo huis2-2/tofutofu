@@ -5,6 +5,11 @@
      콘이 하나만 보여도 그 콘에서 half_gap 만큼 안쪽으로 간다.
      경로를 못 만들면 멈추지 않고 blind_speed 로 직진 쪽으로 풀면서 간다
      (멈추면 엔코더 거리가 안 늘어서 exit_distance 종료가 영원히 안 됨).
+줄 고정 (lock_sides, 기본 꺼짐): 콘 지도에 콘마다 왼쪽/오른쪽 표를 모아 side_lock_votes 번 같은 줄이면 고정.
+     줄 첫 콘을 고를 때 고정된 콘을 먼저 쓰고, 반대 줄로 고정된 콘은 못 가져간다
+     → S자에서 왼쪽 줄 콘이 차 오른쪽에 와도 줄이 덜 뒤바뀜. 엔코더 오차가 크면 오히려 나빠짐 (시뮬).
+조향 출력: 목표점은 경로 위 정확히 lookahead 거리 지점(보간), 한 틱 조향 변화는 max_steer_step 이하.
+     둘 다 콘 노드 안에서만 쓰는 것 (차선·장애물 조향과 무관).
 """
 
 import math
@@ -111,8 +116,9 @@ class ConeMap:
     """콘 위치를 세계 좌표로 기억. 자기 위치는 거리 + 조향 적분."""
 
     def __init__(self, wheelbase=0.26, assoc_dist=0.12, blend=0.3, behind=0.4, forget_dist=3.0,
-                 min_hits=2):
+                 min_hits=2, side_lock_votes=3):
         self.L = wheelbase
+        self.side_lock_votes = side_lock_votes
         self.assoc_dist = assoc_dist
         self.blend = blend
         self.behind = behind
@@ -123,7 +129,8 @@ class ConeMap:
     def reset(self):
         self.x = self.y = self.yaw = 0.0
         self.odo = 0.0
-        self.cones = []
+        self.cones = []      # [x, y, 본 횟수, 마지막으로 본 거리, 줄 표 (+ 왼쪽 / - 오른쪽)]
+        self.refs = []       # vehicle_cones() 결과 순서대로 지도 콘
 
     def move(self, ds, steer):
         if ds <= 0:
@@ -155,7 +162,7 @@ class ConeMap:
                     best, bd = cone, d
             if best is None:
                 if create:
-                    self.cones.append([wx, wy, 1, self.odo])
+                    self.cones.append([wx, wy, 1, self.odo, 0])
             else:
                 best[0] += self.blend * (wx - best[0])
                 best[1] += self.blend * (wy - best[1])
@@ -163,8 +170,8 @@ class ConeMap:
                 best[3] = self.odo
 
     def vehicle_cones(self):
-        """지난 콘 정리 후 차량 좌표 콘 반환."""
-        keep, out = [], []
+        """지난 콘 정리 후 차량 좌표 콘 반환. 같은 순서의 지도 콘은 self.refs."""
+        keep, out, refs = [], [], []
         for cone in self.cones:
             vx, vy = self.to_vehicle(cone)
             if vx < -self.behind or self.odo - cone[3] > self.forget_dist:
@@ -172,28 +179,58 @@ class ConeMap:
             keep.append(cone)
             if cone[2] >= self.min_hits:
                 out.append((vx, vy))
+                refs.append(cone)
         self.cones = keep
+        self.refs = refs
         return np.array(out) if out else np.zeros((0, 2))
 
+    def sides(self):
+        """self.refs 순서의 고정된 줄: +1 왼쪽, -1 오른쪽, 0 아직 모름."""
+        n = self.side_lock_votes
+        if n <= 0:
+            return np.zeros(len(self.refs), int)
+        return np.array([1 if c[4] >= n else -1 if c[4] <= -n else 0 for c in self.refs], int)
 
-def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3):
-    """콘을 왼쪽 줄과 오른쪽 줄로 연결."""
+    def vote_sides(self, sides):
+        """이번 프레임 줄 배정(self.refs 순서, +1/-1/0)을 표로 더한다. 고정된 콘은 그대로."""
+        n = self.side_lock_votes
+        for cone, sd in zip(self.refs, sides):
+            if sd and abs(cone[4]) < n:
+                if cone[4] * sd < 0:
+                    cone[4] = 0          # 반대로 잡혔으면 처음부터 다시
+                cone[4] += int(sd)
+
+
+def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, sides=None,
+                 return_idx=False):
+    """콘을 왼쪽 줄과 오른쪽 줄로 연결.
+
+    sides: 콘마다 이미 고정된 줄 (+1 왼쪽, -1 오른쪽, 0 모름). 줄 잇기는 예전처럼 거리·꺾임으로 하되
+           (1) 줄 첫 콘은 그 줄로 고정된 콘 중 가장 가까운 것, (2) 반대 줄로 고정된 콘은 못 가져감.
+           고정 콘을 무조건 다 넣으면 엔코더·조향 적분 오차로 밀린 옛 콘까지 들어가 줄이 지그재그가 됨 (시뮬).
+           None 이면 매번 새로 나눔 (예전 방식).
+    return_idx: True 면 (왼쪽 인덱스, 오른쪽 인덱스) 도 같이 반환.
+    """
     cones = np.asarray(cones, np.float64).reshape(-1, 2)
     n = len(cones)
     free = np.ones(n, bool)
     cand = cones[:, 0] > -start_behind
+    sides = np.zeros(n, int) if sides is None else np.asarray(sides, int).reshape(-1)
+    dist = np.hypot(cones[:, 0], cones[:, 1])
     chains = []
     for sgn in (1, -1):
-        idx = np.nonzero(free & cand & (sgn * cones[:, 1] > 0))[0]
+        idx = np.nonzero(free & cand & (sides == sgn))[0]
+        if not len(idx):
+            idx = np.nonzero(free & cand & (sides == 0) & (sgn * cones[:, 1] > 0))[0]
         if len(idx):
-            i = idx[np.argmin(np.hypot(cones[idx, 0], cones[idx, 1]))]
+            i = idx[np.argmin(dist[idx])]
             free[i] = False
             chains.append([i])
         else:
             chains.append([])
     cos_max = math.cos(math.radians(max_turn_deg))
 
-    def best_next(chain):
+    def best_next(chain, sgn):
         if not chain:
             return None, 1e9
         tip = cones[chain[-1]]
@@ -203,12 +240,14 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3):
         for j in np.nonzero(free)[0]:
             v = cones[j] - tip
             d = float(np.hypot(*v))
+            if sides[j] == -sgn:
+                continue
             if 0.03 < d < bd and float(v @ dvec) / d > cos_max:
                 best, bd = j, d
         return best, bd
 
     while True:
-        (jl, dl), (jr, dr) = best_next(chains[0]), best_next(chains[1])
+        (jl, dl), (jr, dr) = best_next(chains[0], 1), best_next(chains[1], -1)
         if jl is None and jr is None:
             break
         if jl is not None and jl == jr:
@@ -220,6 +259,8 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3):
             if j is not None:
                 chains[k].append(j)
                 free[j] = False
+    if return_idx:
+        return cones[chains[0]], cones[chains[1]], chains[0], chains[1]
     return cones[chains[0]], cones[chains[1]]
 
 
@@ -255,6 +296,17 @@ def center_path(left, right, half_gap=0.25):
     return np.array(keep)
 
 
+def _point_at_range(a, b, r):
+    """선분 a→b 위에서 원점과 거리 r 인 점 (|a| <= r <= |b| 가정). 못 찾으면 b."""
+    d = b - a
+    qa, qb, qc = float(d @ d), 2.0 * float(a @ d), float(a @ a) - r * r
+    disc = qb * qb - 4 * qa * qc
+    if qa < 1e-12 or disc < 0:
+        return b
+    t = (-qb + math.sqrt(disc)) / (2 * qa)
+    return a + min(1.0, max(0.0, t)) * d
+
+
 def pursue(path, lookahead, wheelbase, max_steer):
     """Pure Pursuit 조향각 계산."""
     ahead = path[path[:, 0] > 0.05]
@@ -262,7 +314,14 @@ def pursue(path, lookahead, wheelbase, max_steer):
         return None, None
     da = np.hypot(ahead[:, 0], ahead[:, 1])
     i = np.nonzero(da >= lookahead)[0]
-    tgt = ahead[i[0]] if len(i) else ahead[-1]
+    if len(i):
+        # 경로 점이 띄엄띄엄이라 "lookahead 넘는 첫 점"을 쓰면 점이 생기고 사라질 때마다 목표가 튐
+        # → 그 앞 점과의 선분 위에서 차와 정확히 lookahead 거리인 점으로 보간
+        b = ahead[i[0]]
+        a = ahead[i[0] - 1] if i[0] > 0 else np.zeros(2)
+        tgt = _point_at_range(a, b, lookahead)
+    else:
+        tgt = ahead[-1]
     ld = max(1e-3, float(np.hypot(*tgt)))
     alpha = math.atan2(tgt[1], tgt[0])
     delta = math.atan2(2.0 * wheelbase * math.sin(alpha), ld)
@@ -275,8 +334,11 @@ class ConeCourse:
                  half_gap=0.25, min_cones=1, exit_distance=0.6, speed=0.5, max_steer=0.349,
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
-                 steer_gain=1.0, start_dist=0.8, start_max_y=0.6):
+                 steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
+                 lock_sides=False):
         self.L = wheelbase
+        self.max_steer_step = max_steer_step   # 한 틱 조향 변화 상한 (rad). 0 = 제한 없음
+        self.lock_sides = lock_sides
         self.roi_x = roi_x
         self.roi_y = roi_y
         self.lookahead = lookahead
@@ -365,8 +427,10 @@ class ConeCourse:
             self.map.add(extra, create=False)
 
         known = self.map.vehicle_cones()
-        if len(known) == 0 and len(cones):
-            known = cones
+        sides = self.map.sides() if self.lock_sides else None
+        from_map = len(known) > 0
+        if not from_map and len(cones):
+            known, sides = cones, None
 
         if len(known) and bool((known[:, 0] > -0.05).any()):
             self.last_seen_s = s
@@ -375,7 +439,14 @@ class ConeCourse:
             self.reason = 'exit'
             return None
 
-        self.left, self.right = build_chains(known, self.link_max, self.max_turn_deg)
+        self.left, self.right, li, ri = build_chains(known, self.link_max, self.max_turn_deg,
+                                                     sides=sides, return_idx=True)
+        # 표는 두 줄이 다 2개 이상 보일 때만. 한 줄만 보이면 반대 줄 콘을 끌어와 잘못 고정하기 쉬움
+        if from_map and self.lock_sides and len(li) >= 2 and len(ri) >= 2:
+            vote = np.zeros(len(known), int)
+            vote[li] = 1
+            vote[ri] = -1
+            self.map.vote_sides(vote)
         self.path = center_path(self.left, self.right, self.half_gap)
         delta = None
 
@@ -394,5 +465,8 @@ class ConeCourse:
             # S 가 완만해서 PP 그대로면 과하게 꺾음 → gain 으로 줄이고 max_steer 로 자름
             delta = max(-self.max_steer, min(self.max_steer, delta * self.steer_gain))
 
-        self.steer += self.steer_filter * (delta - self.steer)
+        step = self.steer_filter * (delta - self.steer)
+        if self.max_steer_step > 0:
+            step = max(-self.max_steer_step, min(self.max_steer_step, step))
+        self.steer += step
         return speed, self.steer

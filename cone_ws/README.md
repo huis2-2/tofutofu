@@ -6,7 +6,10 @@
 2. LiDAR: 콘 크기(`max_cone_size`) 군집. 카메라 콘과 `match_dist` 안이면 LiDAR 위치로 보정
 3. 콘 지도: 바퀴 거리 + 조향(`/drive/cmd`)으로 자기 위치를 적분해서 콘을 기억 (카메라는 바로 옆을 못 봄)
 4. 왼쪽 줄 / 오른쪽 줄 잇기 (가까운 콘부터 `link_max` 안, 꺾임 `max_turn_deg` 이하) → 두 줄 중앙선 (한 줄만 보이면 `half_gap` 안쪽)
-5. 중앙선에 Pure Pursuit
+5. 중앙선에 Pure Pursuit. 목표점은 경로 위 **정확히 `lookahead` 거리** 지점 (경로 점 사이 보간 → 점이 생기고 사라질 때 목표가 안 튐)
+6. 조향 출력: `steer_filter` 저역통과 뒤 한 틱(30 Hz) 변화량을 `max_steer_step`(0.03 rad) 이하로. 콘 노드 조향에만 적용 (차선·장애물 무관)
+7. (선택) `lock_sides: true` → 콘마다 왼/오 줄 표를 모아 `side_lock_votes` 번이면 고정. 줄 첫 콘으로 먼저 쓰고 반대 줄은 못 가져감.
+   시뮬에서는 효과가 없고 엔코더 오차가 크면 오히려 나빠서 기본 꺼짐. 실차에서 줄이 뒤바뀌는 게 보이면 켜서 비교
 
 시작: **갈림길을 지난 뒤에만**. 갈림길 표지(`/yolo/LR_sign`)를 마지막으로 본 곳에서 `fork_pass_distance`(1.0 m) 더 가야 시작할 수 있다.
 그다음 코스 7~8번 구간 + YOLO `cone` 확인 + 앞쪽 통로 안(`start_max_y`)에 콘 `min_cones`(1) 개.
