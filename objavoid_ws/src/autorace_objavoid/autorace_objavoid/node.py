@@ -78,8 +78,6 @@ class ObjAvoidNode(Node):
             center_confirm=float(d('center_confirm', 0.3).value),
             center_max_bend=float(d('center_max_bend', 0.12).value),
             imminent_dist=float(d('imminent_dist', 0.35).value),
-            lookahead=float(d('lookahead', 2.5).value),
-            look_half=float(d('look_half', 0.20).value),
             wheelbase=wheelbase,
             lidar_fallback=bool(d('lidar_fallback', True).value),
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
@@ -292,17 +290,11 @@ class ObjAvoidNode(Node):
         """판단이 바뀔 때만 로그 + /objavoid/state."""
         c, i = self.core, self.core.info
         blocked = i.get('blocked')
-        trap = ''
-        if 'trap' in i:   # 가장자리 차로에서 엇갈린 박스 (core._trap_change)
-            trap = f' | 갇힘 위험 (내 차로 박스 {i["trap"]:.2f} m)'
-            if 'trap_reject' in i:
-                trap += f' 두 칸 불가: {i["trap_reject"]}'
         text = (f'{c.state} {c.reason} | 차로 {i.get("lane_idx") or "?"} | 경계 L={i.get("left")} R={i.get("right")} | '
                 f'카메라 물체 {i.get("obs", 0)} 앞막힘 {"-" if blocked is None else f"{blocked:.2f}"} | '
                 f'탈락 {i.get("rejected", {})} | v={v:.2f} lane={v_lane:.2f}'
-                f'{" (서행 접근)" if i.get("creep") else ""}{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}'
-                + trap)
-        key = f'{c.state}{c.reason}{i.get("lane_idx")}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}{i.get("trap_reject")}'
+                f'{" (서행 접근)" if i.get("creep") else ""}{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}')
+        key = f'{c.state}{c.reason}{i.get("lane_idx")}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}'
         if key != self.last_diag:
             self.last_diag = key
             self.get_logger().info(text)

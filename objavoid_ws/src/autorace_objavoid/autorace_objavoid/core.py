@@ -342,7 +342,7 @@ class ObjAvoid:
                  obstacle_map=None, lidar_fallback=True, change_seconds=4.0, stall_seconds=1.0,
                  turn_radius=0.80, car_front=0.33, car_rear=0.08, two_lane=True, never_stop=True,
                  lane_frame=True, no_path_creep_gap=1.0, center_confirm=0.3, center_max_bend=0.12,
-                 imminent_dist=0.35, center_clear=1.0, lookahead=2.5, look_half=0.20):
+                 imminent_dist=0.35, center_clear=1.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -374,8 +374,6 @@ class ObjAvoid:
         self.center_max_bend = center_max_bend
         self.imminent_dist = imminent_dist
         self.center_clear = center_clear
-        self.lookahead = lookahead   # LiDAR 로 차로별 막힘을 보는 거리 (앞 범퍼부터). 0 = 끔
-        self.look_half = look_half   # 그 차로 띠 반폭 (박스가 차로 가운데서 조금 비켜 있어도 잡게)
         self.lane_bend = None        # 차선 경로가 1.2 m 안에서 옆으로 벗어난 최대 거리 (직선 확인용)
         self.lane_idx = None         # 3차선 번호 1 왼쪽 끝 / 2 가운데 / 3 오른쪽 끝. None = 모름
         self.idx_cand = None
@@ -384,8 +382,6 @@ class ObjAvoid:
         if self.two_lane:
             self.arcs[2] = turn_radius * math.acos(1 - lane_width / turn_radius)
         self.arc_steer = math.atan(wheelbase / turn_radius)
-        # 한 칸 변경 두 원호가 앞으로 가는 거리 (반경 0.72, 차로 0.62 → 약 1.18 m)
-        self.change_advance = 2 * turn_radius * math.sin(self.arc_length / turn_radius)
         self.body = (turn_radius, car_front, car_rear, corridor_half)
         self.sweeps = {side: change_sweep(self.arcs[abs(side)], _sign(side), *self.body)
                        for side in (-2, -1, 1, 2) if abs(side) in self.arcs}
@@ -488,27 +484,6 @@ class ObjAvoid:
             return None
         return float(np.sort(pts[m, 0])[self.min_points - 1] - self.front)
 
-    def lidar_lane_gap(self, pts, side, x0=None, x1=None):
-        """side 차로 띠(차선 따라 휨)에서 LiDAR 점 min_points 개째까지 앞 범퍼 기준 거리. 없으면 None.
-        카메라는 cam_max_range(1 m) 까지만 봐서, 엇갈린 박스는 내 차로 박스를 0.7 m 앞에서야 알게 된다.
-        그때는 옆 차로 박스가 이미 차 옆이라 한 칸·두 칸 다 막혀 no_path 로 선다 (시뮬 seed 5·11·25).
-        LiDAR 는 3 m 를 보므로 차로마다 어디가 막혔는지 미리 안다."""
-        if self.lookahead <= 0 or len(pts) < self.min_points:
-            return None
-        lp = self._lane_pts(pts)
-        x0 = self.front if x0 is None else x0
-        x1 = self.front + self.lookahead if x1 is None else x1
-        m = (np.abs(lp[:, 1] - side * self.w) < self.look_half) & (lp[:, 0] > x0) & (lp[:, 0] < x1)
-        if int(m.sum()) < self.min_points:
-            return None
-        return float(np.sort(lp[m, 0])[self.min_points - 1] - self.front)
-
-    def _lane_free_gap(self, obs, pts, side):
-        """side 차로 앞쪽 박스까지 거리: 카메라 지도와 LiDAR 중 가까운 쪽. 둘 다 없으면 9."""
-        gaps = [g for g in (self.cam_gap(obs, side, x1=self.front + 3.0), self.lidar_lane_gap(pts, side))
-                if g is not None]
-        return min(gaps) if gaps else 9.0
-
     def side_free(self, obs, pts, side, camera=True):
         """카메라 물체가 없고, 카메라 사각(차 바로 옆)의 LiDAR 점도 없으면 비어 있음.
         camera=False (카메라 없음): 예전처럼 옆 차로 전체를 LiDAR 로 확인."""
@@ -589,7 +564,8 @@ class ObjAvoid:
             if why:
                 rejected[side] = why
             else:
-                free[side] = self._lane_free_gap(obs, pts, side)   # 그 차로 앞쪽 박스까지 거리 (카메라 + LiDAR)
+                gap = self.cam_gap(obs, side, x1=self.front + 3.0)
+                free[side] = 9.0 if gap is None else gap   # 그 차로 앞쪽 박스까지 거리
         best = None
         if len(free) == 2 and abs(free[1] - free[-1]) > 0.1:
             best = max(free, key=free.get)
@@ -655,46 +631,6 @@ class ObjAvoid:
         self.reason = 'center'
         return side
 
-    def _trap_change(self, s, obs, pts, now):
-        """가장자리 차로(1·3)에서 갇히기 전에 두 칸 옮기기.
-
-        내 차로 앞에 박스가 있고, 그 박스 바로 앞 구간(한 칸 변경에 필요한 change_advance)의 옆 차로도 막혀 있으면
-        옆 차로로 끼어들 틈이 없다. 카메라로 내 차로 박스를 볼 때쯤이면 옆 차로 박스가 차 옆이라 두 칸 원호도 막혀
-        멈춘 채 못 움직인다 (시뮬 seed 25: 2차로 3.2 m, 1차로 4.0 m 박스 → 틈 0.6 m, 한 칸 변경엔 1.2 m 필요).
-        → LiDAR 로 미리 보고, 옆 차로 박스가 아직 멀 때 반대편 끝 차로로 두 칸 옮긴다. 반환: 옮긴 방향 또는 0."""
-        if self.lookahead <= 0 or self.lane_idx not in (1, 3) or self.state == self.CHANGING:
-            return 0
-        if s - self.last_change_s <= self.change_cooldown or 2 not in self.arcs:
-            return 0
-        gaps = [g for g in (self.lidar_lane_gap(pts, 0), self.cam_gap(obs, 0, x1=self.front + self.lookahead))
-                if g is not None]
-        if not gaps:
-            return 0
-        g0 = min(gaps)
-        inward = -1 if self.lane_idx == 1 else 1
-        depth = self.map.box_depth
-        lo = self.front + g0 - self.change_advance          # 여기부터
-        hi = self.front + g0 + depth + self.body[2]         # 내 차로 박스 뒤끝을 지날 때까지 옆 차로가 비어야 함
-        lp = self._lane_pts(pts)
-        near = (np.abs(lp[:, 1] - inward * self.w) < self.look_half) & (lp[:, 0] > lo) & (lp[:, 0] < hi)
-        trapped = int(near.sum()) >= self.min_points or \
-            self.cam_gap(obs, inward, x0=lo, x1=hi) is not None
-        if not trapped:
-            return 0
-        side = 2 * inward
-        self.info['trap'] = round(g0, 2)
-        why = self._reject(side, s, obs, pts)
-        if not why:
-            far = self._lane_free_gap(obs, pts, side)
-            if far < g0 + depth:
-                why = f'far {far:.2f}'       # 끝 차로도 내 박스보다 먼저 막힘 → 옮겨도 소용없음
-        if why:
-            self.info['trap_reject'] = why
-            return 0
-        self._request(s, side, now)
-        self.reason = f'trap {"left" if side > 0 else "right"} x2'
-        return side
-
     def _fallback(self, s, obs, pts, prefer):
         """갈 곳이 없을 때 (멈추면 안 됨): 실선만 아니면 경계 불확실·옆 차로 앞쪽 물체는 감수하고,
         변경 원호가 실제로 비어 있는 쪽 중 옆 차로 물체가 가장 먼 쪽으로."""
@@ -714,7 +650,8 @@ class ObjAvoid:
                 continue    # 번호를 모르고 반대쪽만 점선 = 3차선 끝 차로일 수 있음 → 못 본 쪽은 도로 밖일 수 있음
             if path_blocked(self.sweeps[side], self._bounds(obs), pts, self.min_points):
                 continue
-            gap = self._lane_free_gap(obs, pts, side)
+            gap = self.cam_gap(obs, side, x1=self.front + 3.0)
+            gap = 9.0 if gap is None else gap
             if gap > best_gap + 0.05:
                 best, best_gap = side, gap
         if best is not None:
@@ -839,8 +776,7 @@ class ObjAvoid:
                 self.reason = 'camera' if blocked_gap is not None and camera else \
                     ('lidar' if blocked_gap is not None else 'lidar_safety')
             else:
-                change = (self._trap_change(s, obs, pts, now) if armed else 0) or \
-                    self._center_change(s, obs, pts, now, center)
+                change = self._center_change(s, obs, pts, now, center)
                 if not change:
                     return None, self._fork_change(s, obs, pts, now)
 
@@ -872,8 +808,6 @@ class ObjAvoid:
         if self.retry and (not lane_ok or lat is None):
             self.reason = 'reacquire_lane'
             return 0.0, 0
-        if self.state == self.ACTIVE and not self.retry:
-            change = self._trap_change(s, obs, pts, now)
         if self.state == self.ACTIVE and (self.retry or s - self.last_change_s > self.change_cooldown):
             side = self.choose(s, obs, pts, blocked_gap)
             if self.retry and danger:
