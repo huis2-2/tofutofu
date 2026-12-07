@@ -49,10 +49,13 @@ def count_box(pts, x0, x1, y0, y1):
     return int(m.sum())
 
 
-def boxes_to_footprints(dets, cls_idx, width, height, ground, min_conf=0.3, max_range=2.0):
+def boxes_to_footprints(dets, cls_idx, width, height, ground, min_conf=0.3, max_range=2.0,
+                        box_width=0.30, edge=0.005):
     """/yolo/detections [cls, conf, x1, y1, x2, y2]*N (정규화) → 바닥 자국 (M,3) [x, y_right, y_left].
 
     박스 아래 가장자리의 왼쪽·가운데·오른쪽 픽셀을 바닥으로 투영. x = 가운데 점(앞면), y 는 양 끝.
+    화면 가장자리에 잘린 박스는 보이는 부분만큼만 좁게 나오므로, 잘린 쪽을 실제 박스 폭(box_width)까지 늘린다
+    (12-07 bag 140237 75.8 초: 옆 차로 박스가 화면 오른쪽 끝에 잘려 폭 16 cm 로만 잡힘).
     ground: GroundModel (image_to_ground)."""
     a = np.asarray(dets, np.float64).reshape(-1, 6)
     a = a[(np.round(a[:, 0]) == cls_idx) & (a[:, 1] >= min_conf)]
@@ -66,6 +69,11 @@ def boxes_to_footprints(dets, cls_idx, width, height, ground, min_conf=0.3, max_
     left, mid, right = xy[0], xy[1], xy[2]     # 화면 왼쪽 = 차량 +y
     out = np.column_stack([mid[:, 0], np.minimum(left[:, 1], right[:, 1]),
                            np.maximum(left[:, 1], right[:, 1])])
+    if box_width > 0:
+        cut_right = a[:, 4] >= 1.0 - edge   # 화면 오른쪽 끝 = 차량 −y 쪽이 잘림
+        cut_left = a[:, 2] <= edge
+        out[cut_right, 1] = np.minimum(out[cut_right, 1], out[cut_right, 2] - box_width)
+        out[cut_left, 2] = np.maximum(out[cut_left, 2], out[cut_left, 1] + box_width)
     ok = np.isfinite(out).all(axis=1) & (out[:, 0] > 0) & (np.hypot(out[:, 0], mid[:, 1]) < max_range)
     return out[ok]
 
@@ -81,6 +89,33 @@ def refine_with_lidar(obs, pts, margin=0.06, depth=0.25):
         if m.any():
             o[0] = float(pts[m, 0].min())
     return obs
+
+
+def lane_reference(path, max_shift=0.6, x_far=3.0):
+    """차선 경로 (N,2, 차량 좌표) → 차로 판단용 기준선 (xs, ys). 없거나 쓸 수 없으면 None.
+
+    차는 지금 차선을 따라 갈 것이므로, 앞 x 에서 '내 차로 가운데'는 차 앞으로 뻗은 직선(y=0)이 아니라 경로의 y 다.
+    차(x=0)에서는 0, 경로 시작까지는 선형으로 잇고, 경로 끝 너머는 마지막 기울기로 연장. |y| 는 max_shift 로 자름."""
+    if path is None:
+        return None
+    p = np.asarray(path, np.float64).reshape(-1, 2)
+    p = p[np.isfinite(p).all(axis=1) & (p[:, 0] > 0.05)]
+    if len(p) < 2:
+        return None
+    keep = [p[0]]
+    for q in p[1:]:           # x 가 늘어나는 점만 (경로가 접힌 부분은 버림)
+        if q[0] > keep[-1][0] + 0.01:
+            keep.append(q)
+    p = np.array(keep)
+    if len(p) < 2 or p[0, 0] > 1.0:
+        return None
+    slope = (p[-1, 1] - p[-2, 1]) / max(1e-3, p[-1, 0] - p[-2, 0])
+    xs = np.r_[0.0, p[:, 0]]
+    ys = np.r_[0.0, p[:, 1]]
+    if xs[-1] < x_far:
+        xs = np.r_[xs, x_far]
+        ys = np.r_[ys, ys[-1] + slope * (x_far - p[-1, 0])]
+    return xs, np.clip(ys, -max_shift, max_shift)
 
 
 class ObstacleMap:
@@ -246,7 +281,8 @@ class ObjAvoid:
                  boundary_hold=0.8, settle_lat=0.08, settle_frames=5, change_timeout=1.6,
                  change_cost=1.0, clear_cost=0.3, fork_bonus=0.5, wheelbase=0.26,
                  obstacle_map=None, lidar_fallback=True, change_seconds=4.0, stall_seconds=1.0,
-                 turn_radius=0.80, car_front=0.33, car_rear=0.08, two_lane=True, never_stop=True):
+                 turn_radius=0.80, car_front=0.33, car_rear=0.08, two_lane=True, never_stop=True,
+                 lane_frame=True, no_path_creep_gap=1.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -271,6 +307,9 @@ class ObjAvoid:
         # 두 차로 변경 (3차선 가장자리에서 옆 두 차로가 다 막혔을 때 반대편 끝 차로로): 원호 하나가 차로 폭만큼 옆으로
         self.two_lane = two_lane and lane_width < turn_radius * 2
         self.never_stop = never_stop
+        self.lane_frame = lane_frame
+        self.no_path_creep_gap = no_path_creep_gap
+        self.lane_ref = None         # 차로 판단 기준선 (lane_reference). None = 차 앞 직선
         self.arcs = {1: self.arc_length}
         if self.two_lane:
             self.arcs[2] = turn_radius * math.acos(1 - lane_width / turn_radius)
@@ -334,11 +373,35 @@ class ObjAvoid:
             return np.column_stack((x, x + self.map.box_depth, ymin, ymax))
         return obs
 
+    def _yref(self, x):
+        if self.lane_ref is None:
+            return np.zeros_like(np.asarray(x, np.float64))
+        return np.interp(x, *self.lane_ref)
+
+    def _lane_rects(self, obs):
+        """[xmin, xmax, ymin, ymax] (차량 좌표) → y 를 차로 기준선에서 잰 값으로. 앞·뒤 기준선 중 넓게 잡음."""
+        if self.lane_ref is None or not len(obs):
+            return obs
+        ya, yb = self._yref(obs[:, 0]), self._yref(obs[:, 1])
+        out = obs.copy()
+        out[:, 2] = obs[:, 2] - np.maximum(ya, yb)
+        out[:, 3] = obs[:, 3] - np.minimum(ya, yb)
+        return out
+
+    def _lane_pts(self, pts):
+        if self.lane_ref is None or not len(pts):
+            return pts
+        out = pts.copy()
+        out[:, 1] -= self._yref(pts[:, 0])
+        return out
+
     def cam_gap(self, obs, side, x0=None, x1=None):
-        """side 차로(0 지금, ±1 옆)에서 가장 가까운 카메라 장애물까지 앞 범퍼 기준 거리 (없으면 None)."""
+        """side 차로(0 지금, ±1 옆)에서 가장 가까운 카메라 장애물까지 앞 범퍼 기준 거리 (없으면 None).
+        차로는 차선 경로를 따라 휜 띠로 본다 (lane_ref). 차가 차선에 비스듬하면 직선 띠로는 내 차로 박스가
+        옆 차로로 보인다 (12-07 bag 140237: 차선 대비 17° 틀어진 채 박스가 1 cm 차이로 막힘/안 막힘 깜빡임)."""
         if not len(obs):
             return None
-        obs = self._bounds(obs)
+        obs = self._lane_rects(self._bounds(obs))
         y0, y1 = self._corridor(side)
         x0 = self.front - 0.3 if x0 is None else x0
         x1 = self.front + self.check_dist + (self.side_extra if side else 0.0) if x1 is None else x1
@@ -362,7 +425,7 @@ class ObjAvoid:
             return False
         y0, y1 = self._corridor(side)
         x1 = self.front + (self.side_near if camera else self.check_dist + self.side_extra)
-        near = count_box(pts, -0.1, x1, y0 - 0.05, y1 + 0.05)
+        near = count_box(self._lane_pts(pts), -0.1, x1, y0 - 0.05, y1 + 0.05)
         return near < self.min_points
 
     def change_blocker(self, obs, pts, side):
@@ -478,11 +541,12 @@ class ObjAvoid:
     # ----- 메인 -----
     def step(self, s, pts, left, right, v_lane, allowed=True, course_known=False, cam_obs=None,
              lat=None, lane_ok=True, steer=0.0, cone_active=False, left_tracked=True,
-             right_tracked=True, now=None, scan_fresh=True):
+             right_tracked=True, now=None, scan_fresh=True, lane_path=None):
         """pts: LiDAR (N,2). cam_obs: 카메라 fixed_obstacle 바닥 자국 (M,3) [x, y_right, y_left]
         (None = 카메라 없음 → lidar_fallback 이면 예전처럼 LiDAR 로 판단).
         left/right: 경계가 점선인지 (bool). *_tracked: 그 경계를 이번 프레임에 추적했는지.
         lat: 횡오차 (차선 변경 완료 확인). cone_active: 라바콘 미션 활성 → 양보.
+        lane_path: /lane/path (N,2, 차량 좌표). 있으면 차로 띠를 경로를 따라 휘게 잡는다 (lane_frame).
         반환: (speed or None, lane_change -1/0/+1)."""
         pts = np.asarray(pts, np.float64).reshape(-1, 2)
         if len(pts):
@@ -499,6 +563,7 @@ class ObjAvoid:
         self.left.update(s, left_tracked, left)
         self.right.update(s, right_tracked, right)
         self.info = {'left': self.left.get(s), 'right': self.right.get(s)}
+        self.lane_ref = lane_reference(lane_path) if (self.lane_frame and lane_ok) else None
         if not allowed or cone_active:
             self.state = self.IDLE
             self.retry = False
@@ -628,7 +693,12 @@ class ObjAvoid:
             self.reason = 'lidar_safety'
             return 0.0, change
         if self.state == self.ACTIVE and blocked_gap is not None and not change:
-            # 후보가 모두 막히면 정지. 변경 직후 재평가 대기 중일 때만 여유 거리에 따라 감속.
-            return (0.0 if self.retry or self.reason == 'no_path' or blocked_gap < self.stop_gap
+            # 후보가 모두 막히면 정지. 단 앞 박스가 아직 no_path_creep_gap 보다 멀면 서행으로 다가간다:
+            # 차로 띠를 차선 따라 잡으면 박스를 일찍(1.6 m) 보는데, 그때는 옆 차로 박스가 아직 차 옆에 있어
+            # 두 칸 변경 원호가 막힌다. 거기서 서 버리면 그 박스가 영영 안 지나가서 계속 no_path (12-07 bag 140237).
+            no_path_stop = self.reason == 'no_path' and (self.no_path_creep_gap <= 0 or
+                                                        blocked_gap < self.no_path_creep_gap)
+            self.info['creep'] = self.reason == 'no_path' and not no_path_stop
+            return (0.0 if self.retry or no_path_stop or blocked_gap < self.stop_gap
                     else min(v_lane, self.avoid_speed * 0.5)), change
         return min(v_lane, self.avoid_speed), change

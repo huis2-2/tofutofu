@@ -284,5 +284,69 @@ def test_fallback_takes_unknown_boundary_instead_of_stopping():
 
 def test_fallback_never_crosses_solid():
     oa = _three_lane()
-    v, change = run(oa, 0.0, cam((1.3, 0.0)), left=False, right=False, course_known=True)  # 양쪽 실선
+    # 양쪽 실선: 앞 박스가 no_path_creep_gap(1.0 m) 보다 멀면 서행으로 다가가고, 가까워지면 정지. 변경은 안 함
+    v, change = run(oa, 0.0, cam((1.3, 0.0)), left=False, right=False, course_known=True)
+    assert change == 0 and 0.0 < v < 0.5 and oa.info.get('creep')
+    v, change = run(oa, 0.1, cam((1.2, 0.0)), left=False, right=False, course_known=True)
     assert change == 0 and v == 0.0
+
+
+def test_lane_frame_sees_own_lane_box_when_car_is_angled():
+    # 차가 차선보다 왼쪽을 향함 → 차선 경로가 오른쪽으로 휨. 1.3 m 앞 경로 y = -0.35 위의 박스는 내 차로
+    path = np.array([[x, -0.27 * x] for x in np.linspace(0.45, 1.5, 12)])
+    box_on_lane = cam((1.3, -0.35))
+    oa = ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12, lane_frame=False)
+    run(oa, 0.0, box_on_lane, course_known=True, lane_path=path)
+    assert oa.info['blocked'] is None          # 예전: 차 앞 직선 띠로는 옆 차로로 보임
+    oa = ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12)
+    run(oa, 0.0, box_on_lane, course_known=True, lane_path=path)
+    assert oa.info['blocked'] is not None
+
+
+def test_lane_frame_off_without_lane():
+    path = np.array([[x, -0.27 * x] for x in np.linspace(0.45, 1.5, 12)])
+    oa = ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12)
+    run(oa, 0.0, cam((1.3, -0.35)), course_known=True, lane_path=path, lane_ok=False)
+    assert oa.lane_ref is None
+
+
+def test_clipped_box_at_image_edge_gets_full_width():
+    class Flat:   # u → y 선형, v → x 선형인 가짜 바닥 변환
+        def image_to_ground(self, uv):
+            uv = np.asarray(uv, float)
+            return np.column_stack([3.0 - uv[:, 1] / 200.0, (320 - uv[:, 0]) / 400.0])
+    det = [8, 0.9, 0.95, 0.2, 1.0, 0.5]       # 화면 오른쪽 끝에 잘림 (x2 = 1.0)
+    fp = boxes_to_footprints(det, 8, 640, 480, Flat())
+    assert fp[0, 2] - fp[0, 1] >= 0.30 - 1e-9
+    fp0 = boxes_to_footprints(det, 8, 640, 480, Flat(), box_width=0)
+    assert fp0[0, 2] - fp0[0, 1] < 0.1
+
+
+def _drive_staggered(creep_gap, steps=200, dt=1 / 30):
+    """12-07 bag 140237 배치: 왼쪽 가장자리 차로. 내 차로 1.85 m 앞 박스, 오른쪽 차로 0.6 m·1.6 m 앞 박스.
+    직진하며 박스가 다가오게 하고, 처음 차선 변경 요청이 나오는 곳을 본다."""
+    oa = ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12, turn_radius=0.72, prefer=1,
+                  obstacle_map=ObstacleMap(0.26, box_depth=0.2), no_path_creep_gap=creep_gap)
+    world = [(0.6, -0.62), (1.6, -0.62), (1.85, 0.0)]
+    s, stopped = 0.0, 0
+    for i in range(steps):
+        vis = [(x - s, y) for x, y in world if 0.3 < x - s < 2.0]
+        v, change = oa.step(s, EMPTY, False, True, 1.0, cam_obs=cam(*vis), course_known=True, lat=0.0,
+                            now=i * dt, lane_path=np.array([[0.45, 0.0], [1.5, 0.0]]))
+        if change:
+            return change, stopped
+        stopped = stopped + 1 if v == 0.0 else 0
+        if stopped > 60:
+            return 0, stopped
+        s += (v or 0.0) * dt
+    return 0, stopped
+
+
+def test_no_path_creeps_until_side_box_passes_then_two_lane_change():
+    change, _ = _drive_staggered(creep_gap=1.0)
+    assert change == -2
+
+
+def test_no_path_without_creep_stops_for_good():
+    change, stopped = _drive_staggered(creep_gap=0.0)
+    assert change == 0 and stopped > 60

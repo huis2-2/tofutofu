@@ -2,6 +2,7 @@
 
 카메라(YOLO fixed_obstacle 박스 → 바닥 좌표)가 주, LiDAR 는 거리 보정·옆 사각·안전 정지 보조 (core.py 참고).
 입력: /yolo/detections (Float32MultiArray), /scan (LaserScan, 없어도 동작), /yolo/fixed_obstacle (Bool),
+      /lane/path (차로 판단 띠를 차선 따라 휘게),
       /lane/target (횡오차, 좌/우 경계 추적 여부·점선 비율), /mission/lane, /encoder/distance,
       /drive/cmd (실제 조향 → 물체 지도 자기 위치), /yolo/LR_sign (갈림길 방향), /course/stage,
       /cone/active (라바콘 미션이 시작되면 양보)
@@ -15,6 +16,7 @@ import time
 import numpy as np
 import rclpy
 from ackermann_msgs.msg import AckermannDriveStamped
+from nav_msgs.msg import Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -70,6 +72,8 @@ class ObjAvoidNode(Node):
             car_rear=float(d('car_rear', 0.08).value),
             two_lane=bool(d('two_lane', True).value),
             never_stop=bool(d('never_stop', True).value),
+            lane_frame=bool(d('lane_frame', True).value),
+            no_path_creep_gap=float(d('no_path_creep_gap', 1.0).value),
             change_cost=float(d('change_cost', 1.0).value),
             clear_cost=float(d('clear_cost', 0.3).value),
             fork_bonus=float(d('fork_bonus', 0.5).value),
@@ -84,6 +88,7 @@ class ObjAvoidNode(Node):
         self.known_stages = [int(x) for x in d('course_known_stages', [6]).value]
         self.dashed_threshold = float(d('dashed_threshold', 0.3).value)
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
+        self.box_width = float(d('box_width', 0.30).value)   # 화면 끝에 잘린 박스를 이 폭까지 늘림 (0 = 끔)
         self.cam_conf = float(d('cam_min_conf', 0.3).value)
         self.cam_max_range = float(d('cam_max_range', 2.0).value)
         self.cam_timeout = float(d('cam_timeout', 0.3).value)
@@ -117,6 +122,8 @@ class ObjAvoidNode(Node):
         self.pts = np.zeros((0, 2))
         self.pts_t = -1e9
         self.cone_active = False
+        self.path = None
+        self.path_t = -1e9
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/objavoid/command_05', 10)
         self.change_pub = self.create_publisher(Int8, '/lane/change', 10)
         self.active_pub = self.create_publisher(Bool, '/objavoid/active', 10)
@@ -126,6 +133,7 @@ class ObjAvoidNode(Node):
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Bool, '/yolo/fixed_obstacle', self.on_yolo, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
+        self.create_subscription(Path, '/lane/path', self.on_path, 10)
         self.create_subscription(Float32MultiArray, '/lane/reacquired', self.on_reacquired, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
         self.create_subscription(AckermannDriveStamped, '/drive/cmd',
@@ -162,6 +170,10 @@ class ObjAvoidNode(Node):
             self.right_dashed = t[T_RIGHT_DASHED] > self.dashed_threshold
             self.lat = float(t[T_LAT]) if t[T_VALID] > 0.5 else None
 
+    def on_path(self, msg):
+        self.path = np.array([[p.pose.position.x, p.pose.position.y] for p in msg.poses]).reshape(-1, 2)
+        self.path_t = time.monotonic()
+
     def on_reacquired(self, msg):
         if self.awaiting_lane:
             self.awaiting_lane = False
@@ -173,7 +185,7 @@ class ObjAvoidNode(Node):
             return
         self.cam_obs = boxes_to_footprints(msg.data, self.obstacle_idx, self.ground.width,
                                            self.ground.height, self.ground, self.cam_conf,
-                                           self.cam_max_range)
+                                           self.cam_max_range, box_width=self.box_width)
         self.cam_t = time.monotonic()
 
     def fork_vote(self, data):
@@ -216,7 +228,8 @@ class ObjAvoidNode(Node):
             course_known=self.stage in self.known_stages, cam_obs=cam, lat=self.lat, lane_ok=lane_ok,
             steer=self.steer, cone_active=self.cone_active,
             left_tracked=self.left_tracked, right_tracked=self.right_tracked, now=now,
-            scan_fresh=scan_fresh)
+            scan_fresh=scan_fresh,
+            lane_path=self.path if now - self.path_t < self.lane_timeout and len(self.path) else None)
         if self.core.info.get('cancel_change'):
             self.lat = None
             self.awaiting_lane = True
@@ -253,7 +266,7 @@ class ObjAvoidNode(Node):
         text = (f'{c.state} {c.reason} | 경계 L={i.get("left")} R={i.get("right")} | '
                 f'카메라 물체 {i.get("obs", 0)} 앞막힘 {"-" if blocked is None else f"{blocked:.2f}"} | '
                 f'탈락 {i.get("rejected", {})} | v={v:.2f} lane={v_lane:.2f}'
-                f'{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}')
+                f'{" (서행 접근)" if i.get("creep") else ""}{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}')
         key = f'{c.state}{c.reason}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}'
         if key != self.last_diag:
             self.last_diag = key
