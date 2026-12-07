@@ -7,6 +7,7 @@
       /drive/cmd (실제 조향 → 물체 지도 자기 위치), /yolo/LR_sign (갈림길 방향), /course/stage,
       /cone/active (라바콘 미션이 시작되면 양보)
 출력: /mission/objavoid/command_05 (활성일 때. 변경 원호 또는 차선 조향 + 감속), /lane/change (Int8), /objavoid/active,
+      center_stages 에서는 3차선 가장자리 차로면 가운데로 옮김 (/lane/change, core.py 참고)
       /objavoid/state (String, 진단: 판단 이유·경계 상태·후보 탈락 이유, 바뀔 때)
 카메라 설정은 lane.yaml 의 /** 블록을 같이 읽는다 (launch 에서 lane.yaml + objavoid.yaml).
 """
@@ -74,9 +75,9 @@ class ObjAvoidNode(Node):
             never_stop=bool(d('never_stop', True).value),
             lane_frame=bool(d('lane_frame', True).value),
             no_path_creep_gap=float(d('no_path_creep_gap', 1.0).value),
-            change_cost=float(d('change_cost', 1.0).value),
-            clear_cost=float(d('clear_cost', 0.3).value),
-            fork_bonus=float(d('fork_bonus', 0.5).value),
+            center_confirm=float(d('center_confirm', 0.3).value),
+            center_max_bend=float(d('center_max_bend', 0.12).value),
+            imminent_dist=float(d('imminent_dist', 0.35).value),
             wheelbase=wheelbase,
             lidar_fallback=bool(d('lidar_fallback', True).value),
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
@@ -86,6 +87,7 @@ class ObjAvoidNode(Node):
         self.watch_speed = float(d('watch_speed', 0.4).value)   # 회피 전 내 구간 주행 상한 (장애물 찾는 중)
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
         self.known_stages = [int(x) for x in d('course_known_stages', [6]).value]
+        self.center_stages = [int(x) for x in d('center_stages', [6]).value]   # 가운데 차로 기본 구간 ([] = 끔)
         self.dashed_threshold = float(d('dashed_threshold', 0.3).value)
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
         self.box_width = float(d('box_width', 0.30).value)   # 화면 끝에 잘린 박스를 이 폭까지 늘림 (0 = 끔)
@@ -228,7 +230,7 @@ class ObjAvoidNode(Node):
             course_known=self.stage in self.known_stages, cam_obs=cam, lat=self.lat, lane_ok=lane_ok,
             steer=self.steer, cone_active=self.cone_active,
             left_tracked=self.left_tracked, right_tracked=self.right_tracked, now=now,
-            scan_fresh=scan_fresh,
+            scan_fresh=scan_fresh, center=self.stage in self.center_stages,
             lane_path=self.path if now - self.path_t < self.lane_timeout and len(self.path) else None)
         if self.core.info.get('cancel_change'):
             self.lat = None
@@ -263,11 +265,11 @@ class ObjAvoidNode(Node):
         """판단이 바뀔 때만 로그 + /objavoid/state."""
         c, i = self.core, self.core.info
         blocked = i.get('blocked')
-        text = (f'{c.state} {c.reason} | 경계 L={i.get("left")} R={i.get("right")} | '
+        text = (f'{c.state} {c.reason} | 차로 {i.get("lane_idx") or "?"} | 경계 L={i.get("left")} R={i.get("right")} | '
                 f'카메라 물체 {i.get("obs", 0)} 앞막힘 {"-" if blocked is None else f"{blocked:.2f}"} | '
                 f'탈락 {i.get("rejected", {})} | v={v:.2f} lane={v_lane:.2f}'
                 f'{" (서행 접근)" if i.get("creep") else ""}{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}')
-        key = f'{c.state}{c.reason}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}'
+        key = f'{c.state}{c.reason}{i.get("lane_idx")}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}'
         if key != self.last_diag:
             self.last_diag = key
             self.get_logger().info(text)

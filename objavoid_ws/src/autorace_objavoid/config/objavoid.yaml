@@ -5,10 +5,10 @@ objavoid_node:
     # 카메라 설정은 lane.yaml /** 블록 (launch 에서 같이 읽음)
     use_camera: true
     cam_min_conf: 0.3
-    cam_max_range: 2.0     # 이보다 먼 카메라 장애물은 위치 오차가 커서 버림
+    cam_max_range: 1.0     # 이보다 먼 카메라 장애물은 위치 오차가 커서 버림
     cam_timeout: 0.3
     assoc_dist: 0.2        # 장애물 지도에서 같은 물체로 보는 거리
-    min_hits: 2            # 이만큼 본 장애물만 사용 (오검출 1프레임 무시)
+    min_hits: 1            # 이만큼 본 장애물만 사용 (오검출 1프레임 무시)
     box_depth: 0.20        # 실측 박스 세로 20 cm
     car_front: 0.33        # 변경 경로 검사에 쓰는 뒷바퀴 축 → 범퍼 (parking.yaml과 같은 초기값)
     car_rear: 0.08
@@ -42,9 +42,13 @@ objavoid_node:
     change_timeout: 1.6    # 두 원호 주행 및 차선 정렬까지 허용할 거리(m)
     change_seconds: 4.0    # 변경 시도 전체 시간 한도(s)
     stall_seconds: 1.0     # 이 시간 안에 2 cm 진행하지 못하면 정지하고 현재 차로부터 재계획
-    change_cost: 1.0       # 경로 비용: 차선 변경 1회
-    clear_cost: 0.3        # 경로 비용: 옆 차로 앞쪽 장애물이 가까울수록 (0.3 / 거리)
-    fork_bonus: 0.5        # 경로 비용: 갈림길 표지 방향이면 감산
+    # 가운데 차로 기본: 3차선 가장자리 차로(한쪽 노란 실선)면 가운데로 옮기고, 피한 뒤에도 가운데로 복귀
+    # (12-07 bag 141204/142915: 3차선 들어서면 오른쪽 선을 못 봐서 노란선만 따라 1차선에 붙음)
+    center_stages: [6]     # 이 구간에서만 ([] = 끔). 7번 갈림길은 가운데 차로가 막다른 길이라 빼 둠
+    center_confirm: 0.3    # m. 경계 종류(실선/점선)로 차로 번호를 정할 때 이 거리 동안 같아야 확정
+    center_max_bend: 0.12  # m. 차선 경로가 1.2 m 안에서 이보다 옆으로 휘면(커브·차가 아직 비뚤어짐) 옮기지 않음
+    imminent_dist: 0.35    # m. 차선 변경 중엔 앞으로 이 거리 안 원호에 물체가 있을 때만 정지.
+                           #   더 앞 박스는 변경을 마친 뒤 다시 고름 (예전: 바로 서서 시간 초과 → 재시도 반복)
     exit_distance: 0.8     # 장애물이 이 거리 동안 안 보이면 종료
     avoid_speed: 0.5
     watch_speed: 0.6       # m/s. 회피 전, 내 구간(stages)에서 장애물 찾으며 가는 속도 상한 (예전 코드에 0.4 고정 → 6·7 구간 내내 0.4).
@@ -52,7 +56,8 @@ objavoid_node:
     require_dashed: true   # 점선 쪽으로만 변경 (노란 실선 = 트랙 밖). 경계 인식 불확실도 넘지 않음
     dashed_threshold: 0.3
     boundary_hold: 0.8     # 경계가 잠깐 가려지면 마지막으로 본 상태(점선/실선)를 이 거리 동안 사용
-    prefer: 1              # 둘 다 비면 1 = 왼쪽, -1 = 오른쪽 (갈림길 표지를 보면 그 방향 우선)
+    prefer: 1              # 양쪽 다 점선이고 박스 거리도 비슷하면 1 = 왼쪽, -1 = 오른쪽 (갈림길 표지를 보면 그 방향).
+                           #   거리가 0.1 m 넘게 차이 나면 박스가 없거나 더 먼 쪽으로
     require_yolo: true     # course_known_stages 밖에서는 YOLO fixed_obstacle 이벤트 후에만 시작
     active_timeout_dist: 2.5
     stages: [6, 7]         # 코스 구간 (course_ws). 5번(횡단보도)에서는 시작 안 함 (정지 미션 먼저)

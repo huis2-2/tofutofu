@@ -1,6 +1,6 @@
 import numpy as np
 
-from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ObjAvoid, ObstacleMap,
+from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ObjAvoid, ObstacleMap, body_hits, change_poses,
                                     boxes_to_footprints, refine_with_lidar, scan_to_points)
 
 
@@ -350,3 +350,117 @@ def test_no_path_creeps_until_side_box_passes_then_two_lane_change():
 def test_no_path_without_creep_stops_for_good():
     change, stopped = _drive_staggered(creep_gap=0.0)
     assert change == 0 and stopped > 60
+
+
+# ----- 가운데 차로 기본 / 방향 규칙 / 변경 중 정지 (12-07 bag 141204·142915) -----
+STRAIGHT = np.array([[x, 0.0] for x in np.linspace(0.4, 1.2, 10)])
+
+
+def _enter_left_edge(oa, pts=EMPTY, path=STRAIGHT, until=1.0):
+    """1차선: 왼쪽 노란 실선만 보이고 오른쪽 선은 못 잡음 (bag 그대로). 가운데로 옮기는 요청이 나오면 반환."""
+    s = 0.0
+    while s < until:
+        v, change = oa.step(s, pts, False, True, 1.0, cam_obs=cam(), course_known=True, lat=0.0,
+                            right_tracked=False, lane_path=path, center=True, now=s)
+        if change:
+            return s, v, change
+        s += 0.05
+    return s, v, 0
+
+
+def test_center_from_left_edge_lane():
+    oa = _three_lane()
+    s, v, change = _enter_left_edge(oa)
+    assert change == -1 and oa.reason == 'center' and v > 0
+    assert s >= oa.center_confirm - 1e-9          # 실선이 확정될 거리만큼 본 뒤
+    assert oa.lane_idx == 2
+
+
+def test_no_center_on_curve_or_when_off():
+    oa = _three_lane()
+    curve = np.array([[x, 0.3 * x * x] for x in np.linspace(0.4, 1.2, 10)])
+    assert _enter_left_edge(oa, path=curve)[2] == 0
+    oa = _three_lane()
+    v, change = oa.step(0.0, EMPTY, False, True, 1.0, cam_obs=cam(), course_known=True, lat=0.0,
+                        right_tracked=False, lane_path=STRAIGHT, center=False)
+    for s in np.arange(0.05, 1.0, 0.05):
+        v, change = oa.step(s, EMPTY, False, True, 1.0, cam_obs=cam(), course_known=True, lat=0.0,
+                            right_tracked=False, lane_path=STRAIGHT, center=False)
+        assert change == 0
+
+
+def test_no_center_when_lidar_sees_box_in_center_lane():
+    # 카메라(1 m)엔 안 보이지만 LiDAR 로 가운데 차로 2 m 앞 박스 → 옮기면 바로 뒤에 갇힘
+    oa = _three_lane()
+    assert _enter_left_edge(oa, pts=box(2.0, -0.62))[2] == 0
+
+
+def test_center_aborts_when_box_appears_in_center_lane():
+    oa = _three_lane()
+    s, _, change = _enter_left_edge(oa)
+    assert change == -1
+    s += 0.05
+    v, change = oa.step(s, box(1.9, -0.62), False, True, 1.0, cam_obs=cam(), course_known=True, lat=0.3,
+                        right_tracked=False, lane_path=STRAIGHT, center=True, now=s)
+    assert change == 1 and oa.reason == 'center_abort' and v > 0
+    assert oa.state == oa.ACTIVE and oa.lane_idx == 1
+
+
+def test_middle_lane_goes_to_side_with_farther_box():
+    oa = _three_lane()
+    v, change = run(oa, 0.0, cam((1.3, 0.0), (2.5, 0.62), (2.9, -0.62)), course_known=True)
+    assert change == -1                               # 오른쪽 박스가 더 멀다
+    oa = _three_lane()
+    v, change = run(oa, 0.0, cam((1.3, 0.0), (2.5, 0.62), (2.55, -0.62)), course_known=True)
+    assert change == 1                                # 비슷하면 prefer (왼쪽)
+
+
+def test_only_dashed_side():
+    oa = _three_lane()
+    _, change = run(oa, 0.0, cam((1.3, 0.0)), left=True, right=False, course_known=True)
+    assert change == 1                                # 오른쪽 실선 → 왼쪽만
+    oa = _three_lane()
+    _, change = run(oa, 0.0, cam((1.3, 0.0)), left=False, right=True, course_known=True)
+    assert change == -1
+
+
+def test_change_continues_when_target_lane_box_appears_far():
+    oa = ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12, turn_radius=0.72, two_lane=False,
+                  obstacle_map=ObstacleMap(0.26, box_depth=0.2))
+    _, change = run(oa, 0.0, cam((1.3, 0.0)), left=False, right=True, course_known=True, lat=0.0)
+    assert change == -1
+    new = cam((1.25, 0.0), (1.4, -0.62))              # 옮겨 갈 차로 앞쪽에 박스가 새로 보임
+    oa.step(0.05, EMPTY, False, True, 1.0, cam_obs=new, course_known=True, lat=0.3)
+    v, _ = oa.step(0.05, EMPTY, False, True, 1.0, cam_obs=new, course_known=True, lat=0.3)
+    assert oa.reason == 'change_continue' and v > 0   # 예전: change_path_blocked 로 정지
+
+
+def test_change_stops_when_collision_is_imminent():
+    oa = ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12, turn_radius=0.72, two_lane=False,
+                  obstacle_map=ObstacleMap(0.26, box_depth=0.2))
+    run(oa, 0.0, cam((1.3, 0.0)), left=False, right=True, course_known=True, lat=0.0)
+    v, _ = oa.step(0.05, box(0.45, -0.2), False, True, 1.0, cam_obs=cam(), course_known=True, lat=0.3)
+    assert oa.reason == 'change_path_blocked' and v == 0.0
+
+
+def test_body_hits_is_tighter_than_axis_aligned_sweep():
+    poses = change_poses(0.72 * np.arccos(1 - 0.62 / 0.72), -1, 0.72, 0.117, -0.162)
+    side_box = [[0.06, 0.26, -0.78, -0.42]]           # 옆 차로 박스 (시뮬에서 5 mm 겹침으로 정지하던 것)
+    assert not body_hits(poses, 0.33, 0.08, 0.10, side_box, EMPTY, 4)
+    assert body_hits(poses, 0.33, 0.08, 0.10, [[0.6, 0.8, -0.5, -0.3]], EMPTY, 4)
+
+
+def test_fallback_does_not_cross_unseen_edge_line():
+    # 번호 모름, 왼쪽 점선 / 오른쪽 못 봄 = 3차선 오른쪽 끝일 수 있음 (흰 실선은 경계로 안 잡힘) → 오른쪽 X
+    oa = _three_lane()
+    v, change = run(oa, 0.0, cam((1.3, 0.0), (1.4, 0.62)), left=True, right=True, right_tracked=False,
+                    course_known=True)
+    assert change != -1
+
+
+def test_lane_idx_counts_changes():
+    oa = _three_lane()
+    _enter_left_edge(oa)
+    assert oa.lane_idx == 2
+    _, change = run(oa, 2.0, cam((1.3, 0.0)), left=True, right=True, course_known=True, lat=0.0, center=True)
+    assert change in (1, -1) and oa.lane_idx == 2 - change

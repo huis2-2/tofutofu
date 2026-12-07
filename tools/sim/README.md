@@ -33,3 +33,18 @@ python3 tools/sim/cone_sim.py --half 0.22 --spacing 0.35 --cone-radius 0.05   # 
 - 출력: 통과 여부, 차 몸통 ↔ 콘 최소 거리, 통로 중앙에서 벗어난 최대 거리, `out/cone_sim.png`
 - 트랙에서 콘 배치(진폭·주기·통로 폭·간격)를 재서 넣어 보고 `speed`, `lookahead` 를 고르세요
 - 통로 중앙선의 회전 반경이 차 최소 회전 반경(약 0.71 m)보다 작으면 안쪽을 깎아야 해서 여유가 줄어듭니다
+
+## objavoid_sim.py — 3차선 장애물 (2D, 박스 5개 무작위)
+
+```bash
+python3 tools/sim/objavoid_sim.py                          # 무작위 배치 50 개 요약
+python3 tools/sim/objavoid_sim.py --seed 7 --plot          # 한 배치 그림 → out/objavoid_sim.png
+python3 tools/sim/objavoid_sim.py --gap-min 0.8 --gap-max 2.0   # 박스 앞뒤 간격을 더 빡빡하게
+python3 tools/sim/objavoid_sim.py --cam-range 2.0 --no-center   # 카메라 거리 / 가운데 차로 기본 끄고 비교
+```
+
+- 실제 `ObjAvoid` + `objavoid.yaml`. 차선 노드는 흉내만: 목표 차로 중앙을 Pure Pursuit, `/lane/change` 로 목표 차로 이동
+- 경계: 1차선 왼쪽 노란 실선, 차로 사이 점선, 3차선 오른쪽 흰 실선은 경계 클래스가 아니라 못 잡음.
+  `--right-lost 1`(기본): 1차선에서 오른쪽 점선도 못 잡음 (12-07 bag 141204·142915 그대로)
+- 카메라는 `cam_max_range` 안 박스 앞면만, LiDAR 는 3 m 안 박스 둘레 점 (가림 없음 → 실제보다 잘 봄)
+- 출력: 성공(충돌·도로 이탈 없이 끝까지), 충돌, 이탈, 못 감(40 초 안에 못 지나감), 끝에 가운데 차로인지, 평균 정지 시간
