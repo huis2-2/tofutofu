@@ -137,15 +137,39 @@ class ObjAvoidNode(Node):
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_subscription(Path, '/lane/path', self.on_path, 10)
         self.create_subscription(Float32MultiArray, '/lane/reacquired', self.on_reacquired, 10)
-        self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
-        self.create_subscription(AckermannDriveStamped, '/drive/cmd',
-                                 lambda m: setattr(self, 'steer', m.drive.steering_angle), 10)
+        # 거리: 엔코더가 주행마다 다르게 셈 (12-07 bag: 실제의 4.6~5.6 배, 12-04 는 1.6~3.6 배)
+        # → 장애물 노드만 명령 속도 × 시간으로 거리를 셈. false 면 예전처럼 /encoder/distance
+        self.odom_from_cmd = bool(self.declare_parameter('odom_from_cmd', True).value)
+        self.cmd_scale = float(self.declare_parameter('cmd_scale', 0.9).value)   # 실제 속도 / 명령 속도 (작을수록 안전)
+        self.cmd_tau = float(self.declare_parameter('cmd_tau', 0.3).value)       # 가감속 지연 (s)
+        self.cmd_v = 0.0
+        self.cmd_t = -1e9
+        self.v_est = 0.0
+        self.odo_t = None
+        if not self.odom_from_cmd:
+            self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
+        self.create_subscription(AckermannDriveStamped, '/drive/cmd', self.on_cmd, 10)
         # self.create_subscription(Int8, '/yolo/LR_sign', self.on_fork, 10)
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
         self.create_subscription(Bool, '/cone/active', lambda m: setattr(self, 'cone_active', m.data), 10)
         self.create_timer(1.0 / rate, self.tick)
         self.was_active = False
         self.last_diag = ''
+
+    def on_cmd(self, msg):
+        self.steer = msg.drive.steering_angle
+        self.cmd_v = max(0.0, float(msg.drive.speed))
+        self.cmd_t = time.monotonic()
+
+    def update_odom(self, now):
+        """명령 속도를 적분한 거리 (odom_from_cmd)."""
+        if not self.odom_from_cmd:
+            return
+        dt = 0.0 if self.odo_t is None else min(0.1, max(0.0, now - self.odo_t))
+        self.odo_t = now
+        target = self.cmd_v * self.cmd_scale if now - self.cmd_t < 0.3 else 0.0
+        self.v_est += (target - self.v_est) * min(1.0, dt / max(1e-3, self.cmd_tau))
+        self.s += self.v_est * dt
 
     def on_lane(self, msg):
         self.lane = msg
@@ -215,6 +239,7 @@ class ObjAvoidNode(Node):
 
     def tick(self):
         now = time.monotonic()
+        self.update_odom(now)
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
         scan_fresh = now - self.pts_t < 0.2

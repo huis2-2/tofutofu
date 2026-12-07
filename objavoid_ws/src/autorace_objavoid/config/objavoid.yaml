@@ -66,3 +66,5 @@ objavoid_node:
     fork_distance: 3.0     # A/B 표지 후 이 거리 동안 그쪽 바깥 차선으로 이동
     lane_timeout: 0.5
     rate: 30.0
+    odom_from_cmd: true    # 거리를 엔코더 대신 명령 속도 × 시간으로. false = /encoder/distance
+    cmd_scale: 0.9         # 실제 속도 / 명령 속도. 애매하면 작게
