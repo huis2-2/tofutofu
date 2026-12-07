@@ -3,8 +3,9 @@
 카메라(YOLO fixed_obstacle 박스 → 바닥 좌표)가 주, LiDAR 는 거리 보정·옆 사각·안전 정지 보조 (core.py 참고).
 입력: /yolo/detections (Float32MultiArray), /scan (LaserScan, 없어도 동작), /yolo/fixed_obstacle (Bool),
       /lane/path (차로 판단 띠를 차선 따라 휘게),
-      /lane/target (횡오차, 좌/우 경계 추적 여부·점선 비율), /mission/lane, /encoder/distance,
-      /drive/cmd (실제 조향 → 물체 지도 자기 위치), /yolo/LR_sign (갈림길 방향), /course/stage,
+      /lane/target (횡오차, 좌/우 경계 추적 여부·점선 비율), /mission/lane,
+      /drive/cmd (실제 조향 → 물체 지도 자기 위치. odom_from_cmd 면 속도 × 시간 = 주행 거리),
+      /encoder/distance (odom_from_cmd=false 일 때만), /yolo/LR_sign (갈림길 방향), /course/stage,
       /cone/active (라바콘 미션이 시작되면 양보)
 출력: /mission/objavoid/command_05 (활성일 때. 변경 원호 또는 차선 조향 + 감속), /lane/change (Int8), /objavoid/active,
       center_stages 에서는 3차선 가장자리 차로면 가운데로 옮김 (/lane/change, core.py 참고)
@@ -32,7 +33,7 @@ try:
 except ImportError:  # yolo_ws 를 source 안 했을 때
     OBSTACLE_IDX = 8
 
-T_VALID, T_LAT = 0, 1
+T_VALID, T_LAT, T_HEADING = 0, 1, 2
 T_LEFT, T_RIGHT, T_LEFT_DASHED, T_RIGHT_DASHED = 8, 9, 10, 11
 
 
@@ -78,6 +79,10 @@ class ObjAvoidNode(Node):
             center_confirm=float(d('center_confirm', 0.3).value),
             center_max_bend=float(d('center_max_bend', 0.12).value),
             imminent_dist=float(d('imminent_dist', 0.35).value),
+            stall_move=float(d('stall_move', 0.03).value),
+            switch_min=float(d('switch_min', 0.5).value),
+            switch_max=float(d('switch_max', 1.5).value),
+            lat_x_ref=float(d('lat_x_ref', 0.55).value),
             wheelbase=wheelbase,
             lidar_fallback=bool(d('lidar_fallback', True).value),
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
@@ -118,6 +123,7 @@ class ObjAvoidNode(Node):
         self.left_dashed = self.right_dashed = False
         self.left_tracked = self.right_tracked = False
         self.lat = None
+        self.heading = None
         self.awaiting_lane = False
         self.cam_obs = np.zeros((0, 3))
         self.cam_t = -1e9
@@ -195,6 +201,7 @@ class ObjAvoidNode(Node):
             self.left_dashed = t[T_LEFT_DASHED] > self.dashed_threshold
             self.right_dashed = t[T_RIGHT_DASHED] > self.dashed_threshold
             self.lat = float(t[T_LAT]) if t[T_VALID] > 0.5 else None
+            self.heading = float(t[T_HEADING]) if self.lat is not None else None
 
     def on_path(self, msg):
         self.path = np.array([[p.pose.position.x, p.pose.position.y] for p in msg.poses]).reshape(-1, 2)
@@ -255,10 +262,10 @@ class ObjAvoidNode(Node):
             course_known=self.stage in self.known_stages, cam_obs=cam, lat=self.lat, lane_ok=lane_ok,
             steer=self.steer, cone_active=self.cone_active,
             left_tracked=self.left_tracked, right_tracked=self.right_tracked, now=now,
-            scan_fresh=scan_fresh, center=self.stage in self.center_stages,
+            scan_fresh=scan_fresh, center=self.stage in self.center_stages, heading=self.heading,
             lane_path=self.path if now - self.path_t < self.lane_timeout and len(self.path) else None)
         if self.core.info.get('cancel_change'):
-            self.lat = None
+            self.lat = self.heading = None
             self.awaiting_lane = True
             self.left_tracked = self.right_tracked = False
             self.change_pub.publish(Int8(data=0))   # 현재 차로를 다시 획득한 뒤 상대 이동 재시도

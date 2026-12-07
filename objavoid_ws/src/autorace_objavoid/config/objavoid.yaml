@@ -5,7 +5,7 @@ objavoid_node:
     # 카메라 설정은 lane.yaml /** 블록 (launch 에서 같이 읽음)
     use_camera: true
     cam_min_conf: 0.3
-    cam_max_range: 1.0     # 이보다 먼 카메라 장애물은 위치 오차가 커서 버림
+    cam_max_range: 1.7     # 이보다 먼 카메라 장애물은 위치 오차가 커서 버림
     cam_timeout: 0.3
     assoc_dist: 0.2        # 장애물 지도에서 같은 물체로 보는 거리
     min_hits: 1            # 이만큼 본 장애물만 사용 (오검출 1프레임 무시)
@@ -16,11 +16,16 @@ objavoid_node:
     two_lane: true         # 3차선 가장자리 차로에서 바로 옆 차로도 막혔으면 반대편 끝 차로로 두 칸 변경 (12-07 bag 141204 엇갈린 박스)
     lane_frame: true       # 차로 판단 띠를 /lane/path 따라 휘게 (false = 예전처럼 차 앞 직선). 12-07 bag 140237: 차선 대비 17° 틀어져
                            #   내 차로 박스가 옆 차로로 보이고 1 cm 차이로 막힘/안 막힘 깜빡임
-    no_path_creep_gap: 1.0 # m. 갈 곳 없음(no_path)이어도 앞 박스가 이보다 멀면 서지 않고 avoid_speed 절반으로 다가가며 다시 봄
+    no_path_creep_gap: 0.6 # m. 갈 곳 없음(no_path)이어도 앞 박스가 이보다 멀면 서지 않고 avoid_speed 절반으로 다가가며 다시 봄
+                           #   (1.0 → 0.6, 12-07: cam_max_range 1.7 이면 박스를 일찍 봐서 1.0 에서 서면 두 칸 원호가 열리기 전에 멈춤. 시뮬 42→49/50)
                            #   (차선 띠로 박스를 일찍 보면 옆 차로 박스가 아직 옆에 있어 두 칸 변경 원호가 막힘). 0 = 예전처럼 바로 정지
     box_width: 0.30        # 화면 끝에 잘린 박스는 잘린 쪽을 이 폭까지 늘림 (실측 30 cm. 0 = 끔)
     never_stop: true       # 갈 곳 없음(no_path)이어도 실선만 아니면 원호가 빈 쪽으로 (경계 불확실·옆 차로 앞 물체 감수)
     lidar_fallback: true   # 카메라(GroundModel)를 못 쓸 때만 예전처럼 LiDAR 로 막힘 판단
+    switch_min: 0.5        # 첫 원호 → 둘째 원호 전환: 새 차로 기준 뒷바퀴 축 옆 거리가 옮길 거리 절반 아래로 오면.
+    switch_max: 1.5        #   단 거리로 본 첫 원호의 이 배수 범위 안에서만 (카메라 오판 방지). 차선을 놓치면 거리로 1.0 배에서
+    lat_x_ref: 0.55        # lane.yaml x_ref 와 같게. 횡오차·헤딩 → 뒷바퀴 축 옆 거리로 바꿀 때 씀 (원호 중 차가 크게 틀어짐)
+    stall_move: 0.03       # m. 변경 중 LiDAR 앞 거리·카메라 박스 x 가 stall_seconds 동안 이만큼도 안 변하면 정체 → 재계획
     wheelbase: 0.26
     # LiDAR 장착 (실측): 앞바퀴 축 바로 위 = 뒷바퀴 축에서 0.26 m, 높이 0.14 m
     # TODO(확인) lidar_yaw: RPLIDAR 는 보통 케이블 쪽이 뒤라서 pi. rviz 에서 앞 물체가 +x 인지 확인
@@ -41,7 +46,7 @@ objavoid_node:
     settle_frames: 5
     change_timeout: 1.6    # 두 원호 주행 및 차선 정렬까지 허용할 거리(m)
     change_seconds: 4.0    # 변경 시도 전체 시간 한도(s)
-    stall_seconds: 1.0     # 이 시간 안에 2 cm 진행하지 못하면 정지하고 현재 차로부터 재계획
+    stall_seconds: 1.0     # 이 시간 동안 LiDAR 앞 거리·카메라 박스 위치가 stall_move 안쪽으로 그대로면 정지하고 현재 차로부터 재계획
     # 가운데 차로 기본: 3차선 가장자리 차로(한쪽 노란 실선)면 가운데로 옮기고, 피한 뒤에도 가운데로 복귀
     # (12-07 bag 141204/142915: 3차선 들어서면 오른쪽 선을 못 봐서 노란선만 따라 1차선에 붙음)
     center_stages: [6]     # 이 구간에서만 ([] = 끔). 7번 갈림길은 가운데 차로가 막다른 길이라 빼 둠
@@ -66,5 +71,6 @@ objavoid_node:
     fork_distance: 3.0     # A/B 표지 후 이 거리 동안 그쪽 바깥 차선으로 이동
     lane_timeout: 0.5
     rate: 30.0
-    odom_from_cmd: true    # 거리를 엔코더 대신 명령 속도 × 시간으로. false = /encoder/distance
+    odom_from_cmd: true    # 거리를 엔코더 대신 명령 속도 × 시간으로. false = /encoder/distance.
+                           #   지도·쿨다운·한도·경로 검사에 씀. 원호 전환 시점은 카메라 횡오차가 정함 (switch_*)
     cmd_scale: 0.9         # 실제 속도 / 명령 속도. 애매하면 작게

@@ -1,3 +1,4 @@
+import math
 import numpy as np
 
 from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ObjAvoid, ObstacleMap, body_hits, change_poses,
@@ -36,6 +37,11 @@ def test_camera_obstacle_changes_to_free_dashed_side():
     assert change == 0  # 변경 중
 
 
+def geo_lat(oa):
+    """차선 노드가 낼 새 차로 기준 횡오차 (시험용: 물체 지도 자기 위치로 계산)."""
+    return abs(abs(oa.change_side) * oa.w - abs(oa.map.y - oa.change_xy[1]))
+
+
 def test_change_completes_when_lateral_settles():
     oa = ObjAvoid(settle_frames=3)
     speed, _ = run(oa, 0.0, cam((1.25, 0.0)), course_known=True, now=0)
@@ -45,19 +51,74 @@ def test_change_completes_when_lateral_settles():
         assert speed > 0
         s += speed * 0.025
         speed, _ = oa.step(s, EMPTY, True, True, 1.0, cam_obs=cam(),
-                           lat=0.02 if s >= 2 * oa.arc_length else 0.4,
+                           lat=geo_lat(oa),
                            steer=oa.planned_steer or 0, course_known=True, now=i * 0.025)
         if oa.state == oa.ACTIVE:
             break
     assert oa.state == oa.ACTIVE and oa.reason == 'change_done'
-    assert abs(oa.map.y - oa.w) < 0.02 and abs(oa.map.yaw) < 0.03
+    assert abs(oa.map.y - oa.w) < 0.05 and abs(oa.map.yaw) < 0.05   # 횡오차 한 프레임 지연만큼 조금 더 감
+
+
+def test_arc_switch_waits_for_camera_when_distance_runs_ahead():
+    # ESC 지연: 명령 속도 거리는 늘었는데 옆으로 덜 감 (실제 이동 = 거리의 70 %) → 카메라 횡오차로 늦게 전환
+    oa = ObjAvoid()
+    run(oa, 0.0, cam((1.25, 0.0)), course_known=True, now=0)
+    s = 0.0
+    for i in range(1, 200):
+        s += 0.0125
+        oa.last_s += 0.3 * 0.0125   # 실제 이동(지도 자기 위치) = 명령 거리의 70 %
+        oa.step(s, EMPTY, True, True, 1.0, cam_obs=cam(), lat=geo_lat(oa), steer=oa.planned_steer or 0,
+                course_known=True, now=i * 0.025)
+        if oa.arc_switch is not None:
+            break
+    assert oa.info['arc_switch'] == 'camera'
+    assert oa.arc_switch > oa.arc_length * 1.3   # 거리로는 첫 원호를 넘었지만 옆으로 절반 갈 때까지 기다림
+    assert abs(oa.map.y - oa.w / 2) < 0.03
+
+
+def test_arc_switch_uses_heading_to_get_axle_offset():
+    # 차선 노드 횡오차는 차 앞 x_ref(0.55 m)에서 잼 → 차가 틀어지면 일찍 작아짐. heading 으로 뒷바퀴 축 기준으로
+    oa = ObjAvoid(lat_x_ref=0.55)
+    run(oa, 0.0, cam((1.25, 0.0)), course_known=True, now=0)
+    s = 0.0
+    while oa.arc_switch is None and s < 2.0:
+        s += 0.005
+        yaw, d = oa.map.yaw, oa.w - oa.map.y          # 새 차로 중앙선(y = w)까지
+        lat = (d - 0.55 * math.sin(yaw)) / math.cos(yaw)   # 차 기준 x = 0.55 에서 본 중앙선 y
+        oa.step(s, EMPTY, True, True, 1.0, cam_obs=cam(), lat=lat, heading=-yaw,
+                steer=oa.planned_steer or 0, course_known=True, now=s)
+    assert oa.info['arc_switch'] == 'camera'
+    assert abs(oa.arc_switch - oa.arc_length) < 0.03
+
+
+def test_arc_switch_by_distance_when_lane_lost():
+    oa = ObjAvoid()
+    run(oa, 0.0, cam((1.25, 0.0)), course_known=True, now=0)
+    s = 0.0
+    while oa.arc_switch is None:
+        s += 0.01
+        oa.step(s, EMPTY, True, True, 1.0, cam_obs=cam(), lat=None, steer=oa.planned_steer or 0,
+                course_known=True, now=s)
+    assert abs(oa.arc_switch - oa.arc_length) < 0.02
+
+
+def test_stall_from_static_camera_box():
+    # 명령 속도 거리는 늘지만 차가 막혀 카메라 박스 위치가 그대로 → stall_seconds 뒤 재계획
+    oa = ObjAvoid()
+    run(oa, 0.0, cam((1.25, 0.0)), course_known=True, now=0)
+    assert oa.state == oa.CHANGING
+    t = 0.0
+    while oa.state == oa.CHANGING and t < 3.0:
+        t += 0.05
+        oa.step(0.01 * t, EMPTY, True, True, 1.0, cam_obs=cam((1.25, 0.0)), lat=0.5, course_known=True, now=t)
+    assert oa.reason == 'change_timeout' and 0.9 < t < 1.3
 
 
 def test_change_timeout_replans():
     oa = ObjAvoid(change_timeout=1.0)
     run(oa, 0.0, cam((1.25, 0.0)), course_known=True)
     assert oa.state == oa.CHANGING
-    oa.step(1.2, EMPTY, True, True, 1.0, cam_obs=cam(), lat=0.4, course_known=True)
+    oa.step(2.5, EMPTY, True, True, 1.0, cam_obs=cam(), lat=0.4, course_known=True)
     assert oa.reason in ('change_timeout', 'exit') or oa.state != oa.CHANGING
 
 
@@ -458,9 +519,58 @@ def test_fallback_does_not_cross_unseen_edge_line():
     assert change != -1
 
 
+def _follow_arcs(oa, s, until, lat=None, cam_obs=None):
+    """변경 원호를 조향대로 실제로 따라감 (물체 지도 자기 위치가 옆으로 움직이게).
+    횡오차: 원호 동안은 실제 옆 이동으로 계산, 원호가 끝난 뒤에는 lat (None = 계속 계산)."""
+    while s < until:
+        s += 0.02
+        done = oa.state == oa.CHANGING and oa.arc_switch is not None and \
+            s - oa.last_change_s >= oa._arc_end()
+        v, change = oa.step(s, EMPTY, True, True, 1.0, cam_obs=cam() if cam_obs is None else cam_obs,
+                            course_known=True, lat=lat if done and lat is not None else geo_lat(oa),
+                            center=True, now=s,
+                            steer=oa.planned_steer if oa.planned_steer is not None else 0.0)
+        if change or oa.state != oa.CHANGING:
+            return s, v, change
+    return s, None, 0
+
+
 def test_lane_idx_counts_changes():
     oa = _three_lane()
-    _enter_left_edge(oa)
+    s, _, _ = _enter_left_edge(oa)
     assert oa.lane_idx == 2
-    _, change = run(oa, 2.0, cam((1.3, 0.0)), left=True, right=True, course_known=True, lat=0.0, center=True)
+    s, _, _ = _follow_arcs(oa, s, 3.0)
+    assert oa.reason in ('change_done', 'exit') and oa.lane_idx == 2
+    _, change = run(oa, s + 0.05, cam((1.3, 0.0)), left=True, right=True, course_known=True, lat=0.0, center=True)
     assert change in (1, -1) and oa.lane_idx == 2 - change
+
+
+def test_timeout_lane_idx_from_lateral_move():
+    # 변경 요청 뒤 옆으로 거의 못 가고 시간 초과 (원호 중 앞 박스로 섬) → 원래 차로 번호로
+    # 12-07 bag 184810: 첫 원호 거리를 넘겼다는 이유로 옮겼다고 세서 실제 왼쪽 차로를 도로 밖으로 봄
+    oa = _three_lane()
+    s, _, _ = _enter_left_edge(oa)
+    assert oa.lane_idx == 2
+    oa.step(s + 2.5, EMPTY, True, True, 1.0, cam_obs=cam(), course_known=True, lat=0.3, center=True, now=s)
+    assert oa.reason == 'change_timeout' and oa.lane_idx == 1
+
+
+def test_timeout_after_lateral_move_keeps_new_lane():
+    oa = _three_lane()
+    s, _, _ = _enter_left_edge(oa)
+    s, _, _ = _follow_arcs(oa, s, s + 2 * oa.arc_length + 0.1, lat=0.3)   # 정렬(settle) 안 됨
+    oa.step(s + 1.0, EMPTY, True, True, 1.0, cam_obs=cam(), course_known=True, lat=0.3, center=True, now=s)
+    assert oa.reason == 'change_timeout' and oa.lane_idx == 2
+
+
+def test_box_after_both_arcs_replans_without_waiting_settle():
+    # 가운데로 옮긴 직후 가운데 차로 앞 박스 (시작 때는 카메라 범위 밖). 정렬을 기다리며 다가가지 말고 바로 다시 고름
+    oa = _three_lane()
+    s, _, _ = _enter_left_edge(oa)
+    s, _, _ = _follow_arcs(oa, s, s + oa.arc_length * 1.2, lat=0.3)
+    assert oa.state == oa.CHANGING and oa.arc_switch is not None
+    s, _, _ = _follow_arcs(oa, s, oa.last_change_s + oa._arc_end() + 0.01, lat=0.3)
+    assert oa.state == oa.CHANGING
+    s, v, change = _follow_arcs(oa, s, s + 0.1, lat=0.3, cam_obs=cam((1.4, 0.0)))
+    assert change in (1, -1) and v > 0
+    assert oa.lane_idx == 2 - change and oa.state == oa.CHANGING
