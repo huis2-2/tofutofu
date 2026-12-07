@@ -42,6 +42,7 @@ class ControllerNode(Node):
         self.boost_distance = float(self.declare_parameter('boost_distance', 3.0).value)
         self.input_timeout = float(self.declare_parameter('input_timeout', 0.3).value)
         self.boost_stages = [int(x) for x in self.declare_parameter('boost_stages', [3]).value]
+        self.free_lr_stages = [int(x) for x in self.declare_parameter('free_lr_stages', [0]).value]
         self.stage = -1
         self.trusted = None
         self.map_hint_timeout = float(self.declare_parameter('map_hint_timeout', 0.5).value)
@@ -129,7 +130,8 @@ class ControllerNode(Node):
         hint = self.current_hint(now)
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
                                         heading, self.speed, boost, lat, hint, self.distance, single,
-                                        only_line=only_line, bias=bias)
+                                        only_line=only_line, bias=bias,
+                                        free_lr=self.stage in self.free_lr_stages)
         search = info.get('lost_search', 0)
         if search != self.search_mode:
             if search:

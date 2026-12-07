@@ -201,3 +201,15 @@ def test_flip_check_skips_lane_change_and_two_lines():
     b, cb = _line_points(-0.25)
     res = est.update(np.vstack([a, b]), np.concatenate([ca, cb]))
     assert res.valid and abs(res.lateral_error) < 0.03
+
+
+def test_zigzag_near_lane_is_reported_even_if_not_tracked_as_boundary():
+    from autorace_lane.lane_core import ZIGZAG
+    m = model()
+    base = [(YELLOW, lambda x: 0.25 + 0 * x), (YELLOW, lambda x: -0.25 + 0 * x)]
+    est = LaneEstimator(LaneParams(lane_width=0.5))
+    assert run(render(m, base), m, est).zigzag == 0
+    # 차선 안쪽 가까이에 짧은 지그재그 선 (경계로는 안 잡힘)
+    zig = base + [(ZIGZAG, lambda x: 0.12 + 0.04 * np.sign(np.sin(x * 30)))]
+    est = LaneEstimator(LaneParams(lane_width=0.5))
+    assert run(render(m, zig, width_m=0.03), m, est).zigzag >= 1

@@ -1,6 +1,6 @@
 """Pure Pursuit + 곡률 기반 속도. ROS 와 무관."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 import numpy as np
@@ -35,6 +35,11 @@ class ControlParams:
                                    #   바깥을 향함 → 오른쪽으로 최소 outer_far_steer. 0 = 끔 (curve_right_only 일 때만)
     outer_far_steer: float = 0.25  # rad. 그때 오른쪽 최소 조향
     outer_far_frames: float = 4.0  # 이 프레임 수만큼 연속일 때만 (커브 아닌 곳에서 1~3 프레임 잠깐 걸리는 것 무시)
+    outer_head_min: float = 0.0    # rad. 왼쪽(바깥) 선만 보이고 차선 heading 이 오른쪽으로 이보다 크면 = 우커브 한가운데
+                                   #   → 오른쪽 최소 outer_head_steer. 0 = 끔. 경로가 짧고 휘어 PP 가 직진만 겨눌 때
+                                   #   (12-07 bag 140237 라바콘 전 우커브: heading −0.6~−1.2 인데 조향 −0.07 → 바깥으로)
+    outer_head_steer: float = 0.35 # rad. 그때 오른쪽 최소 조향
+    outer_head_frames: float = 3.0 # 연속 프레임 수
     curv_ff_hold: float = 0.0      # s. ff 가 약해지거나 꺼지면 바로 떨어뜨리지 않고 이 시간에 걸쳐 줄임 (0 = 바로).
                                    #   선이 깜빡여(바깥 선만 ↔ 양쪽) ff 가 −20° ↔ 0 으로 튀며 와리가리하는 것 방지
     curv_ff_outer: float = 0.0     # 커브 바깥 선만 보일 때 쓰는 ff 세기 (0 = curv_ff 그대로).
@@ -286,6 +291,7 @@ class LaneController:
         self.search_done = False     # 이번 놓침에서 찾기를 끝냈거나 안 하기로 함
         self.far_n = 0               # outer_far 연속 프레임 수
         self.far_t = None            # outer_far 가 마지막으로 걸린 시각
+        self.head_n = 0              # outer_head 연속 프레임 수
         self.ff_mem, self.ff_t = 0.0, None   # curv_ff_hold: 최근 가장 센 ff 와 그 시각
 
     def _trust(self, lat, heading):
@@ -301,8 +307,21 @@ class LaneController:
         self.prev_valid, self.prev_lat, self.prev_heading = True, lat, heading
         return self.stable >= p.trust_frames
 
-    def step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
-             hint=None, odo=None, single=False, only_line=0, bias=0):
+    def step(self, *args, free_lr=False, **kw):
+        """free_lr: 왼쪽 조향이 정상인 미션 구간(갈림길 등)이면 True → 우커브 전용 처리
+        (curve_right_only, curv_block_counter) 를 끈다. 12-07 bag 134403: 갈림길 B 경로 왼쪽 굽이에서
+        PP 가 왼쪽 +0.2~+0.87 을 원했는데 0 으로 묶여 직진 → 경로 밖으로 0.55 m."""
+        if not free_lr:
+            return self._step(*args, **kw)
+        base = self.p
+        self.p = replace(base, curve_right_only=0.0, curv_block_counter=0.0)
+        try:
+            return self._step(*args, **kw)
+        finally:
+            self.p = base
+
+    def _step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
+              hint=None, odo=None, single=False, only_line=0, bias=0):
         """lat: 횡오차 (m, /lane/target).
         hint: 지도 보조 (map_node /map/hint 를 dict 로, 없으면 None → 예전과 완전히 같음)
               {'speed_cap': m/s, 'lost_steer': rad, 'lost_speed': m/s (0 = 끔), 'lost_dist': m}
@@ -352,6 +371,12 @@ class LaneController:
                 self.far_t = t
             else:
                 outer_far = False
+            head_now = (p.outer_head_min > 0 and only_line > 0 and bias == 0 and heading is not None
+                        and heading < -p.outer_head_min)
+            self.head_n = self.head_n + 1 if head_now else 0
+            outer_head = head_now and self.head_n >= p.outer_head_frames
+            if outer_head:
+                want = min(want, -p.outer_head_steer)
             if p.curv_block_counter > 0:
                 # 앞에 커브가 보이는데 반대쪽으로 꺾으려 하면 0 으로 묶음 (커브 직전 2차식 착시로 PP 가 반대쪽을 겨눔.
                 # 12-04 bag 164418: 우커브 직전 0.45 초 왼쪽/직진 → 바깥 선 넘음)
@@ -372,7 +397,7 @@ class LaneController:
             if hint is not None:
                 v = min(v, hint['speed_cap'])   # 지도: 코너 전 감속 / 카메라 의심 (낮추기만)
             self.lost_odo = None
-            info = {'outer_far': outer_far, 'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
+            info = {'outer_far': outer_far, 'outer_head': outer_head, 'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
                     'pp': pp, 'delta': delta,
                     'trusted': trusted}
         elif self._map_lost_follow(hint, odo):

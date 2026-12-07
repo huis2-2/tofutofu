@@ -68,6 +68,8 @@ class ObjAvoidNode(Node):
             turn_radius=float(d('turn_radius', 0.80).value),
             car_front=float(d('car_front', 0.33).value),
             car_rear=float(d('car_rear', 0.08).value),
+            two_lane=bool(d('two_lane', True).value),
+            never_stop=bool(d('never_stop', True).value),
             change_cost=float(d('change_cost', 1.0).value),
             clear_cost=float(d('clear_cost', 0.3).value),
             fork_bonus=float(d('fork_bonus', 0.5).value),
@@ -221,7 +223,7 @@ class ObjAvoidNode(Node):
             self.left_tracked = self.right_tracked = False
             self.change_pub.publish(Int8(data=0))   # 현재 차로를 다시 획득한 뒤 상대 이동 재시도
         elif change:
-            self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"} ({self.core.reason})')
+            self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"} {abs(change)}칸 ({self.core.reason})')
             self.change_pub.publish(Int8(data=change))
         active = v is not None
         if active != self.was_active:

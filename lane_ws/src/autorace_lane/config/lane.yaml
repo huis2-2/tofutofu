@@ -57,6 +57,10 @@ controller_node:
                            #    직선·6구간에서 왼쪽 선만 보일 땐 경로가 0.30~0.54 m 에서 시작해 안 걸림) 0 = 끔. 갈림길(bias)에선 안 씀
     outer_far_steer: 0.25  # rad (≈14°). 그때 오른쪽 최소 조향. 아직 늦으면 0.30, 너무 꺾으면 0.20
     outer_far_frames: 4.0  # 연속 프레임 수 (≈0.13 초)
+    outer_head_min: 0.5    # rad (29°). 왼쪽(바깥) 선만 보이고 차선 heading 이 오른쪽으로 이보다 크면 오른쪽 최소 outer_head_steer. 0 = 끔
+                           #   12-07 bag 140237 라바콘 전 우커브: heading −0.6~−1.2 인데 경로가 짧고 휘어 PP 가 −0.07 만 → 바깥으로 밀림
+    outer_head_steer: 0.35 # rad (20°). 아직 늦으면 0.45
+    outer_head_frames: 3.0
     curv_ff_outer: 0.8     # 커브 바깥 선만 보일 때의 ff 세기 (위 curv_ff 대신). 0 = curv_ff 그대로
                            #   바깥 선만 보임 = 이미 바깥으로 밀리는 중. 12-04 bag 204544 27 초: 진입 −4~−9° 만 꺾다
                            #   바깥으로 57 cm 밀리고 −23° 에 4 초 붙음. 재생하면 −11~−21°. 그래도 덜 꺾으면 1.0
@@ -110,6 +114,7 @@ controller_node:
     sign_boost_max: 1             # 주행 한 번에 1번만 (같은 표지를 여러 프레임 보는 건 한 번으로)
     sign_boost_need_course: true  # 코스 구간을 모르면(missions:=false) 표지 무시 → 오검출로 튀는 것 방지
     boost_stages: [3]      # 3번 자유 속도 구간에서 v_boost (곡선은 a_lat_max 가 알아서 감속)
+    free_lr_stages: [7]     # 갈림길: 왼쪽 굽이가 있어 우커브 전용 처리(curve_right_only, curv_block_counter) 끔. 12-07 bag 134403 갈림길 B 왼쪽 조향 0 으로 묶여 이탈
     a_lat_max: 1.0         # m/s² 커브 횡가속도 한계 → 커브 속도 = √(a_lat_max × 반지름)
                            #   (1.6 → 1.0) R0.6 커브에서 약 0.77 m/s (≈ 1857 µs)
     accel: 1.5             # m/s² 가속 제한 (감속은 즉시) → 0.4 → 1.2 m/s 에 0.53 초

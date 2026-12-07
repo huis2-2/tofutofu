@@ -454,3 +454,37 @@ def test_lost_search_right_even_if_last_heading_points_left():
     c.step(0.0, 0.033, True, right, 0.85, 1.0, lat=0.0, odo=0.0)    # 우커브 보임, 경로 방향은 왼쪽 +49° (착시)
     v, steer, info = c.step(0.1, 0.033, False, None, 0.0, 1.0, odo=0.05)
     assert info.get('lost_search') == -1 and v > 0 and steer < -0.3   # 오른쪽으로 다시 찾기
+
+
+def test_free_lr_lets_left_steer_through_in_fork():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    xs = np.linspace(0.35, 1.2, 12)
+    # 앞은 우커브인데 경로가 왼쪽으로 크게 비켜 있음 (갈림길 B 경로의 왼쪽 굽이)
+    path = np.column_stack([xs, 0.40 - 0.5 * (xs - xs[0]) ** 2])
+    p = ControlParams(curv_block_counter=1.0, curv_block_max=0.0, curve_right_only=1.0, curv_ff=0.0,
+                      curv_ff_x=0.3, curv_ff_min=0.25, steer_filter=1.0)
+    c = LaneController(p)
+    _, s_lane, _ = c.step(0.0, 0.033, True, path, 0.0, 0.6, lat=0.0)
+    _, s_fork, _ = LaneController(p).step(0.0, 0.033, True, path, 0.0, 0.6, lat=0.0, free_lr=True)
+    assert s_lane == 0.0                      # 평소 차선: 0 으로 묶음 (예전 그대로)
+    assert s_fork > 0.1                       # 갈림길: 왼쪽 그대로
+    assert c.p.curve_right_only == 1.0 and c.p.curv_block_counter == 1.0   # 설정은 되돌려 둠
+
+
+def test_outer_head_floor_right_when_only_outer_line_heads_right():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    xs = np.linspace(0.48, 0.73, 6)
+    path = np.column_stack([xs, 0.07 - 0.64 * (xs - xs[0])])   # 짧고 완만해 PP 는 거의 직진 (bag 140237 135.5 초)
+    p = ControlParams(outer_head_min=0.5, outer_head_steer=0.35, outer_head_frames=3, steer_filter=1.0,
+                      curv_block_counter=0.0)
+    c = LaneController(p)
+    s = [c.step(i * 0.033, 0.033, True, path, -0.8, 0.6, lat=0.0, only_line=1)[1] for i in range(4)]
+    assert s[0] > -0.2 and s[3] <= -0.35 + 1e-9               # 3 프레임 연속부터 오른쪽 최소
+    c2 = LaneController(p)
+    s2 = [c2.step(i * 0.033, 0.033, True, path, -0.8, 0.6, lat=0.0, only_line=0)[1] for i in range(4)]
+    assert s2[3] > -0.2                                        # 양쪽 선 보이면 안 씀
+    c3 = LaneController(p)
+    s3 = [c3.step(i * 0.033, 0.033, True, path, -0.8, 0.6, lat=0.0, only_line=1, bias=-1)[1] for i in range(4)]
+    assert s3[3] > -0.2                                        # 갈림길 bias 중엔 안 씀

@@ -56,6 +56,10 @@ class GroundModel:
                 self.D = np.array(c.get('D', [0, 0, 0, 0, 0]), np.float64).ravel()
                 self.fisheye = bool(c.get('fisheye', False))
             self.H = np.array(c['H'], np.float64).reshape(3, 3)  # 보정 픽셀 → 지면
+            if self.K is not None:
+                # 첫 왜곡 보정 때 cv2 import + 초기화가 Jetson 에서 0.3~0.45 초 걸린다 → 시작할 때 미리.
+                # (12-07 bag 141204: objavoid 가 장애물을 처음 본 60.21 초에 0.45 초 멈춰 회피가 늦게 켜짐)
+                self.undistort(np.array([[self.width / 2.0, self.height / 2.0]]))
         else:
             K = pinhole_K(self.width, self.height, hfov_deg)
             self.H = np.linalg.inv(ground_to_image_homography(K, cam_x, cam_y, cam_h, pitch_deg))

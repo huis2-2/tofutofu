@@ -361,4 +361,7 @@ class LaneEstimator:
         res.stop_line = dist(HORIZONTAL, -half, half)
         res.crosswalk = dist(CROSSWALK, -half, half)
         res.diamond = dist(DIAMOND, -half, half)
+        # 지그재그 선이 차선 근처에 보이면 경계로 추적하지 못해도 서행 신호로 (/lane/zigzag ≥ 1)
+        if res.zigzag == 0 and dist(ZIGZAG, -half - 0.15, half + 0.15) >= 0.0:
+            res.zigzag = 1
         res.parking = dist(PARKING, -half - 1.2, -half + 0.15)  # 오른쪽 주차 구역

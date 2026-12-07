@@ -24,7 +24,7 @@ LANE_DRAW_ORDER = ['parking_line', 'cross_walk', 'diamond', 'horizontal_line',
 SIGN_NAMES = ['slow', 'go_a', 'go_b', 'parking', 'red_light', 'yellow_light',
               'green_light', 'cone', 'fixed_obstacle', 'no_speed_limit',
               'parking_obstacle',  # 주차 칸 옆·아래 투명 박스
-              'slow_down']         # 방지턱/서행 표지판 (서행 판단은 노면 slow 글씨·diamond 로 → 사용 안 함)
+              'slow_down']         # 방지턱/서행 표지판 → /yolo/slow_down (slow_node 서행 준비 신호)
 
 ALIASES = {
     'crosswalk': 'cross_walk',

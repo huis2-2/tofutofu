@@ -1,7 +1,7 @@
 """서행 구간 (교수님 규칙 2·4·9번) → /mission/slow/command_04.
 
 입력: /lane/target (T_STOP 흰 선 거리, T_DIAMOND 마름모 거리), /lane/zigzag (UInt8),
-      /yolo/slow_sign (Bool: 노면 '서행/천천히' 글씨 = slow 클래스), /mission/lane,
+      /yolo/slow_sign (Bool: 노면 '서행/천천히' 글씨 = slow 클래스), /yolo/slow_down (Bool: slow_down 표지판), /mission/lane,
       /encoder/distance, /encoder/speed, /course/stage,
       /crosswalk/state, /signal/state (String: PASS/DONE 이 되면 그 정지 미션 완료 → 4·9번 서행 끝),
       /mission/cone/command_06 (콘 구간과 겹치면 조향은 콘 경로를 따름)
@@ -41,6 +41,7 @@ class SlowNode(Node):
             handoff_stop=float(d('handoff_stop', 0.0).value))
         self.use_sign = bool(d('use_sign', True).value)
         self.use_zigzag = bool(d('use_zigzag', True).value)
+        self.use_slow_down = bool(d('use_slow_down', True).value)
         self.stages = [int(x) for x in d('stages', [1, 2, 3, 4, 7, 8, 9, 10]).value]
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
         self.lane = None
@@ -70,6 +71,7 @@ class SlowNode(Node):
         self.create_subscription(AckermannDriveStamped, '/mission/cone/command_06', self.on_cone, 10)
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Bool, '/yolo/slow_sign', self.on_sign, 10)
+        self.create_subscription(Bool, '/yolo/slow_down', self.on_slow_down, 10)
         self.create_subscription(Bool, '/yolo/no_speed_limit', self.on_free_sign, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_subscription(UInt8, '/lane/zigzag', lambda m: setattr(self, 'zigzag', m.data), 10)
@@ -106,6 +108,10 @@ class SlowNode(Node):
     def on_sign(self, msg):
         if self.use_sign:
             self.cue = self.cue or msg.data  # tick 에서 소비
+
+    def on_slow_down(self, msg):
+        if self.use_slow_down:
+            self.cue = self.cue or msg.data  # slow_down 표지판도 서행 준비 신호 (tick 에서 소비)
 
     def on_target(self, msg):
         if len(msg.data) > T_DIAMOND:

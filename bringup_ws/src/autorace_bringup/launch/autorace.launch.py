@@ -54,7 +54,7 @@ RECORD_TOPICS = [
     '/encoder/speed', '/encoder/distance', '/encoder/count',
     '/scan',
     '/yolo/detections', '/yolo/signal', '/yolo/LR_sign',
-    '/yolo/slow_sign', '/yolo/no_speed_limit', '/yolo/parking_sign',
+    '/yolo/slow_sign', '/yolo/slow_down', '/yolo/no_speed_limit', '/yolo/parking_sign',
     '/lane/target', '/lane/path', '/lane/zigzag', '/lane/control_debug',
     '/mission/lane', '/mux/active_source',
     '/crosswalk/state', '/signal/state', '/parking/state',

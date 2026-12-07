@@ -12,7 +12,9 @@ objavoid_node:
     box_depth: 0.20        # 실측 박스 세로 20 cm
     car_front: 0.33        # 변경 경로 검사에 쓰는 뒷바퀴 축 → 범퍼 (parking.yaml과 같은 초기값)
     car_rear: 0.08
-    turn_radius: 0.80      # 양방향 변경 후보의 원호 반경(m), 실차 최소 회전반경 이상
+    turn_radius: 0.72      # 양방향 변경 후보의 원호 반경(m). 왼쪽 최대 조향 20° = 반경 0.71 이상이어야 함. (0.80 → 0.72, 12-07: 더 세게 꺾어 변경 원호가 약 8 cm 짧아짐)
+    two_lane: true         # 3차선 가장자리 차로에서 바로 옆 차로도 막혔으면 반대편 끝 차로로 두 칸 변경 (12-07 bag 141204 엇갈린 박스)
+    never_stop: true       # 갈 곳 없음(no_path)이어도 실선만 아니면 원호가 빈 쪽으로 (경계 불확실·옆 차로 앞 물체 감수)
     lidar_fallback: true   # 카메라(GroundModel)를 못 쓸 때만 예전처럼 LiDAR 로 막힘 판단
     wheelbase: 0.26
     # LiDAR 장착 (실측): 앞바퀴 축 바로 위 = 뒷바퀴 축에서 0.26 m, 높이 0.14 m

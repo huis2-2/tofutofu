@@ -84,6 +84,7 @@ class YoloNode(Node):
         self.det_pub = self.create_publisher(Float32MultiArray, '/yolo/detections', 10)
         self.bool_pubs = {
             'slow': self.create_publisher(Bool, '/yolo/slow_sign', 10),
+            'slow_down': self.create_publisher(Bool, '/yolo/slow_down', 10),
             'parking': self.create_publisher(Bool, '/yolo/parking_sign', 10),
             'no_speed_limit': self.create_publisher(Bool, '/yolo/no_speed_limit', 10),
             'cone': self.create_publisher(Bool, '/yolo/cone', 10),

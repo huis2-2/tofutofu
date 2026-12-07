@@ -3,7 +3,7 @@
 입력
   /yolo/lane_mask    sensor_msgs/Image mono8 (값 = 클래스, yolo_ws 참고)
   /yolo/LR_sign      std_msgs/Int8   +1 A(왼쪽) / -1 B(오른쪽) → fork_hold_distance 동안 bias
-  /lane/change       std_msgs/Int8   +1 왼쪽 / -1 오른쪽 차선 변경, 0 현재 차로 재획득 (objavoid)
+  /lane/change       std_msgs/Int8   +1 왼쪽 / -1 오른쪽 차선 변경 (±2 = 두 차로), 0 현재 차로 재획득 (objavoid)
   /lane/offset       std_msgs/Float32 경로를 옆으로 옮김 (m, + 왼쪽, offset_timeout 동안 유효. parking)
   /course/stage      std_msgs/Int8   갈림길 표지는 fork_stages 에서만 사용
   /encoder/distance  std_msgs/Float64 (갈림길 bias 유지 거리 계산)
@@ -115,7 +115,8 @@ class LaneNode(Node):
             self.est.reset()   # 실패한 상대 변경을 취소하고 다음 영상에서 현재 차로 재획득
             self.reacquiring = True
         else:
-            self.est.lane_change(1 if msg.data > 0 else -1)
+            for _ in range(min(2, abs(int(msg.data)))):   # ±2 = 두 차로 (objavoid 3차선)
+                self.est.lane_change(1 if msg.data > 0 else -1)
             self.get_logger().info(f'차선 변경 요청 {msg.data:+d}')
 
     def on_mask(self, msg):

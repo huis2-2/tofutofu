@@ -12,7 +12,8 @@ slow_node:
     handoff_max: 4.0       # 거리 초과 시 경고. 정상 해제는 해당 정지 미션 완료 시에만
     handoff_stop: 0.0      # 누적거리 초과로 정지하지 않음. 해당 정지 미션 완료까지 서행
     use_sign: true         # /yolo/slow_sign (노면 '서행/천천히' 글씨 = slow 클래스) 도 준비 신호로
-    use_zigzag: true
+    use_zigzag: true       # 지그재그 선 (경계로 추적 못 해도 차선 근처에 보이면) 도 준비 신호
+    use_slow_down: true    # /yolo/slow_down (slow_down 표지판) 도 준비 신호
     stages: [1, 2, 3, 4, 8, 9, 10]   # 이 구간에서만 새로 시작 (서행 중에는 끝 조건까지 유지). 10 = 신호 미션이 먼저 걸려도 9번 선에서 서행
                                      #   7 은 뺌: 갈림길 노면 'A'·'B' 글씨를 마름모로 보고 7 → 9 로 건너뜀 (12-04 bag 203557, 150.5 초)
     lane_timeout: 0.3

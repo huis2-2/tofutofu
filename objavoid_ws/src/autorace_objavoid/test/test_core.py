@@ -230,3 +230,59 @@ def test_time_limit_with_continuous_small_progress():
     for i in range(1, 5):
         oa.step(0.03*i, EMPTY, True, True, 1, cam_obs=cam(), lat=0.4, now=i/2)
     assert oa.info['cancel_change'] and oa.state == oa.ACTIVE
+
+
+def _three_lane():
+    return ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12, turn_radius=0.72,
+                    obstacle_map=ObstacleMap(0.26, box_depth=0.2), prefer=1)
+
+
+def test_two_lane_change_when_next_lane_occupied_from_edge_lane():
+    oa = _three_lane()
+    # 왼쪽 = 노란 실선(가장자리), 앞 박스 + 바로 오른쪽 차로 조금 더 앞 박스 → 오른쪽 두 칸
+    v, change = run(oa, 0.0, cam((1.3, 0.0), (1.7, -0.62)), left=False, right=True, course_known=True)
+    assert change == -2 and v > 0
+    assert oa.info['rejected'].get(-1) == 'occupied'
+
+
+def test_no_two_lane_change_from_middle_lane():
+    oa = _three_lane()
+    # 양쪽 다 점선 = 가운데 차로 → 두 칸 갈 곳 없음
+    v, change = run(oa, 0.0, cam((1.3, 0.0), (1.7, -0.62), (1.7, 0.62)), left=True, right=True,
+                    course_known=True)
+    assert abs(change) != 2 and abs(oa.change_side) != 2
+    assert change == 0 or oa.info.get('fallback')    # 한 칸은 비상 후보로만 (멈추지 않게)
+
+
+def test_blocked_one_lane_change_upgrades_to_two_lanes():
+    oa = _three_lane()
+    v, change = run(oa, 0.0, cam((1.3, 0.0)), left=False, right=True, course_known=True, lat=0.0)
+    assert change == -1
+    # 변경 시작 직후 옮겨 갈 차로 앞에 박스가 새로 보임 → 서지 않고 두 칸으로
+    new = cam((1.25, 0.0), (1.2, -0.62))
+    oa.step(0.05, EMPTY, False, True, 1.0, cam_obs=new, course_known=True, lat=0.0)
+    v, change = oa.step(0.05, EMPTY, False, True, 1.0, cam_obs=new, course_known=True, lat=0.0)
+    assert oa.change_side == -2 and change == -1 and v > 0
+
+
+def test_lidar_points_inside_own_body_are_ignored():
+    oa = _three_lane()
+    self_pts = np.array([[0.17, 0.0], [0.17, -0.01], [0.17, 0.0], [0.17, -0.01], [0.16, 0.0]])
+    v, change = run(oa, 0.0, cam((1.3, 0.0)), pts=self_pts, left=False, right=True, course_known=True, lat=0.0)
+    assert change == -1
+    v, change = oa.step(0.05, self_pts, False, True, 1.0, cam_obs=cam((1.25, 0.0)), course_known=True, lat=0.0)
+    assert oa.reason != 'change_path_blocked' and v > 0     # 자기 차체 점으로 멈추지 않음
+
+
+def test_fallback_takes_unknown_boundary_instead_of_stopping():
+    oa = _three_lane()
+    # 경계를 아직 못 봄 (차선 변경 직후) → 원래는 no_path 정지
+    v, change = run(oa, 0.0, cam((1.3, 0.0)), left=False, right=False, left_tracked=False,
+                    right_tracked=False, course_known=True)
+    assert change in (1, -1) and v > 0 and oa.info.get('fallback')
+
+
+def test_fallback_never_crosses_solid():
+    oa = _three_lane()
+    v, change = run(oa, 0.0, cam((1.3, 0.0)), left=False, right=False, course_known=True)  # 양쪽 실선
+    assert change == 0 and v == 0.0
