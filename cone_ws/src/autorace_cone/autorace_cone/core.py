@@ -352,8 +352,13 @@ class ConeCourse:
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
                  steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
-                 lock_sides=False):
+                 lock_sides=False, entry_left_dist=0.0):
         self.L = wheelbase
+        # 시작 뒤 이 거리(m) 안에서 한 줄만 보이면 그 줄을 '왼쪽 줄'로 본다 (0 = 끔).
+        # 코스: 통로 첫 줄은 왼쪽 줄이 먼저 보이고 오른쪽 줄은 가려지거나 멀다. 그 줄이 차 오른쪽에 있으면
+        # 예전엔 오른쪽 줄로 보고 그 왼쪽(통로 바깥)으로 갔다 (12-08 bag 184830 90 초)
+        self.entry_left_dist = entry_left_dist
+        self.start_s = -1e9
         self.max_steer_step = max_steer_step   # 한 틱 조향 변화 상한 (rad). 0 = 제한 없음
         self.lock_sides = lock_sides
         self.roi_x = roi_x
@@ -432,6 +437,7 @@ class ConeCourse:
                 # 한 틱 0.03 rad 씩만 돌아와 대각선으로 놓인 첫 콘 줄로 들어감 (12-08 bag 180552 71.2 초 → 73 초 콘 밀고 감)
                 # → 지금 조향에서 이어서 시작
                 self.steer = 0.0 if steer_cmd is None else max(-self.max_steer, min(self.max_steer, float(steer_cmd)))
+                self.start_s = s
                 self.reason = 'start'
             else:
                 self.reason = ('no_arm' if not armed else 'no_camera_cone' if not cam_ok
@@ -461,6 +467,14 @@ class ConeCourse:
 
         self.left, self.right, li, ri = build_chains(known, self.link_max, self.max_turn_deg,
                                                      sides=sides, return_idx=True)
+        if s - self.start_s < self.entry_left_dist and not len(li) and len(ri):
+            # 시작 직후 오른쪽 줄만 잡힘 = 사실은 통로 왼쪽 줄 → 그 줄을 왼쪽으로 고정하고,
+            # 그 오른쪽에 있는 나머지 콘으로 오른쪽 줄을 다시 찾는다
+            fix = np.zeros(len(known), int) if sides is None else np.array(sides, int)
+            fix[ri] = 1
+            self.left, self.right, li, ri = build_chains(known, self.link_max, self.max_turn_deg,
+                                                         sides=fix, return_idx=True)
+            self.reason = 'entry_left'
         # 표는 두 줄이 다 2개 이상 보일 때만. 한 줄만 보이면 반대 줄 콘을 끌어와 잘못 고정하기 쉬움
         if from_map and self.lock_sides and len(li) >= 2 and len(ri) >= 2:
             vote = np.zeros(len(known), int)

@@ -23,8 +23,8 @@ BOUNDARY_IDS = (YELLOW, DASHED, ZIGZAG)
 
 # /lane/target (Float32MultiArray) 인덱스
 T_VALID, T_LAT, T_HEADING, T_CURV, T_STOP, T_CROSS, T_PARK, T_DIAMOND, \
-    T_LEFT, T_RIGHT, T_LEFT_DASHED, T_RIGHT_DASHED, T_ZIGZAG, T_BIAS, T_WIDTH = range(15)
-TARGET_LEN = 15
+    T_LEFT, T_RIGHT, T_LEFT_DASHED, T_RIGHT_DASHED, T_ZIGZAG, T_BIAS, T_WIDTH, T_INNER = range(16)
+TARGET_LEN = 16
 
 
 @dataclass
@@ -55,6 +55,12 @@ class LaneParams:
     # 한쪽 선만 보일 때 횡오차가 한 프레임에 (차선 폭 × 이 값)보다 크게 튀면 그 프레임은 버림 (valid = 0).
     # 커브에서 안쪽 선을 반대편 선으로 잘못 잡으면 경로가 차선 밖으로 넘어가 탈선한다 (12-04 bag). 0 = 끔
     flip_jump_ratio: float = 0.5
+    # 우커브 입구 감지: 안쪽(오른쪽) 선은 이미 오른쪽으로 휘는데 바깥(왼쪽) 선은 아직 곧게 보임 (바깥 선이 휘는 곳은 더 멀다).
+    # 두 선 평균 경로에는 커브가 거의 안 나타나 (12-08 bag 184830 26.2 초 첫 커브: 안쪽 곡률 −0.45, 바깥 +0.2, 경로 끝 −0.03 m)
+    # 1.1 m/s 그대로 들어가 바깥 선까지 감. 감지하면 /lane/target T_INNER = 1 → controller 가 inner_slow_speed 로 미리 감속.
+    # 경로는 바꾸지 않는다 (안쪽 선 경로로 바꿔도 PP 는 0.5 m 앞만 봐서 조향이 거의 안 바뀜). 0 = 끔
+    inner_curve_k: float = 0.0       # 1/m. 오른쪽 선의 보인 끝 곡률이 이보다 오른쪽으로 급하고
+    inner_curve_diff: float = 0.4    # 1/m. 왼쪽 선 곡률보다 이만큼 더 오른쪽일 때
 
 
 @dataclass
@@ -81,6 +87,7 @@ class LaneResult:
     parking: float = -1.0
     diamond: float = -1.0
     zigzag: int = 0
+    inner_curve: bool = False    # (inner_curve_k) 우커브 입구: 안쪽 선만 먼저 휨
     width: float = 0.50
     flip_rejected: bool = False  # 한쪽 선 횡오차 급변으로 이번 프레임을 버림
 
@@ -101,6 +108,7 @@ class LaneResult:
         t[T_ZIGZAG] = float(self.zigzag)
         t[T_BIAS] = float(bias)
         t[T_WIDTH] = self.width
+        t[T_INNER] = 1.0 if self.inner_curve else 0.0
         return t
 
 
@@ -120,6 +128,13 @@ def curve_hug(path, p):
     k = float(kappa[np.argmax(np.abs(kappa))])
     mag = float(np.clip(p.hug_gain * (abs(k) - p.hug_kappa0), 0.0, p.hug_max))
     return -math.copysign(mag, k)
+
+
+def _end_curv(side):
+    """선 다항식의 보인 끝(x_far) 곡률 (1/m, + 왼쪽)."""
+    x = side.x_far
+    d1 = 2.0 * side.poly[0] * x + side.poly[1]
+    return float(2.0 * side.poly[0] / (1.0 + d1 * d1) ** 1.5)
 
 
 def _shift_poly(poly, dy):
@@ -268,6 +283,9 @@ class LaneEstimator:
             left = Side()
 
         res.left, res.right = left, right
+        res.inner_curve = (p.inner_curve_k > 0 and bias == 0 and left.poly is not None and right.poly is not None
+                           and _end_curv(right) <= -p.inner_curve_k
+                           and _end_curv(left) - _end_curv(right) >= p.inner_curve_diff)
         res.zigzag = int(left.zigzag) + int(right.zigzag)
         res.width = self.width
 

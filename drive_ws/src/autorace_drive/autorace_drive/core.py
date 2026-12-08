@@ -60,6 +60,13 @@ class SpeedParams:
     # 선 채 적분이 찰 때까지 1 초 넘게 멈춤 (12-08 bag 162209 42.7 초 코너 앞, 47.4 초 서행). 0 = 끔
     kick_us: float = 0.0
     kick_speed: float = 0.08
+    # 브레이크 중 엔코더는 실제보다 빠르게 읽힌다 (12-08 LiDAR 이동량 비교: bag 184830 서행 진입 18.6~19.1 초 실제 0.9→0.4,
+    # 엔코더 1.0~1.7 / bag 143424 12.9~13.6 초 실제 0.8→0.2, 엔코더 1.0~1.6). 그래서 브레이크를 실제로 필요한 것보다
+    # 0.3~0.5 초 더 잡아 서행 구간 안에서 완전히 섰다가 느리게 출발함.
+    # brake_est_decel > 0: 브레이크 중에는 엔코더 대신 '브레이크 시작 때 속도 − brake_est_decel × 시간' 을 속도로 쓰고,
+    # 브레이크를 놓은 뒤 brake_settle 초 동안은 엔코더가 목표보다 빠르게 읽혀도 목표 속도로 본다. 0 = 끔 (예전과 같음)
+    brake_est_decel: float = 0.0   # m/s². LiDAR 실측 브레이크 감속 약 0.85
+    brake_settle: float = 0.3      # s
 
 
 class SpeedPID:
@@ -70,10 +77,33 @@ class SpeedPID:
         self.prev_err = 0.0
         self.target = 0.0
         self.decel = False           # 감속 브레이크 중
+        self.brake_v = None          # (brake_est_decel) 브레이크 중 추정 속도. None = 브레이크 아님
+        self.settle = 0.0            # (brake_est_decel) 브레이크를 놓은 뒤 엔코더를 덜 믿는 남은 시간
+        self.prev_raw = None         # 직전 엔코더 속도 (브레이크 시작 속도 = 이번·직전 중 작은 값, 튀는 값 방지)
+        self._prev = None
 
     def reset(self):
         self.i = 0.0
         self.prev_err = 0.0
+
+    def _brake(self, us, measured):
+        """감속 브레이크 출력. 처음 걸 때의 속도(아직 전진 중이라 엔코더가 맞음)에서 추정을 시작."""
+        if self.p.brake_est_decel > 0 and self.brake_v is None:
+            self.brake_v = measured if self._prev is None else min(measured, self._prev)
+        return us
+
+    def _estimate(self, measured, target, dt):
+        """brake_est_decel: 브레이크 중·직후에는 엔코더 대신 쓸 속도."""
+        p = self.p
+        if p.brake_est_decel <= 0:
+            return measured
+        if self.brake_v is not None:
+            self.brake_v = max(0.0, self.brake_v - p.brake_est_decel * dt)
+            return self.brake_v
+        if self.settle > 0:
+            self.settle -= dt
+            return min(measured, target)
+        return measured
 
     def step(self, target, measured, dt, encoder_ok=True):
         p = self.p
@@ -91,6 +121,7 @@ class SpeedPID:
         if target < p.stop_speed:
             self.reset()
             self.decel = False
+            self.brake_v, self.settle = None, 0.0
             if encoder_ok and measured > p.brake_speed:
                 return p.brake_us
             return p.neutral_us
@@ -99,6 +130,9 @@ class SpeedPID:
         if p.open_loop or not encoder_ok:
             self.reset()
             return min(p.max_forward_us, max(forward_floor, ff))
+        raw = measured
+        measured = self._estimate(measured, target, dt)
+        self._prev, self.prev_raw = self.prev_raw, raw
         err = target - measured
         if p.decel_trigger > 0.0:
             if prev_target - target >= p.decel_step and -err > p.decel_trigger:
@@ -109,13 +143,16 @@ class SpeedPID:
                 self.i = 0.0
                 self.prev_err = err
                 depth = min(p.neutral_us - p.brake_us, p.brake_gain * (-err - p.decel_release) + 20.0)
-                return p.neutral_us - depth
+                return self._brake(p.neutral_us - depth, raw)
         if p.brake_margin > 0.0 and err < -p.brake_margin:
             # 목표가 갑자기 낮아졌는데(서행 선·코너) 중립 + 마찰로만 줄이면 선을 한참 지나서야 느려진다 → 브레이크
             self.i = 0.0
             self.prev_err = err
             depth = min(p.neutral_us - p.brake_us, p.brake_gain * (-err - p.brake_margin) + 20.0)
-            return p.neutral_us - depth
+            return self._brake(p.neutral_us - depth, raw)
+        if self.brake_v is not None:
+            # 브레이크를 놓음 → 잠깐 엔코더 덜 믿기
+            self.brake_v, self.settle = None, p.brake_settle
         d = (err - self.prev_err) / dt if dt > 0 else 0.0
         self.prev_err = err
         i_new = max(-p.i_limit, min(p.i_limit, self.i + p.ki * err * dt))

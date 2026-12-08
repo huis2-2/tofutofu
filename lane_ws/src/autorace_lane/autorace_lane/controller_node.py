@@ -28,7 +28,7 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
 
 from .control_core import ControlParams, LaneController, SignGate
-from .lane_core import T_BIAS, T_HEADING, T_LAT, T_LEFT, T_RIGHT, T_VALID
+from .lane_core import T_BIAS, T_HEADING, T_INNER, T_LAT, T_LEFT, T_RIGHT, T_VALID
 
 
 class ControllerNode(Node):
@@ -123,21 +123,22 @@ class ControllerNode(Node):
         single = valid and len(msg.data) > T_RIGHT and (msg.data[T_LEFT] > 0.5) != (msg.data[T_RIGHT] > 0.5)
         only_line = (1 if msg.data[T_LEFT] > 0.5 else -1) if single else 0
         bias = int(round(msg.data[T_BIAS])) if valid and len(msg.data) > T_BIAS else 0
-        self.publish(now, valid, heading, lat, single, only_line, bias)
+        inner = valid and len(msg.data) > T_INNER and msg.data[T_INNER] > 0.5
+        self.publish(now, valid, heading, lat, single, only_line, bias, inner)
 
     def watchdog(self):
         now = time.monotonic()
         if now - self.last_input > self.input_timeout:
             self.publish(now, False, 0.0)  # 마스크가 끊기면 정지 쪽으로
 
-    def publish(self, now, valid, heading, lat=None, single=False, only_line=0, bias=0):
+    def publish(self, now, valid, heading, lat=None, single=False, only_line=0, bias=0, inner=False):
         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
         self.last_t = now
         boost = self.distance < self.boost_until or self.stage in self.boost_stages
         hint = self.current_hint(now)
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
                                         heading, self.speed, boost, lat, hint, self.distance, single,
-                                        only_line=only_line, bias=bias,
+                                        only_line=only_line, bias=bias, inner=inner,
                                         free_lr=self.stage in self.free_lr_stages,
                                         head_floor=self.stage in self.head_floor_stages,
                                         creep=self.stage in self.lost_creep_stages)

@@ -82,6 +82,10 @@ class ControlParams:
     lost_creep_dist: float = 0.0   # m. 놓치고 찾기·유지까지 끝나도 못 찾으면 서지 않고 조향 0 으로 이 거리까지 천천히 직진하며
                                    #   다시 찾기 (선이 1 m 앞에만 보이면 서 있어서는 영영 못 잡음). 0 = 끔
     lost_creep_speed: float = 0.3  # m/s
+    # 우커브 입구 미리 감속 (lane_core inner_curve_k → /lane/target T_INNER). 두 선 평균 경로엔 아직 커브가 안 보여도
+    # 안쪽 선이 먼저 휘면 inner_slow_sec 동안 inner_slow_speed 이하로. 0 = 끔
+    inner_slow_speed: float = 0.0  # m/s
+    inner_slow_sec: float = 0.6    # s
     lost_search_heading: float = 0.26  # rad. 마지막 경로 방향이 커브 반대로 이보다 크면 찾지 않음 (엉뚱한 방향 방지)
     # 차선 신뢰: 차선을 다시 잡은 직후나 차선 위치가 갑자기 바뀌면 (엉뚱한 선을 잡았을 수 있음)
     # trust_frames 동안 연속으로 안정될 때까지 trust_speed 이하로 (그 사이 추정이 바로잡힐 시간)
@@ -305,6 +309,7 @@ class LaneController:
         self.far_t = None            # outer_far 가 마지막으로 걸린 시각
         self.head_n = 0              # outer_head 연속 프레임 수
         self.ff_mem, self.ff_t = 0.0, None   # curv_ff_hold: 최근 가장 센 ff 와 그 시각
+        self.inner_t = None          # inner_slow: 마지막으로 우커브 입구(T_INNER)를 본 시각
 
     def _trust(self, lat, heading):
         """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
@@ -338,7 +343,7 @@ class LaneController:
             self.p = base
 
     def _step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
-              hint=None, odo=None, single=False, only_line=0, bias=0):
+              hint=None, odo=None, single=False, only_line=0, bias=0, inner=False):
         """lat: 횡오차 (m, /lane/target).
         hint: 지도 보조 (map_node /map/hint 를 dict 로, 없으면 None → 예전과 완전히 같음)
               {'speed_cap': m/s, 'lost_steer': rad, 'lost_speed': m/s (0 = 끔), 'lost_dist': m}
@@ -418,6 +423,11 @@ class LaneController:
                 v = max(p.v_min, v * sat ** p.sat_slowdown)
             if not trusted:
                 v = min(v, p.trust_speed)
+            if inner:
+                self.inner_t = t
+            if p.inner_slow_speed > 0 and self.inner_t is not None and t - self.inner_t < p.inner_slow_sec:
+                # 12-08 bag 184830 26.2 초: 첫 커브 안쪽 선이 휘는 게 보였는데 경로는 곧아서 1.1 m/s 로 들어가 바깥 선까지 감
+                v = min(v, p.inner_slow_speed)
             if hint is not None:
                 v = min(v, hint['speed_cap'])   # 지도: 코너 전 감속 / 카메라 의심 (낮추기만)
             self.lost_odo = None
