@@ -106,3 +106,86 @@ def test_kick_when_stalled_below_target():
     assert pid.step(0.3, 0.0, 0.02) >= 1770.0
     assert pid.step(0.3, 0.3, 0.02) < 1770.0  # 굴러가면 킥 없음
     assert pid.step(0.0, 0.0, 0.02) == p.neutral_us   # 정지 명령엔 킥 없음
+
+
+def test_steer_compensation_raises_ff_and_cap():
+    p = SpeedParams(max_forward_us=1800.0, steer_ff_us=50.0, steer_cap_us=60.0)
+
+    def at(v, steer=0.0, measured=None):
+        pid = SpeedPID(p)
+        pid.target = v                    # 이미 그 목표로 주행 중 (accel 제한 건너뜀)
+        return pid.step(v, v if measured is None else measured, 0.02, steer=steer)
+    straight, half, full = at(0.6), at(0.6, -0.5), at(0.6, 1.0)
+    assert abs((half - straight) - 25.0) < 1e-6         # 조향비에 비례, 방향 무관
+    assert abs((full - straight) - 50.0) < 1e-6
+    assert at(1.5, measured=0.2) == 1800.0              # 직진 상한 그대로
+    assert at(1.5, 1.0, measured=0.2) == 1860.0
+    assert SpeedPID(p).step(0.0, 0.0, 0.02, steer=1.0) == p.neutral_us   # 정지 명령엔 영향 없음
+
+
+def test_steer_compensation_off_by_default():
+    p = SpeedParams()
+    assert SpeedPID(p).step(0.6, 0.6, 0.02, steer=1.0) == SpeedPID(p).step(0.6, 0.6, 0.02)
+
+
+def _brake_params(**kw):
+    return SpeedParams(brake_est_decel=0.85, brake_settle=1.0, brake_dead_time=0.3, brake_kick_us=1600.0,
+                       brake_margin=0.6, decel_step=0.15, decel_trigger=0.30, decel_release=0.15, **kw)
+
+
+def test_brake_dead_time_holds_estimate_and_kicks_deep():
+    p = _brake_params()
+    pid = SpeedPID(p)
+    pid.target = 1.2
+    pid.step(1.2, 1.2, 0.02)
+    us = pid.step(0.6, 1.2, 0.02)                 # 목표 급감 → 감속 브레이크
+    assert us <= 1600.0                           # 지연 동안은 깊게
+    for _ in range(14):                           # 0.28 초: ESC 아직 안 잡음
+        us = pid.step(0.6, 1.2, 0.02)
+        assert us <= 1600.0
+    assert abs(pid.brake_v - 1.2) < 1e-9          # 지연 동안 추정 속도 그대로
+    for _ in range(10):
+        pid.step(0.6, 1.5, 0.02)                  # 지연 뒤: 엔코더가 튀어도 추정은 줄어듦
+    assert pid.brake_v < 1.2
+
+
+def test_settle_keeps_throttle_at_feedforward_despite_fast_encoder():
+    p = _brake_params()
+    pid = SpeedPID(p)
+    pid.target = 1.2
+    pid.step(1.2, 1.2, 0.02)
+    t = 0.0
+    while pid.brake_v is not None or t == 0.0:    # 추정이 목표+0.15 까지 내려와 놓을 때까지
+        pid.step(0.6, 1.4, 0.02)
+        t += 0.02
+        assert t < 2.0
+    ff = p.neutral_us + p.deadband_us + p.kff * 0.6
+    for _ in range(40):                           # 놓은 뒤 0.8 초: 엔코더는 실제의 2 배(1.2)로 읽힘
+        us = pid.step(0.6, 1.2, 0.02)
+        assert us >= ff - 5.0                     # 1700 바닥으로 안 내려감 (놓는 프레임의 적분 오차 정도만)
+        assert us <= ff + 5.0                     # 적분이 쌓여 과속하지도 않음 (bag 205456)
+
+
+def test_settle_still_brakes_on_second_drop():
+    p = _brake_params()
+    pid = SpeedPID(p)
+    pid.target = 1.2
+    pid.step(1.2, 1.2, 0.02)
+    while True:
+        pid.step(0.75, 1.4, 0.02)
+        if pid.brake_v is None and pid.settle > 0:
+            break
+    us = pid.step(0.3, 1.2, 0.02)                 # 놓은 직후 목표가 또 크게 떨어짐 (서행)
+    assert us < p.neutral_us                      # 다시 브레이크
+
+
+def test_margin_brake_has_no_dead_time_or_kick():
+    """측정 속도만 튄 경우(목표 그대로)는 깊은 브레이크·지연 없이 예전처럼."""
+    p = _brake_params()
+    pid = SpeedPID(p)
+    pid.target = 0.45
+    pid.step(0.45, 0.45, 0.02)
+    us = pid.step(0.45, 1.5, 0.02)                # 엔코더가 1.5 로 튐
+    assert us > 1600.0                            # brake_kick_us 아님
+    us = pid.step(0.45, 1.5, 0.02)
+    assert us > p.neutral_us                      # 한 프레임 튄 값이면 (직전 0.45 기준) 바로 놓음

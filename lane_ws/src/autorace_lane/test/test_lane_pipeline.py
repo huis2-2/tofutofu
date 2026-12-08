@@ -213,3 +213,18 @@ def test_zigzag_near_lane_is_reported_even_if_not_tracked_as_boundary():
     zig = base + [(ZIGZAG, lambda x: 0.12 + 0.04 * np.sign(np.sin(x * 30)))]
     est = LaneEstimator(LaneParams(lane_width=0.5))
     assert run(render(m, zig, width_m=0.03), m, est).zigzag >= 1
+
+
+def test_adjacent_dashed_boundary_replaces_outer_solid_track():
+    m = model()
+    est = LaneEstimator(LaneParams())
+    est.prev_right = np.array([0.0, 0.0, -0.75])
+    mask = render(m, [(DASHED, lambda x: 0.25 + 0 * x),
+                      (DASHED, lambda x: -0.25 + 0 * x),
+                      (YELLOW, lambda x: -0.75 + 0 * x)])
+
+    res = run(mask, m, est)
+
+    assert res.valid
+    assert res.right.dashed_ratio > 0.5
+    assert abs(np.polyval(res.right.poly, 0.55) + 0.25) < 0.05

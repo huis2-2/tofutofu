@@ -32,6 +32,7 @@ class SlowNode(Node):
         d = self.declare_parameter
         self.mission = SlowMission(
             ratio=float(d('ratio', 0.45).value), max_speed=float(d('max_speed', 0.45).value),
+            speed_offset=float(d('speed_offset', 0.0).value),
             min_speed=float(d('min_speed', 0.15).value),
             line_to_marker=float(d('line_to_marker', 0.10).value),
             match_window=float(d('match_window', 0.6).value),

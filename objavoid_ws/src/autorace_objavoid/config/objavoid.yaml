@@ -1,7 +1,7 @@
 objavoid_node:
   ros__parameters:
-    # 교수님 규칙 6번: 박스 5개 (위치 랜덤, 한 차선 폭, LiDAR 높이), 3차선, 충돌 1회 -5점
-    # 카메라(YOLO fixed_obstacle 박스 → 바닥 좌표)가 주 센서. LiDAR 는 거리 보정·옆 사각·안전 정지 보조
+    # 교수님 규칙 6번: 박스 5개 (위치 랜덤, 한 차선 폭), 3차선, 충돌 1회 -5점
+    # 카메라(YOLO fixed_obstacle 박스 → 바닥 좌표)로 점유와 정지를 판단한다.
     # 카메라 설정은 lane.yaml /** 블록 (launch 에서 같이 읽음)
     use_camera: true
     cam_min_conf: 0.3
@@ -10,67 +10,49 @@ objavoid_node:
     assoc_dist: 0.2        # 장애물 지도에서 같은 물체로 보는 거리
     min_hits: 1            # 이만큼 본 장애물만 사용 (오검출 1프레임 무시)
     box_depth: 0.20        # 실측 박스 세로 20 cm
-    car_front: 0.33        # 변경 경로 검사에 쓰는 뒷바퀴 축 → 범퍼 (parking.yaml과 같은 초기값)
     car_rear: 0.08
-    turn_radius: 0.72      # 양방향 변경 후보의 원호 반경(m). 왼쪽 최대 조향 20° = 반경 0.71 이상이어야 함. (0.80 → 0.72, 12-07: 더 세게 꺾어 변경 원호가 약 8 cm 짧아짐)
-    two_lane_gap: 1.0      # m. (12-08 1-C) 두 칸 변경은 앞 박스가 이 거리 이상일 때만 (bag 143209: 0.76 m 에서 x2 시도)
-    two_lane: true         # 3차선 가장자리 차로에서 바로 옆 차로도 막혔으면 반대편 끝 차로로 두 칸 변경 (12-07 bag 141204 엇갈린 박스)
     lane_frame: true       # 차로 판단 띠를 /lane/path 따라 휘게 (false = 예전처럼 차 앞 직선). 12-07 bag 140237: 차선 대비 17° 틀어져
                            #   내 차로 박스가 옆 차로로 보이고 1 cm 차이로 막힘/안 막힘 깜빡임
-    no_path_creep_gap: 1.0 # m. 갈 곳 없음(no_path)이어도 앞 박스가 이보다 멀면 서지 않고 avoid_speed 절반으로 다가가며 다시 봄
-                           #   (차선 띠로 박스를 일찍 보면 옆 차로 박스가 아직 옆에 있어 두 칸 변경 원호가 막힘). 0 = 예전처럼 바로 정지
     box_width: 0.30        # 화면 끝에 잘린 박스는 잘린 쪽을 이 폭까지 늘림 (실측 30 cm. 0 = 끔)
-    never_stop: true       # 갈 곳 없음(no_path)이어도 실선만 아니면 원호가 빈 쪽으로 (경계 불확실·옆 차로 앞 물체 감수)
-    lidar_fallback: true   # 카메라(GroundModel)를 못 쓸 때만 예전처럼 LiDAR 로 막힘 판단
     wheelbase: 0.26
-    # LiDAR 장착 (실측): 앞바퀴 축 바로 위 = 뒷바퀴 축에서 0.26 m, 높이 0.14 m
-    # TODO(확인) lidar_yaw: RPLIDAR 는 보통 케이블 쪽이 뒤라서 pi. rviz 에서 앞 물체가 +x 인지 확인
-    lidar_x: 0.26
-    lidar_yaw: 3.14159265
-    lidar_flip: false
-    range_min: 0.05
-    range_max: 3.0
     lane_width: 0.62       # 도면: 3차선 각 500 mm (+ 선 20 mm). TODO 실측
     front: 0.26            # 뒷바퀴 → 차 앞 끝. 범퍼가 앞바퀴보다 튀어나와 있으면 그만큼 더하기
-    check_dist: 1.6        # 변경 원호와 차체 앞부분을 고려해 박스에 닿기 전에 후보 검사
-    stop_gap: 0.25         # 앞 범퍼 → 물체 이보다 가까우면 정지 (분류 안 된 LiDAR 물체 포함. 차선 변경 중엔 절반)
-    side_near: 0.35        # 카메라 사각(차 바로 옆 ~ 범퍼 앞 이 거리)은 LiDAR 로 옆 차로 점유 확인
+    check_dist: 1.6        # 현재 경로에서 앞 박스를 확인하는 거리
+    stop_gap: 0.25         # 평상시 앞 범퍼 기준 정지 거리 (m)
+    change_stop_gap: 0.05  # 변경 중 목표 차로 정지 거리의 하한. 앞이 막히고 대안이 없으면 stop_gap도 적용한다.
+    change_front_stop_gap: 0.05  # 차선 변경 중 차량 정면의 카메라 박스 즉시 정지 거리 (m)
+    blocked_approach_speed: 0.20  # 옆 박스를 지나갈 공간이 남았을 때 현재 차로에서만 낮은 속도로 접근 (m/s)
+    blocked_approach_gap: 0.50    # 접근 중 유지할 전방 장애물 여유 (m)
+    change_clearance: 1.0        # 인접 차로 진입에 필요한 앞 범퍼 기준 여유 (m)
+    lane_recovery_stages: [7]    # 갈림길에서만 변경 중 차선이 잠깐 끊겨도 저속 직진 재탐색
+    lane_recovery_speed: 0.20    # m/s
+    lane_recovery_distance: 0.35 # m
+    lane_recovery_timeout: 2.5   # s. 재탐색 최대 시간
+    side_near: 0.35        # 옆 박스를 지나갈지 판단하는 근거리 범위 (m)
     corridor_half: 0.12    # 차 폭/2 + 여유
-    min_points: 4
-    change_cooldown: 0.6   # 차선 변경 후 이 거리(m) 동안 추가 변경 X (두 차선 연속 변경 시 시험)
+    change_cooldown: 0.1   # 차선 변경 후 이 거리(m) 동안 추가 변경 X
     settle_lat: 0.08       # 차선 변경 후 횡오차가 이 안으로 settle_frames 동안 들어오면 변경 완료
     settle_frames: 5
-    change_max_heading: 0.8  # rad. (12-08 2-A) 변경 중 차선 대비 이 각도를 넘으면 반대 조향 시작 (자세 추정이 틀려도 무한히 꺾지 않게)
+    lat_x_ref: 0.55        # m. lane.yaml의 x_ref와 같은 횡오차 기준점
     # 가운데 차로 기본: 3차선 가장자리 차로(한쪽 노란 실선)면 가운데로 옮기고, 피한 뒤에도 가운데로 복귀
     # (12-07 bag 141204/142915: 3차선 들어서면 오른쪽 선을 못 봐서 노란선만 따라 1차선에 붙음)
     center_stages: [6]     # 이 구간에서만 ([] = 끔). 7번 갈림길은 가운데 차로가 막다른 길이라 빼 둠
     center_confirm: 0.3    # m. 경계 종류(실선/점선)로 차로 번호를 정할 때 이 거리 동안 같아야 확정
     center_max_bend: 0.12  # m. 차선 경로가 1.2 m 안에서 이보다 옆으로 휘면(커브·차가 아직 비뚤어짐) 옮기지 않음
-    lane_clear: 0.5        # m. 피할 차로 고르기: 차로마다 카메라 장애물 거리를 재서 없는 차로 → 다 있으면 가장 먼 차로(가까운 것 피함).
-                           #   단 그 차로 장애물이 변경이 끝나는 곳(차 앞)보다 이만큼 앞이 아니면 그 차로는 안 감 (다시 피할 공간)
-    edge_margin: 0.2       # m. (0.15 → 0.2, 12-08: 카메라 갱신이 늦어 한 프레임 늦게 걸림)
-                           #   차선 변경 중 목표 차로 밖(노란 실선 밖) 금지: 지금 반대로 최대 조향해도 뒷바퀴 축이 목표 차로 중앙에서
-                           #   (차로 폭/2 - 이 값) 안에 멈출 수 없으면 거리와 상관없이 바로 반대 조향 + 감속. 나란해지면 차선 조향으로
-    lat_x_ref: 0.55        # lane.yaml x_ref 와 같게 (횡오차·헤딩 → 뒷바퀴 축 위치)
-    imminent_dist: 0.35    # m. 차선 변경 중엔 앞으로 이 거리 안 원호에 물체가 있을 때만 정지.
-                           #   더 앞 박스는 변경을 마친 뒤 다시 고름 (예전: 바로 서서 시간 초과 → 재시도 반복)
     exit_distance: 0.8     # 장애물이 이 거리 동안 안 보이면 종료
-    avoid_speed: 0.3       # (0.5 → 0.4 → 0.3, 12-08 전체 -0.2. -0.3 은 멈춤 위험으로 되돌림)
-    watch_speed: 0.4       # m/s. (0.6 → 0.5 → 0.4, 12-08 전체 -0.2. -0.3 은 멈춤 위험으로 되돌림) 회피 전, 내 구간(stages)에서 장애물 찾으며 가는 속도 상한 (예전 코드에 0.4 고정 → 6·7 구간 내내 0.4).
-                           #   check_dist 1.6 m 앞에서 박스를 보면 0.6 m/s 로 약 2.7 초 여유. 박스에 늦게 반응하면 ↓
+    fixed_speed_stages: [6]  # 전진 명령은 slow.yaml의 max_speed를 공통 사용. 안전 정지는 0 유지.
+    avoid_speed: 0.3       # 고정 속도 구간 밖에서 회피할 때
+    watch_speed: 0.4       # 고정 속도 구간 밖에서 장애물을 탐색할 때
     require_dashed: true   # 점선 쪽으로만 변경 (노란 실선 = 트랙 밖). 경계 인식 불확실도 넘지 않음
     dashed_threshold: 0.3
-    boundary_hold: 0.8     # 경계가 잠깐 가려지면 마지막으로 본 상태(점선/실선)를 이 거리 동안 사용
-    prefer: 1              # 양쪽 다 점선이고 박스 거리도 비슷하면 1 = 왼쪽, -1 = 오른쪽 (갈림길 표지를 보면 그 방향).
-                           #   거리가 0.1 m 넘게 차이 나면 박스가 없거나 더 먼 쪽으로
+    boundary_hold: 0.8     # 경계가 잠깐 가려지면 마지막 점선 판정을 이 거리 동안 사용
+    prefer: 1              # 양쪽 인접 차로가 비었을 때 기본 방향 (1 왼쪽, -1 오른쪽)
     require_yolo: true     # course_known_stages 밖에서는 YOLO fixed_obstacle 이벤트 후에만 시작
     active_timeout_dist: 2.5
     stages: [6, 7]         # 코스 구간 (course_ws). 5번(횡단보도)에서는 시작 안 함 (정지 미션 먼저)
     course_known_stages: [6]  # 이 구간에서는 YOLO 이벤트 없이 카메라 장애물로 바로 회피
     fork_stages: [5, 6, 7]
     fork_distance: 3.0     # A/B 표지 후 이 거리 동안 그쪽 바깥 차선으로 이동
-    fork_max_heading: 0.5  # rad. (12-08 3-B) 갈림길 이동은 S 자 없이 한 방향: 차선 대비 이 각도까지 꺾고 직진 유지, 목표 차로 근처면 차선 조향
-    lidar_ignore_stages: [7]  # (12-08 3-B) 이 구간에서는 LiDAR 안 씀 (카메라 박스만). 섬·표지판 기둥을 장애물로 봐서 섬 (bag 130929·134415)
     lane_timeout: 0.5
     rate: 30.0
     odom_from_cmd: true    # 거리를 엔코더 대신 명령 속도 × 시간으로. false = /encoder/distance

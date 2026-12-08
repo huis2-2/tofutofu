@@ -532,3 +532,27 @@ def test_lost_creep_goes_straight_then_stops():
     assert v == 0.0                                              # 1 m 가도 못 찾으면 정지
     off = LaneController(p).step(1.0, 0.033, False, None, 0.0, 0.3, odo=5.0, creep=False)[0]
     assert off == 0.0                                            # 구간 밖이면 예전처럼
+
+
+def test_large_steering_caps_speed_even_when_estimated_curvature_is_zero():
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    controller = LaneController(ControlParams(
+        v_max=1.3, v_boost=1.4, turn_speed=0.55, start_speed=0.0,
+        trust_speed=3.0, accel=100.0, steer_filter=0.5))
+    straight = _straight(0.0)
+    speed, _, _ = controller.step(0.0, 0.033, True, straight, 0.0, 1.0, boost=True)
+    assert speed == 1.4
+
+    for i in range(1, 6):
+        speed, steer, info = controller.step(i * 0.033, 0.033, True, _straight(-0.32),
+                                              0.0, 1.0, boost=True)
+        assert info['kappa'] < 1e-6
+        assert speed <= 0.55
+    assert abs(steer) > 0.30
+
+    speed, steer, _ = controller.step(0.20, 0.033, True, straight, 0.0, 1.0, boost=True)
+    assert speed <= 0.55
+    for i in range(7, 13):
+        speed, steer, _ = controller.step(i * 0.033, 0.033, True, straight, 0.0, 1.0, boost=True)
+    assert speed == 1.4

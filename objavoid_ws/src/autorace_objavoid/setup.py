@@ -18,7 +18,7 @@ setup(
     zip_safe=True,
     maintainer='tofu',
     maintainer_email='tofu@todo.todo',
-    description='Static obstacle (LIMO) avoidance by lane change using LiDAR',
+    description='Camera-based static obstacle avoidance for LIMO',
     license='Apache-2.0',
     tests_require=['pytest'],
     entry_points={

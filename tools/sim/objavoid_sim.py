@@ -4,7 +4,7 @@
 가짜인 것: 차 (자전거 모델, 조향 지연 steer_tau), 차선 노드 (목표 차로 중앙을 Pure Pursuit. /lane/change 로 목표 차로 이동.
            경계: 1차선 왼쪽 노란 실선 / 차로 사이 점선 / 3차선 오른쪽 노란 실선 (양쪽 가장자리 모두 노란 실선).
            --right-lost: 1차선에서 오른쪽 점선도 못 잡음 = 12-07 bag 141204·142915 에서 실제로 그랬음),
-           카메라 (박스 앞면을 앞 0.3 m ~ cam_max_range, ±50° 안에서 잡음 섞어 관측), LiDAR (박스 둘레 점, 가림 무시)
+           카메라 (박스 앞면을 앞 0.3 m ~ cam_max_range, ±50° 안에서 잡음 섞어 관측)
 보는 것  : 박스 충돌, 도로 이탈, 끝까지 가는지, 멈춰 있던 시간, 박스를 다 지난 뒤 가운데 차로인지
 
   python3 tools/sim/objavoid_sim.py                 # 무작위 배치 50 개 요약
@@ -39,11 +39,10 @@ def make_core(args):
     P = ros_stubs.Node.PARAMS.get('objavoid_node', {})
     g = lambda k, d: P.get(k, d)  # noqa: E731
     wb = float(g('wheelbase', 0.26))
-    keys = ['lane_width', 'front', 'check_dist', 'corridor_half', 'min_points', 'change_cooldown',
+    keys = ['lane_width', 'front', 'check_dist', 'corridor_half', 'change_cooldown',
             'exit_distance', 'avoid_speed', 'require_dashed', 'prefer', 'stop_gap', 'side_near',
             'boundary_hold', 'settle_lat', 'settle_frames',
-            'turn_radius', 'car_front', 'car_rear', 'two_lane', 'never_stop',
-            'lane_frame', 'no_path_creep_gap', 'center_confirm', 'center_max_bend', 'imminent_dist']
+            'car_rear', 'lane_frame', 'center_confirm', 'center_max_bend']
     accepted = inspect.signature(ObjAvoid.__init__).parameters
     kw = {k: P[k] for k in keys if k in P and k in accepted}
     core = ObjAvoid(wheelbase=wb, obstacle_map=ObstacleMap(
@@ -73,11 +72,6 @@ def run(boxes, args, record=False):
     hits, off, stop_t, traj, events = set(), False, 0.0, [], []
     bx = np.array([b[0] for b in boxes])
     by = np.array([yc(b[1]) for b in boxes])
-    perim = []
-    for t in np.linspace(-0.5, 0.5, 9):
-        perim += [(t * BOX_DEPTH, -BOX_WIDTH / 2), (t * BOX_DEPTH, BOX_WIDTH / 2),
-                  (-BOX_DEPTH / 2, t * BOX_WIDTH), (BOX_DEPTH / 2, t * BOX_WIDTH)]
-    perim = np.array(perim)
     car_outline = np.array([(px, py) for px in np.linspace(-args.car_rear, args.car_front, 9)
                             for py in (-args.car_half, args.car_half)] +
                            [(px, py) for px in (-args.car_rear, args.car_front)
@@ -111,24 +105,19 @@ def run(boxes, args, record=False):
         vis = (mx > 0.3) & (np.hypot(mx, my) < cam_range) & (np.abs(np.arctan2(my, mx)) < 0.87)
         cam = np.column_stack([mx, np.minimum(fy_r, fy_l), np.maximum(fy_r, fy_l)])[vis]
         cam = cam + rng.normal(0, args.noise, cam.shape)
-        wx = (bx[:, None] + perim[None, :, 0]).ravel()
-        wy = (by[:, None] + perim[None, :, 1]).ravel()
-        lx, ly = to_vehicle(wx, wy, x, y, yaw)
-        near = np.hypot(lx - 0.26, ly) < 3.0
-        pts = np.column_stack([lx, ly])[near]
         # --- objavoid ---
-        extra = {k: v for k, v in (('lane_path', path), ('center', not args.no_center)) if k in params}
-        v, change = core.step(s, pts, left_dash, right_dash, v_lane, True, course_known=True, cam_obs=cam,
+        extra = {k: v for k, v in (('lane_path', path), ('center', not args.no_center), ('heading', -yaw)) if k in params}
+        v, change = core.step(s, left_dash, right_dash, v_lane, True, course_known=True, cam_obs=cam,
                               lat=lat_out, lane_ok=True, steer=steer_cmd, left_tracked=left_tr,
-                              right_tracked=right_tr, now=now, scan_fresh=True, **extra)
-        if change:   # 변경 취소도 차선 추적 초기화 없이 되돌리는 상대 변경으로 옴 (12-08 2-A)
+                              right_tracked=right_tr, **extra)
+        if change:
             tl = int(np.clip(tl - change, 1, 3))
             events.append((x, f'{core.reason} {change:+d}'))
         if v is None:
             speed, steer_cmd = min(v_lane, watch_speed), lane_steer
         else:
             speed = v
-            steer_cmd = core.planned_steer if core.planned_steer is not None else lane_steer
+            steer_cmd = lane_steer
         # --- 차 ---
         steer_act += (1 - math.exp(-dt / args.steer_tau)) * (steer_cmd - steer_act)
         x += speed * dt * math.cos(yaw)

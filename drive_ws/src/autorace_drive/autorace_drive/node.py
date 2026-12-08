@@ -85,12 +85,13 @@ class DriveNode(Node):
         enc_ok = now - self.speed_t < self.encoder_timeout
         if alive and target > 0 and not enc_ok:
             self.get_logger().warning('엔코더 속도 없음 → 피드포워드만', throttle_duration_sec=2.0)
-        throttle_us = self.pid.step(max(0.0, target), self.speed, dt, enc_ok)
         steer_us = steer_to_us(steer, self.sp)
+        ratio = steer_ratio(steer_us - self.sp.trim_us, self.sp)
+        throttle_us = self.pid.step(max(0.0, target), self.speed, dt, enc_ok, steer=ratio)
         self.out.write(steer_us, throttle_us)
         self.steer_us_pub.publish(Int32(data=int(round(steer_us))))
         self.throttle_us_pub.publish(Int32(data=int(round(throttle_us))))
-        self.steer_pub.publish(Float32(data=float(steer_ratio(steer_us - self.sp.trim_us, self.sp))))
+        self.steer_pub.publish(Float32(data=float(ratio)))
 
     def destroy_node(self):
         try:

@@ -43,7 +43,8 @@ class CrosswalkNode(Node):
             signal_ignore_sec=float(d('signal_ignore_sec', 4.0).value),
             min_trigger=float(d('min_trigger', 0.15).value),
             arrival_distance=float(d('arrival_distance', 0.05).value),
-            arrival_frames=int(d('arrival_frames', 3).value))
+            arrival_frames=int(d('arrival_frames', 3).value),
+            approach_entry_ratio=float(d('approach_entry_ratio', 0.9).value))
         self.stages = [int(x) for x in d('stages', [1, 2, 3, 4, 5]).value]
         self.stage = -1
         self.slow = None

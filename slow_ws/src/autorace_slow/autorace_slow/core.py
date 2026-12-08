@@ -41,8 +41,10 @@ class SlowMission:
 
     def __init__(self, ratio=0.45, max_speed=0.45, min_speed=0.15, line_to_marker=0.10,
                  match_window=0.6, arm_distance=2.5, until_line_min=0.6, until_line_max=3.0,
-                 handoff_max=4.0, handoff_stop=0.0, min_measure=0.03, max_measure=1.2):
+                 handoff_max=4.0, handoff_stop=0.0, min_measure=0.03, max_measure=1.2,
+                 speed_offset=0.0):
         self.ratio = ratio
+        self.speed_offset = speed_offset
         self.max_speed = max_speed
         self.min_speed = min_speed
         self.line_to_marker = line_to_marker
@@ -105,7 +107,7 @@ class SlowMission:
         self.trigger_s = s
         self.trigger_stage = stage
         self.v_entry = v_meas if v_meas > 0.05 else v_lane
-        self.target = max(self.min_speed, min(self.v_entry * self.ratio, self.max_speed))
+        self.target = max(self.min_speed, min(self.v_entry * self.ratio + self.speed_offset, self.max_speed))
         if stage >= 0:
             self.mode = 'line' if stage <= 2 else 'handoff'
         else:

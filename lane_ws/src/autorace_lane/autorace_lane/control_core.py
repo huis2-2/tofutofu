@@ -70,6 +70,9 @@ class ControlParams:
     v_min: float = 0.35            # 커브 최저 속도
     v_boost: float = 1.6           # no_speed_limit 구간
     a_lat_max: float = 1.6         # 횡가속도 한계 → 커브 속도
+    turn_slow_steer: float = 0.18  # rad. 이 조향각부터 속도 상한을 낮춘다.
+    turn_full_slow_steer: float = 0.30  # rad. 이 조향각부터 turn_speed 상한을 적용한다.
+    turn_speed: float = 0.0       # m/s 급회전 상한. 0 = 끔.
     accel: float = 1.5             # 가속 제한 m/s^2 (감속은 즉시)
     start_speed: float = 0.4       # 정지·저속에서 출발할 때 0 부터가 아니라 이 속도부터 바로 (0 = 끔)
     heading_speed_gain: float = 0.6  # 헤딩 오차가 크면 감속
@@ -428,6 +431,12 @@ class LaneController:
             if p.inner_slow_speed > 0 and self.inner_t is not None and t - self.inner_t < p.inner_slow_sec:
                 # 12-08 bag 184830 26.2 초: 첫 커브 안쪽 선이 휘는 게 보였는데 경로는 곧아서 1.1 m/s 로 들어가 바깥 선까지 감
                 v = min(v, p.inner_slow_speed)
+            if 0.0 < p.turn_speed < v_cap and p.turn_full_slow_steer > p.turn_slow_steer:
+                # 곡률 추정이 작아져도 실제 조향 명령이 큰 동안에는 가속하지 않는다.
+                angle = max(abs(delta), abs(steer_prev), abs(self.steer))
+                fraction = np.clip((angle - p.turn_slow_steer) /
+                                   (p.turn_full_slow_steer - p.turn_slow_steer), 0.0, 1.0)
+                v = min(v, (1.0 - fraction) * v_cap + fraction * p.turn_speed)
             if hint is not None:
                 v = min(v, hint['speed_cap'])   # 지도: 코너 전 감속 / 카메라 의심 (낮추기만)
             self.lost_odo = None

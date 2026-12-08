@@ -180,3 +180,11 @@ def test_zigzag_waits_for_visible_line():
     slow = [s for s, v in out if v is not None]
     assert slow and abs(slow[0] - 1.0) < 0.05     # 선이 보이면 선에서 시작 (미리 X)
     assert m.reason == 'line'
+
+
+def test_speed_offset_raises_slow_target_before_the_lane_cap():
+    mission = SlowMission(ratio=0.45, min_speed=0.35, max_speed=0.75, speed_offset=0.30)
+    mission.step(0.0, 1.0, 0.8, marker_dist=0.3, line_dist=0.2, stage=4)
+    assert abs(mission.step(0.25, 1.0, 0.8, stage=4) - 0.66) < 1e-6
+    assert mission.step(0.35, 0.5, 0.8, stage=4) == 0.5
+    assert mission.step(0.45, 0.0, 0.8, stage=4) == 0.0

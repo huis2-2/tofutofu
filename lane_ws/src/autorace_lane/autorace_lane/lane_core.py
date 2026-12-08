@@ -247,6 +247,23 @@ class LaneEstimator:
         side.dashed_ratio = n_dashed / max(1, n_total)
         return side
 
+    def _adjacent_boundary(self, pts, cls, side, opposite, direction):
+        """반대편 경계에서 한 차로 폭 떨어진 첫 경계를 확인한다."""
+        if opposite.poly is None:
+            return side
+        expected = _shift_poly(opposite.poly, direction * self.width)
+        if side.poly is not None:
+            xs = np.linspace(side.x_near, side.x_far, 5)
+            error = direction * (_polyval(side.poly, xs) - _polyval(expected, xs))
+            if float(np.median(error)) <= self.width * 0.35:
+                return side
+        dashed = cls == DASHED
+        adjacent = self._track(pts[dashed], cls[dashed], expected, 0.0, other_poly=opposite.poly)
+        if adjacent.poly is not None:
+            return adjacent
+        # 반대쪽 점선 기준으로 한 차로 폭보다 멀리 있는 선은 인접 경계로 쓰지 않는다.
+        return Side() if opposite.dashed_ratio > 0.5 else side
+
     # ----- 메인 -----
     def update(self, xy, cls, bias=0, offset=0.0):
         """xy: (N, 2) 지면 좌표, cls: (N,) 마스크 클래스 값. bias: +1 A(왼쪽) / -1 B(오른쪽) / 0.
@@ -260,6 +277,16 @@ class LaneEstimator:
         left = self._track(bpts, bcls, self.prev_left, half)
         right = self._track(bpts, bcls, self.prev_right, -half,
                             other_poly=left.poly)
+
+        # 두 경계가 너무 멀면 바깥 실선보다 현재 차로에 인접한 경계를 다시 찾는다.
+        # 두 선이 잡히면 점선을 기준으로 삼고, 종류가 같으면 가까이 보이는 쪽을 쓴다.
+        if bias == 0:
+            left_priority = (left.poly is not None, left.dashed_ratio > 0.5, -left.x_near)
+            right_priority = (right.poly is not None, right.dashed_ratio > 0.5, -right.x_near)
+            if left_priority >= right_priority:
+                right = self._adjacent_boundary(bpts, bcls, right, left, -1)
+            else:
+                left = self._adjacent_boundary(bpts, bcls, left, right, 1)
 
         # 같은 선을 양쪽에서 잡았거나 너무 넓으면 신뢰 낮은 쪽 버림
         if left.poly is not None and right.poly is not None:

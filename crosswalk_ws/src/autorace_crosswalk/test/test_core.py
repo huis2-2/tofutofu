@@ -83,3 +83,11 @@ def test_arrival_requires_new_valid_frames_and_stopped_encoder():
     assert m.state == m.APPROACH and m.arrival_count == 1
     m.step(9, 2, 0, -1, 0, observation_new=False)
     assert m.arrival_count == 0
+
+
+def test_approach_reduces_speed_immediately_from_slow_zone_speed():
+    mission = CrosswalkMission(StopAtLine(stop_before=0.02))
+    first = mission.step(0.0, 0.0, 0.45, 0.99, 0.45)
+    second = mission.step(0.2, 0.08, first, 0.91, 0.45)
+    assert mission.state == mission.APPROACH
+    assert 0.0 < second < first < 0.45

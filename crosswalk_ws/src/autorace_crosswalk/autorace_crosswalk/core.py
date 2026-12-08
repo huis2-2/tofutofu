@@ -65,7 +65,7 @@ class CrosswalkMission:
 
     def __init__(self, stop: StopAtLine, trigger_dist=1.0, hold_sec=3.5, stop_speed=0.02,
                  pass_distance=0.8, max_count=1, signal_ignore_sec=4.0, min_trigger=0.15,
-                 arrival_distance=0.05, arrival_frames=3):
+                 arrival_distance=0.05, arrival_frames=3, approach_entry_ratio=0.9):
         self.stop = stop
         self.trigger_dist = trigger_dist
         self.min_trigger = min_trigger
@@ -82,6 +82,19 @@ class CrosswalkMission:
         self.arrival_distance = arrival_distance
         self.arrival_frames = max(1, arrival_frames)
         self.arrival_count = 0
+        self.approach_entry_ratio = max(0.0, min(1.0, approach_entry_ratio))
+        self.approach_start_speed = None
+        self.approach_start_distance = None
+
+    def _approach_speed(self, s, v_lane):
+        remaining = self.stop.remaining(s)
+        if remaining is not None and remaining > self.stop.tolerance and v_lane > 0.0:
+            if self.approach_start_speed is None:
+                self.approach_start_speed = self.approach_entry_ratio * v_lane
+                self.approach_start_distance = remaining
+            fraction = min(1.0, remaining / self.approach_start_distance)
+            v_lane = min(v_lane, self.approach_start_speed * math.sqrt(fraction))
+        return self.stop.speed(s, v_lane)
 
     def on_signal(self, t):
         self.last_signal_t = t
@@ -97,12 +110,14 @@ class CrosswalkMission:
                     and self.min_trigger <= crosswalk_dist <= self.trigger_dist:
                 self.state = self.APPROACH
                 self.stop.reset()
+                self.approach_start_speed = None
+                self.approach_start_distance = None
             else:
                 return None
         if self.state == self.APPROACH:
             if observation_new:
                 self.stop.observe(crosswalk_dist, s)
-            v = self.stop.speed(s, v_lane)
+            v = self._approach_speed(s, v_lane)
             remaining = self.stop.remaining(s)
             at_target = remaining is not None and abs(remaining) <= self.stop.tolerance
             stopped = math.isfinite(v_meas) and abs(v_meas) < self.stop_speed
@@ -124,7 +139,7 @@ class CrosswalkMission:
         if self.state == self.HOLD:
             if abs(self.stop.remaining(s)) > self.stop.tolerance:
                 self.state = self.APPROACH
-                return self.stop.speed(s, v_lane)
+                return self._approach_speed(s, v_lane)
             if not math.isfinite(v_meas) or abs(v_meas) >= self.stop_speed:
                 self.stopped_at = t  # 아직 밀리는 중이면 다시 셈
             if t - self.stopped_at >= self.hold_sec:

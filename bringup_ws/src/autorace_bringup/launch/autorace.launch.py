@@ -132,8 +132,9 @@ def generate_launch_description():
              IfCondition(missions)),
         node('autorace_slow', 'slow_node', cfg('autorace_slow', 'slow.yaml'),
              IfCondition(missions)),
-        node('autorace_objavoid', 'objavoid_node',   # 카메라 위주라 LiDAR 없어도 실행
-             [cfg('autorace_lane', 'lane.yaml'), cfg('autorace_objavoid', 'objavoid.yaml')],
+        node('autorace_objavoid', 'objavoid_node',
+             [cfg('autorace_lane', 'lane.yaml'), cfg('autorace_slow', 'slow.yaml'),
+              cfg('autorace_objavoid', 'objavoid.yaml')],
              IfCondition(missions)),
         node('autorace_cone', 'cone_node',   # 카메라 위주라 LiDAR 없어도 실행
              [cfg('autorace_lane', 'lane.yaml'), cfg('autorace_cone', 'cone.yaml')],
