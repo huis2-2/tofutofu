@@ -53,7 +53,7 @@ RECORD_TOPICS = [
     '/drive/cmd', '/drive/steering_us', '/drive/throttle_us', '/drive/steering',
     '/encoder/speed', '/encoder/distance', '/encoder/count',
     '/scan',
-    '/yolo/detections', '/yolo/signal', '/yolo/LR_sign',
+    '/yolo/detections', '/yolo/timing', '/yolo/signal', '/yolo/LR_sign',
     '/yolo/slow_sign', '/yolo/slow_down', '/yolo/no_speed_limit', '/yolo/parking_sign',
     '/lane/target', '/lane/path', '/lane/zigzag', '/lane/control_debug',
     '/mission/lane', '/mux/active_source',
@@ -71,6 +71,7 @@ def generate_launch_description():
     missions = LaunchConfiguration('missions')
     lidar = LaunchConfiguration('lidar')
     debug = LaunchConfiguration('debug')
+    yolo_debug = LaunchConfiguration('yolo_debug')
     bag_dir = LaunchConfiguration('bag_dir')
     wait_start = LaunchConfiguration('wait_start')
     start_stage = LaunchConfiguration('start_stage')
@@ -90,6 +91,8 @@ def generate_launch_description():
         DeclareLaunchArgument('lidar', default_value='true'),
         DeclareLaunchArgument('debug', default_value='false',
                               description='YOLO/lane 디버그 영상 발행'),
+        DeclareLaunchArgument('yolo_debug', default_value=debug,
+                              description='YOLO 디버그 영상 발행 (기본값은 debug)'),
         DeclareLaunchArgument('bag_dir', default_value=os.path.expanduser(
             f'~/tofutofu/datasets/bags/run_{stamp}')),
         DeclareLaunchArgument('wait_start', default_value='false',
@@ -107,7 +110,7 @@ def generate_launch_description():
 
         # yolo_ws, lane_ws
         node('autorace_yolo', 'yolo_node', cfg('autorace_yolo', 'yolo.yaml'),
-             extra={'publish_debug': ParameterValue(debug, value_type=bool)}, env=yolo_env()),
+             extra={'publish_debug': ParameterValue(yolo_debug, value_type=bool)}, env=yolo_env()),
         node('autorace_lane', 'lane_node', cfg('autorace_lane', 'lane.yaml'),
              extra={'publish_debug': ParameterValue(debug, value_type=bool)}),
         node('autorace_lane', 'controller_node', cfg('autorace_lane', 'lane.yaml')),

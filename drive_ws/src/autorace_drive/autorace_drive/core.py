@@ -54,6 +54,7 @@ class SpeedParams:
     accel: float = 3.0           # 목표 속도 증가율 제한 m/s^2
     stop_speed: float = 0.02     # 목표가 이보다 작으면 정지
     open_loop: bool = False      # 엔코더 없을 때 피드포워드만
+    min_forward_us: float = 0.0  # 0이면 중립을 전진 PWM 하한으로 사용
 
 
 class SpeedPID:
@@ -84,10 +85,11 @@ class SpeedPID:
             if encoder_ok and measured > p.brake_speed:
                 return p.brake_us
             return p.neutral_us
+        forward_floor = max(p.neutral_us, p.min_forward_us)
         ff = p.neutral_us + p.deadband_us + p.kff * target
         if p.open_loop or not encoder_ok:
             self.reset()
-            return min(p.max_forward_us, ff)
+            return min(p.max_forward_us, max(forward_floor, ff))
         err = target - measured
         if p.decel_trigger > 0.0:
             if prev_target - target >= p.decel_step and -err > p.decel_trigger:
@@ -109,5 +111,4 @@ class SpeedPID:
         self.prev_err = err
         self.i = max(-p.i_limit, min(p.i_limit, self.i + p.ki * err * dt))
         us = ff + p.kp * err + self.i + p.kd * d
-        # 전진 중에는 중립 아래로 내리지 않음 (감속은 중립 + 마찰로)
-        return max(p.neutral_us, min(p.max_forward_us, us))
+        return min(p.max_forward_us, max(forward_floor, us))

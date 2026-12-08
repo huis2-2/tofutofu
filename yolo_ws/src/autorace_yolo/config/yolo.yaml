@@ -7,6 +7,7 @@ yolo_node:
     device: '0'
     lane_conf: 0.25      # 차선 클래스 최소 confidence
     sign_conf: 0.50      # 표지판/신호등 최소 confidence
+    obstacle_conf: 0.40  # (12-08) fixed_obstacle 만. 가까이서 위가 잘린 박스는 conf 가 떨어져 0.5 에선 놓침 (bag 135431)
     mask_width: 320      # /yolo/lane_mask 해상도 (lane_node 가 원본 640x480 으로 환산)
     mask_height: 240
     confirm_frames: 1    # 연속 N 프레임 검출돼야 Bool true

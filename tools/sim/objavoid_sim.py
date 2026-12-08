@@ -2,7 +2,7 @@
 """3차선 장애물 회피 시뮬 (ROS 없이): objavoid_ws 의 실제 ObjAvoid 코드 + objavoid.yaml 값.
 
 가짜인 것: 차 (자전거 모델, 조향 지연 steer_tau), 차선 노드 (목표 차로 중앙을 Pure Pursuit. /lane/change 로 목표 차로 이동.
-           경계: 1차선 왼쪽 노란 실선 / 차로 사이 점선 / 3차선 오른쪽 흰 실선은 경계 클래스가 아니라 안 잡힘.
+           경계: 1차선 왼쪽 노란 실선 / 차로 사이 점선 / 3차선 오른쪽 노란 실선 (양쪽 가장자리 모두 노란 실선).
            --right-lost: 1차선에서 오른쪽 점선도 못 잡음 = 12-07 bag 141204·142915 에서 실제로 그랬음),
            카메라 (박스 앞면을 앞 0.3 m ~ cam_max_range, ±50° 안에서 잡음 섞어 관측), LiDAR (박스 둘레 점, 가림 무시)
 보는 것  : 박스 충돌, 도로 이탈, 끝까지 가는지, 멈춰 있던 시간, 박스를 다 지난 뒤 가운데 차로인지
@@ -41,8 +41,8 @@ def make_core(args):
     wb = float(g('wheelbase', 0.26))
     keys = ['lane_width', 'front', 'check_dist', 'corridor_half', 'min_points', 'change_cooldown',
             'exit_distance', 'avoid_speed', 'require_dashed', 'prefer', 'stop_gap', 'side_near',
-            'boundary_hold', 'settle_lat', 'settle_frames', 'change_timeout', 'change_seconds',
-            'stall_seconds', 'turn_radius', 'car_front', 'car_rear', 'two_lane', 'never_stop',
+            'boundary_hold', 'settle_lat', 'settle_frames',
+            'turn_radius', 'car_front', 'car_rear', 'two_lane', 'never_stop',
             'lane_frame', 'no_path_creep_gap', 'center_confirm', 'center_max_bend', 'imminent_dist']
     accepted = inspect.signature(ObjAvoid.__init__).parameters
     kw = {k: P[k] for k in keys if k in P and k in accepted}
@@ -100,8 +100,8 @@ def run(boxes, args, record=False):
         aligned = abs(lat) < 0.2 and abs(yaw) < 0.35 and blind == 0
         left_tr = aligned
         left_dash = tl != 1
-        right_tr = aligned and tl != 3 and not (args.right_lost and tl == 1)
-        right_dash = True
+        right_tr = aligned and not (args.right_lost and tl == 1)
+        right_dash = tl != 3          # 3차선 오른쪽 = 노란 실선
         lat_out = lat if blind == 0 else None
         blind = max(0, blind - 1)
         # --- 센서 ---

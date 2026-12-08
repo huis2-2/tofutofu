@@ -32,8 +32,15 @@ try:
 except ImportError:  # yolo_ws 를 source 안 했을 때
     OBSTACLE_IDX = 8
 
-T_VALID, T_LAT = 0, 1
+T_VALID, T_LAT, T_HEADING = 0, 1, 2
 T_LEFT, T_RIGHT, T_LEFT_DASHED, T_RIGHT_DASHED = 8, 9, 10, 11
+
+
+def _fmt_lanes(lane_obs):
+    """{차로: 거리} → '1:0.68 2:- 3:1.20' (- = 그 차로에 장애물 없음)."""
+    if not lane_obs:
+        return '-'
+    return ' '.join(f'{k}:{"-" if g is None else f"{g:.2f}"}' for k, g in sorted(lane_obs.items(), key=lambda kv: str(kv[0])))
 
 
 class ObjAvoidNode(Node):
@@ -65,9 +72,6 @@ class ObjAvoidNode(Node):
             boundary_hold=float(d('boundary_hold', 0.8).value),
             settle_lat=float(d('settle_lat', 0.08).value),
             settle_frames=int(d('settle_frames', 5).value),
-            change_timeout=float(d('change_timeout', 1.6).value),
-            change_seconds=float(d('change_seconds', 4.0).value),
-            stall_seconds=float(d('stall_seconds', 1.0).value),
             turn_radius=float(d('turn_radius', 0.80).value),
             car_front=float(d('car_front', 0.33).value),
             car_rear=float(d('car_rear', 0.08).value),
@@ -78,6 +82,9 @@ class ObjAvoidNode(Node):
             center_confirm=float(d('center_confirm', 0.3).value),
             center_max_bend=float(d('center_max_bend', 0.12).value),
             imminent_dist=float(d('imminent_dist', 0.35).value),
+            lane_clear=float(d('lane_clear', 0.5).value),
+            edge_margin=float(d('edge_margin', 0.15).value),
+            lat_x_ref=float(d('lat_x_ref', 0.55).value),
             wheelbase=wheelbase,
             lidar_fallback=bool(d('lidar_fallback', True).value),
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
@@ -118,6 +125,7 @@ class ObjAvoidNode(Node):
         self.left_dashed = self.right_dashed = False
         self.left_tracked = self.right_tracked = False
         self.lat = None
+        self.heading = None
         self.awaiting_lane = False
         self.cam_obs = np.zeros((0, 3))
         self.cam_t = -1e9
@@ -195,6 +203,7 @@ class ObjAvoidNode(Node):
             self.left_dashed = t[T_LEFT_DASHED] > self.dashed_threshold
             self.right_dashed = t[T_RIGHT_DASHED] > self.dashed_threshold
             self.lat = float(t[T_LAT]) if t[T_VALID] > 0.5 else None
+            self.heading = float(t[T_HEADING]) if self.lat is not None else None
 
     def on_path(self, msg):
         self.path = np.array([[p.pose.position.x, p.pose.position.y] for p in msg.poses]).reshape(-1, 2)
@@ -252,13 +261,14 @@ class ObjAvoidNode(Node):
         allowed = self.stage < 0 or self.stage in self.stages
         v, change = self.core.step(
             self.s, pts, self.left_dashed, self.right_dashed, v_lane, allowed,
-            course_known=self.stage in self.known_stages, cam_obs=cam, lat=self.lat, lane_ok=lane_ok,
+            course_known=self.stage in self.known_stages, cam_obs=cam, lat=self.lat, heading=self.heading,
+            lane_ok=lane_ok,
             steer=self.steer, cone_active=self.cone_active,
             left_tracked=self.left_tracked, right_tracked=self.right_tracked, now=now,
             scan_fresh=scan_fresh, center=self.stage in self.center_stages,
             lane_path=self.path if now - self.path_t < self.lane_timeout and len(self.path) else None)
         if self.core.info.get('cancel_change'):
-            self.lat = None
+            self.lat = self.heading = None
             self.awaiting_lane = True
             self.left_tracked = self.right_tracked = False
             self.change_pub.publish(Int8(data=0))   # 현재 차로를 다시 획득한 뒤 상대 이동 재시도
@@ -292,7 +302,7 @@ class ObjAvoidNode(Node):
         blocked = i.get('blocked')
         text = (f'{c.state} {c.reason} | 차로 {i.get("lane_idx") or "?"} | 경계 L={i.get("left")} R={i.get("right")} | '
                 f'카메라 물체 {i.get("obs", 0)} 앞막힘 {"-" if blocked is None else f"{blocked:.2f}"} | '
-                f'탈락 {i.get("rejected", {})} | v={v:.2f} lane={v_lane:.2f}'
+                f'장애물 차로 {_fmt_lanes(i.get("lane_obs"))} | 탈락 {i.get("rejected", {})} | v={v:.2f} lane={v_lane:.2f}'
                 f'{" (서행 접근)" if i.get("creep") else ""}{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}')
         key = f'{c.state}{c.reason}{i.get("lane_idx")}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}'
         if key != self.last_diag:

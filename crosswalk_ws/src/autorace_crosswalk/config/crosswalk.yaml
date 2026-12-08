@@ -7,7 +7,7 @@ crosswalk_node:
     use_stop_line: true   # 횡단보도 앞 정지선(horizontal_line) 기준
     stopline_gap: 0.07    # 정지선 앞 가장자리 → 줄무늬 앞 가장자리 = 정지선 폭 30 + 간격 40 mm (도면). 정지선 거리는 이 값 ±6 cm 안일 때만 사용
     decel: 1.5            # 감속 프로파일 m/s^2 (ESC 브레이크 성능에 맞게)
-    creep_speed: 0.12
+    creep_speed: 0.02      # (0.12 → 0.02, 12-08 전체 -0.1)
     creep_dist: 0.10
     tolerance: 0.01
     arrival_distance: 0.05  # 새 영상에서 정지선 앞 0~5 cm + 엔코더 완전 정지면 도착 인정

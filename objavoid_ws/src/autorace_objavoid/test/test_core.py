@@ -53,12 +53,19 @@ def test_change_completes_when_lateral_settles():
     assert abs(oa.map.y - oa.w) < 0.02 and abs(oa.map.yaw) < 0.03
 
 
-def test_change_timeout_replans():
-    oa = ObjAvoid(change_timeout=1.0)
+def test_change_continues_until_lane_settles():
+    # 거리·시간이 지나도 차선이 정렬될 때까지 변경을 끊지 않는다 (예전 change_timeout → 와리가리)
+    oa = ObjAvoid()
     run(oa, 0.0, cam((1.25, 0.0)), course_known=True)
     assert oa.state == oa.CHANGING
-    oa.step(1.2, EMPTY, True, True, 1.0, cam_obs=cam(), lat=0.4, course_known=True)
-    assert oa.reason in ('change_timeout', 'exit') or oa.state != oa.CHANGING
+    for i in range(1, 40):   # 3.9 m, 19.5 초 동안 차선 정렬 안 됨 (차는 계획 조향대로 움직임)
+        oa.step(0.1 * i, EMPTY, True, True, 1.0, cam_obs=cam(), lat=0.4, course_known=True, now=i * 0.5,
+                steer=oa.planned_steer or 0.0)
+    assert oa.state == oa.CHANGING and not oa.info.get('cancel_change')
+    for i in range(40, 47):
+        oa.step(0.1 * i, EMPTY, True, True, 1.0, cam_obs=cam(), lat=0.0, course_known=True, now=i * 0.5,
+                steer=oa.planned_steer or 0.0)
+    assert oa.state != oa.CHANGING      # 정렬 → change_done (장애물 없으면 바로 exit 로 IDLE)
 
 
 def test_lidar_only_object_does_not_start_avoidance_with_camera():
@@ -77,7 +84,8 @@ def test_no_change_over_solid():
     oa = ObjAvoid()
     v, change = run(oa, 0.0, cam((0.6, 0.0)), left=False, right=False, course_known=True)
     assert change == 0 and v is not None and v <= 0.25
-    assert oa.info['rejected'] == {0: 'blocked 0.34', 1: SOLID, -1: SOLID}
+    rej = oa.info['rejected']
+    assert rej[0] == 'blocked 0.34' and rej[1] == SOLID and rej[-1] == SOLID
 
 
 def test_unknown_boundary_uses_recent_state():
@@ -210,7 +218,7 @@ def test_passing_box_extends_past_its_front_face():
     assert oa.side_free(oa.map.bounds(), EMPTY, 1)
 
 
-def test_stall_replans_without_advancing_odometer():
+def test_blocked_arc_replans_after_one_second():
     oa = ObjAvoid()
     assert run(oa, 0, cam((1.4, 0)), course_known=True, now=10)[1] == 1
     def tick(now, pts, **kw):
@@ -224,12 +232,13 @@ def test_stall_replans_without_advancing_odometer():
     assert tick(11.5, box(0.5, 0.5)) == (oa.avoid_speed, -1)
 
 
-def test_time_limit_with_continuous_small_progress():
-    oa = ObjAvoid(change_seconds=2.0)
+def test_slow_change_is_not_cut_by_time():
+    # 느려도 조금씩 진행하면 시간으로 끊지 않는다 (예전 4 초 한도 → bag 141020 와리가리)
+    oa = ObjAvoid()
     run(oa, 0, cam((1.4, 0)), course_known=True, now=0)
-    for i in range(1, 5):
+    for i in range(1, 21):
         oa.step(0.03*i, EMPTY, True, True, 1, cam_obs=cam(), lat=0.4, now=i/2)
-    assert oa.info['cancel_change'] and oa.state == oa.ACTIVE
+    assert not oa.info.get('cancel_change') and oa.state == oa.CHANGING
 
 
 def _three_lane():
@@ -242,7 +251,8 @@ def test_two_lane_change_when_next_lane_occupied_from_edge_lane():
     # 왼쪽 = 노란 실선(가장자리), 앞 박스 + 바로 오른쪽 차로 조금 더 앞 박스 → 오른쪽 두 칸
     v, change = run(oa, 0.0, cam((1.3, 0.0), (1.7, -0.62)), left=False, right=True, course_known=True)
     assert change == -2 and v > 0
-    assert oa.info['rejected'].get(-1) == 'occupied'
+    assert oa.info['rejected'].get(-1) == 'occupied'     # 바로 옆 차로 박스는 변경 끝 지점에 너무 가까움
+    assert oa.info['lane_obs']['-1'] is not None and oa.info['lane_obs']['-2'] is None
 
 
 def test_no_two_lane_change_from_middle_lane():
@@ -464,3 +474,93 @@ def test_lane_idx_counts_changes():
     assert oa.lane_idx == 2
     _, change = run(oa, 2.0, cam((1.3, 0.0)), left=True, right=True, course_known=True, lat=0.0, center=True)
     assert change in (1, -1) and oa.lane_idx == 2 - change
+
+
+def _known_lane(idx, prefer=1):
+    oa = _three_lane()
+    oa.lane_idx = idx
+    oa.prefer = prefer
+    return oa
+
+
+def test_avoid_to_lane_without_obstacle():
+    # 2차로: 내 차로 박스, 1차로(왼쪽)에도 박스 → 장애물 없는 3차로(오른쪽)로. 차로 번호로 기록
+    oa = _known_lane(2)
+    v, change = run(oa, 0.0, cam((1.3, 0.0), (2.2, 0.62)), left=True, right=True, course_known=True)
+    assert change == -1
+    lanes = oa.info['lane_obs']
+    assert set(lanes) == {1, 2, 3} and lanes[3] is None and lanes[1] > lanes[2]
+
+
+def test_all_lanes_blocked_avoids_nearest():
+    # 1차로: 모든 차로에 박스 → 장애물이 가장 먼 차로로 (가까운 것 피함). 2차로 2.4 m, 3차로 3.0 m → 3차로(두 칸)
+    oa = _known_lane(1)
+    v, change = run(oa, 0.0, cam((1.3, 0.0), (2.4, -0.62), (3.0, -1.24)), left=False, right=True,
+                    course_known=True)
+    assert change == -2
+    # 2차로 박스가 더 멀면 한 칸
+    oa = _known_lane(1)
+    v, change = run(oa, 0.0, cam((1.3, 0.0), (3.0, -0.62), (2.4, -1.24)), left=False, right=True,
+                    course_known=True)
+    assert change == -1
+
+
+def test_similar_distance_prefers_fewer_lanes():
+    oa = _known_lane(1)
+    v, change = run(oa, 0.0, cam((1.3, 0.0)), left=False, right=True, course_known=True)
+    assert change == -1      # 2·3차로 둘 다 비었으면 덜 옮기는 쪽
+
+
+def _drive_change_from_yaw(oa, psi0, lane_lost_after=None, steps=400):
+    """차선 대비 psi0 (rad, + 왼쪽) 틀어진 채 오른쪽 차로로 변경. 차선 노드 횡오차·헤딩은 실제 자세로 계산
+    (x_ref 0.55). 반환: 목표 차로 중앙 기준 뒷바퀴 축의 가장 오른쪽 위치 (m, - 오른쪽)."""
+    import math as m
+    lane_yaw = -psi0                       # 지도 좌표(처음 차 방향 = 0)에서 차선 방향
+    c = 0.0                                # 차선 노드가 따라가는 차로 중앙 (차선 좌표)
+    s, worst = 0.0, 9.0
+    for i in range(steps):
+        ca, sa = m.cos(lane_yaw), m.sin(lane_yaw)
+        y = -sa * oa.map.x + ca * oa.map.y                 # 차선 좌표 옆 위치
+        psi = oa.map.yaw - lane_yaw
+        if oa.state == oa.CHANGING:
+            c = -oa.w                                      # 차선 노드 목표가 오른쪽 차로로
+            worst = min(worst, y - c)
+        lat = (c - y - 0.55 * m.sin(psi)) / m.cos(psi)
+        lost = lane_lost_after is not None and oa.state == oa.CHANGING and \
+            s - oa.last_change_s > lane_lost_after
+        ld = 0.5
+        y_ld = (c - y - ld * m.sin(psi)) / m.cos(psi)
+        lane_steer = max(-0.35, min(0.35, m.atan(2 * 0.26 * y_ld / ld ** 2)))
+        v, _ = oa.step(s, EMPTY, True, True, 1.0, cam_obs=cam((1.3, 0.0)) if i < 2 else cam(),
+                       course_known=True, lat=None if lost else lat, heading=None if lost else -psi,
+                       steer=oa.planned_steer if oa.planned_steer is not None else lane_steer, now=s)
+        if i >= 2 and oa.state != oa.CHANGING:
+            break
+        s += 0.0125
+    return worst
+
+
+def test_edge_guard_keeps_change_inside_target_lane():
+    # 12-08 bag 133212: 오른쪽으로 0.2 rad 틀어진 채 오른쪽 변경 → 예전엔 노란 실선 밖으로
+    oa = _known_lane(2, prefer=-1)
+    worst = _drive_change_from_yaw(oa, -0.2)
+    assert oa.guard
+    assert worst > -(oa.w / 2) + 0.03          # 뒷바퀴 축이 목표 차로 안
+    for psi0 in (-0.35, -0.45):                # 더 틀어져도 차로 안
+        oa = _known_lane(2, prefer=-1)
+        assert _drive_change_from_yaw(oa, psi0) > -(oa.w / 2) + 0.03
+        off = _known_lane(2, prefer=-1)
+        off.edge_margin = -10.0                # 보호 끔 → 차로 밖으로 나감 (이 시험이 의미 있는지 확인)
+        assert _drive_change_from_yaw(off, psi0) < -(off.w / 2)
+
+
+def test_edge_guard_uses_odometry_when_lane_lost():
+    oa = _known_lane(2, prefer=-1)
+    worst = _drive_change_from_yaw(oa, -0.2, lane_lost_after=0.15)
+    assert worst > -(oa.w / 2) + 0.03
+
+
+def test_edge_guard_quiet_when_aligned():
+    oa = _known_lane(2, prefer=-1)
+    _drive_change_from_yaw(oa, 0.0)
+    assert not oa.guard

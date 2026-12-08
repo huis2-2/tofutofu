@@ -13,12 +13,14 @@
   /yolo/fixed_obstacle       std_msgs/Bool
   /yolo/LR_sign              std_msgs/Int8  +1 = A(왼쪽), -1 = B(오른쪽). 확인됐을 때만 발행
   /yolo/signal               std_msgs/Int8  0 = 빨강, 1 = 노랑, 2 = 초록. 확인됐을 때만 발행
+  /yolo/timing              std_msgs/String (프레임별 구간 시간 JSON, 단위 ms)
   /yolo/debug/compressed     sensor_msgs/CompressedImage (publish_debug:=true 일 때만)
 
 모델 준비 (Jetson 에서 한 번): yolo_ws/README.md 참고
   yolo export model=best.pt format=engine half=True imgsz=640 device=0
 """
 
+import json
 import os
 import time
 
@@ -29,7 +31,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image
-from std_msgs.msg import Bool, Float32MultiArray, Int8
+from std_msgs.msg import Bool, Float32MultiArray, Int8, String
 
 from .classes import LANE_IDS, SIGN_NAMES, normalize
 from .core import Confirmer, best_boxes, draw_lane_mask
@@ -63,6 +65,8 @@ class YoloNode(Node):
         self.device = p('device', '0').value
         self.lane_conf = float(p('lane_conf', 0.25).value)
         self.sign_conf = float(p('sign_conf', 0.5).value)
+        # fixed_obstacle 만 따로: 가까이서 위가 잘린 박스는 conf 가 0.2~0.4 로 떨어짐 (12-08 bag 135431 충돌)
+        self.obstacle_conf = float(p('obstacle_conf', self.sign_conf).value)
         self.mask_width = int(p('mask_width', 320).value)
         self.mask_height = int(p('mask_height', 240).value)
         self.confirm_frames = int(p('confirm_frames', 2).value)
@@ -72,15 +76,24 @@ class YoloNode(Node):
         self.debug_every = int(p('debug_every', 3).value)
         self.model_path = resolve_model(self.model_path, self.get_logger())
 
+        import_start = time.perf_counter()
         from ultralytics import YOLO  # 무거워서 여기서 import
+        model_start = time.perf_counter()
         self.model = YOLO(self.model_path, task='segment')
         self.names = {}
-        self._warmup()
+        warmup_start = time.perf_counter()
+        warmup_ms = self._warmup()
+        self.get_logger().info(
+            f'YOLO 준비 ms import={(model_start - import_start) * 1000:.1f} '
+            f'model={(warmup_start - model_start) * 1000:.1f} '
+            f'warmup={[round(ms, 1) for ms in warmup_ms]}'
+        )
 
         qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT,
                          history=HistoryPolicy.KEEP_LAST, depth=1)
         self.sub = self.create_subscription(Image, '/camera/image_raw', self.on_image, qos)
         self.mask_pub = self.create_publisher(Image, '/yolo/lane_mask', qos)
+        self.timing_pub = self.create_publisher(String, '/yolo/timing', 10)
         self.det_pub = self.create_publisher(Float32MultiArray, '/yolo/detections', 10)
         self.bool_pubs = {
             'slow': self.create_publisher(Bool, '/yolo/slow_sign', 10),
@@ -101,20 +114,27 @@ class YoloNode(Node):
 
     def _warmup(self):
         dummy = np.zeros((480, 640, 3), np.uint8)
+        timings = []
         for _ in range(3):
+            start = time.perf_counter()
             res = self._predict(dummy)
+            timings.append((time.perf_counter() - start) * 1000)
         self.names = {int(k): normalize(v) for k, v in res.names.items()}
+        return timings
 
     def _predict(self, frame):
         kw = {}
         if not self.model_path.endswith('.engine'):
             kw['half'] = self.half   # .engine 은 export 때 FP16 고정 → 넘기면 매 프레임 경고만 나옴
         return self.model.predict(
-            frame, imgsz=self.imgsz, conf=min(self.lane_conf, self.sign_conf),
+            frame, imgsz=self.imgsz, conf=min(self.lane_conf, self.sign_conf, self.obstacle_conf),
             device=self.device, verbose=False, retina_masks=False, **kw)[0]
 
     def on_image(self, msg):
-        t0 = time.monotonic()
+        t0 = time.perf_counter()
+        stamp = msg.header.stamp
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        age_ns = self.get_clock().now().nanoseconds - stamp_ns
         if msg.encoding not in ('bgr8', 'rgb8'):
             self.get_logger().error(f'지원하지 않는 encoding {msg.encoding}',
                                     throttle_duration_sec=5.0)
@@ -122,7 +142,9 @@ class YoloNode(Node):
         frame = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
         if msg.encoding == 'rgb8':
             frame = frame[:, :, ::-1]
+        predict_start = time.perf_counter()
         res = self._predict(frame)
+        predict_end = time.perf_counter()
 
         polygons = []
         dets = []
@@ -136,11 +158,12 @@ class YoloNode(Node):
                 if name in LANE_IDS:
                     if s >= self.lane_conf:
                         polygons.append((name, poly))
-                elif s >= self.sign_conf:
+                elif s >= (self.obstacle_conf if name == 'fixed_obstacle' else self.sign_conf):
                     dets.append((name, s, *box))
 
         # 1) 차선 마스크
         mask = draw_lane_mask(polygons, self.mask_width, self.mask_height, _fill)
+        mask_end = time.perf_counter()
         out = Image()
         out.header = msg.header
         out.height, out.width = mask.shape
@@ -173,11 +196,28 @@ class YoloNode(Node):
                 self.signal_pub.publish(Int8(data=code))
                 break
 
+        publish_end = time.perf_counter()
+        debug_ms = None
         self.frame_no += 1
         if self.publish_debug and self.frame_no % max(1, self.debug_every) == 0:
+            debug_start = time.perf_counter()
             self._publish_debug(frame, mask, dets, msg.header)
+            debug_ms = (time.perf_counter() - debug_start) * 1000
 
-        self.t_sum += time.monotonic() - t0
+        elapsed = time.perf_counter() - t0
+        self.timing_pub.publish(String(data=json.dumps({
+            'input_age_ms': age_ns / 1e6 if stamp_ns and age_ns >= 0 else None,
+            'predict_ms': (predict_end - predict_start) * 1000,
+            'preprocess_ms': res.speed.get('preprocess'),
+            'inference_ms': res.speed.get('inference'),
+            'postprocess_ms': res.speed.get('postprocess'),
+            'mask_ms': (mask_end - predict_end) * 1000,
+            'publish_ms': (publish_end - mask_end) * 1000,
+            'debug_ms': debug_ms,
+            'callback_ms': elapsed * 1000,
+        })))
+
+        self.t_sum += elapsed
         self.t_count += 1
         if self.t_count >= 150:
             self.get_logger().info(f'YOLO 평균 {1000 * self.t_sum / self.t_count:.1f} ms/frame')

@@ -1,7 +1,7 @@
 mux_node:
   ros__parameters:
     input_timeout: 0.25    # 이 시간 안에 들어온 명령만 유효 (미션은 비활성이면 발행 안 함)
-    max_speed: 2.0
+    max_speed: 1.8         # (2.0 → 1.9 → 1.8, 12-08 전체 -0.2. -0.3 은 멈춤 위험으로 되돌림)
     max_steer: 0.6
     rate: 50.0
     start_enabled: true    # false 면 /mux/enable true 받을 때까지 정지

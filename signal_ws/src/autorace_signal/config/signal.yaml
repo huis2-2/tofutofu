@@ -10,12 +10,12 @@ signal_node:
     use_stop_line: true   # 정지선(horizontal_line) 기준
     stopline_gap: 0.07    # 정지선 앞 가장자리 → 줄무늬 앞 가장자리 = 정지선 폭 30 + 간격 40 mm (도면). 정지선 거리는 이 값 ±6 cm 안일 때만 사용
     decel: 1.5
-    creep_speed: 0.12
+    creep_speed: 0.02      # (0.12 → 0.02, 12-08 전체 -0.1)
     creep_dist: 0.10
     tolerance: 0.01
     max_rise: 0.03        # 감속 중 정지 목표가 앞으로 갱신될 때 한 번(1/30 s)에 올릴 수 있는 속도 (m/s). 0 = 제한 없음
     max_measure: 1.2
-    approach_speed: 0.35  # 빨간불 봤는데 정지선이 아직 안 보일 때
+    approach_speed: 0.15   # (0.35 → 0.25 → 0.15, 12-08 전체 -0.2. -0.3 은 멈춤 위험으로 되돌림) 빨간불 봤는데 정지선이 아직 안 보일 때
     blind_stop_sec: 4.0   # 그래도 이 시간 동안 정지선을 못 보면 그 자리 정지 (0 = 안 함)
     signal_timeout: 1.0
     green_confirm: 2      # 초록 연속 N회 확인 후 출발 (오검출 대비, 30fps 면 약 0.07초)
