@@ -411,7 +411,10 @@ class ConeCourse:
                 self.active = True
                 self.map.reset()
                 self.last_seen_s = s
-                self.steer = 0.0
+                # 시작할 때 조향을 0 으로 두면, 갈림길 코너에서 꺾던 차(−0.35)가 한 번에 직진으로 바뀌고
+                # 한 틱 0.03 rad 씩만 돌아와 대각선으로 놓인 첫 콘 줄로 들어감 (12-08 bag 180552 71.2 초 → 73 초 콘 밀고 감)
+                # → 지금 조향에서 이어서 시작
+                self.steer = 0.0 if steer_cmd is None else max(-self.max_steer, min(self.max_steer, float(steer_cmd)))
                 self.reason = 'start'
             else:
                 self.reason = ('no_arm' if not armed else 'no_camera_cone' if not cam_ok

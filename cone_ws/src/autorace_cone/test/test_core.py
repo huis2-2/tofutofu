@@ -265,3 +265,12 @@ def test_lock_sides_drives_s_course():
             min_clear = min(min_clear, float(np.min(np.hypot(world[:, 0] - px, world[:, 1] - py))))
     assert ran and x > left[-1, 0] - 0.2
     assert min_clear > 0.12, min_clear
+
+
+def test_start_keeps_current_steering():
+    # 12-08 bag 180552 71.2 초: 갈림길 코너에서 −0.35 로 꺾던 중 콘 미션 시작 → 조향 0 으로 리셋돼 콘 줄로 직진
+    import numpy as np
+    from autorace_cone.core import ConeCourse
+    c = ConeCourse(max_steer=0.30, steer_filter=0.0, max_steer_step=0.03)
+    out = c.step(0.0, np.array([[0.5, 0.3], [0.9, 0.1]]), steer_cmd=-0.35, allowed=True, course_known=True)
+    assert c.active and c.steer <= -0.29
