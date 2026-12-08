@@ -51,6 +51,9 @@ class LaneNode(Node):
         self.fork_hold_distance = float(d('fork_hold_distance', 3.0).value)
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
         self.offset_timeout = float(d('offset_timeout', 0.5).value)
+        self.lr_confirm = int(d('lr_confirm', 3).value)
+        self.lr_run = 0
+        self.lr_last = 0
         self.publish_debug = bool(d('publish_debug', False).value)
         self.frame_id = d('frame_id', 'base_link').value
 
@@ -101,10 +104,13 @@ class LaneNode(Node):
             return  # 갈림길 구간 밖의 A/B 오검출 무시
         b = 1 if msg.data > 0 else -1
         if self.bias and b != self.bias:
-            self.flip_n = getattr(self, 'flip_n', 0) + 1
-            if self.flip_n < 5:
+            return   # 확정 뒤에는 bias 가 풀릴 때까지 반대 표지 무시 (12-08 3-C: bag 134415 A/B 깜빡임 → 이탈)
+        if not self.bias:
+            # 처음 확정은 같은 표지 lr_confirm 프레임 연속일 때만 (잠그므로 한 프레임 오검출로 정하지 않게)
+            self.lr_run = self.lr_run + 1 if b == getattr(self, 'lr_last', 0) else 1
+            self.lr_last = b
+            if self.lr_run < self.lr_confirm:
                 return
-        self.flip_n = 0
         if b != self.bias:
             self.get_logger().info(f'갈림길 표지: {"A(왼쪽)" if b > 0 else "B(오른쪽)"}')
         self.bias = b

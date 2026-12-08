@@ -81,3 +81,28 @@ def test_feedforward_near_measured():
     p = SpeedParams()
     ff = p.neutral_us + p.deadband_us + p.kff * 0.45
     assert 1740 <= ff <= 1760
+
+
+def test_no_windup_when_capped_then_slow_line():
+    """12-08 bag 162209 35 초: 상한 1800 에 붙어 가속하는 동안 적분이 차서, 서행(0.45) 선을 지나도
+    1770~1800 µs 를 2 초 유지. 이제 목표가 떨어지면 곧바로 피드포워드 근처로 내려와야 함."""
+    p = SpeedParams(max_forward_us=1800.0, decel_trigger=0.0)
+    pid = SpeedPID(p)
+    v = 0.0
+    for _ in range(100):                      # 목표 1.3, 상한에 막혀 덜 빠름
+        us = pid.step(1.3, v, 0.02)
+        v += (min(_car(us), 1.0) - v) * 0.1
+    assert pid.i <= p.i_limit
+    us = pid.step(0.45, 0.95, 0.02)           # 서행 선
+    ff = p.neutral_us + p.deadband_us + p.kff * 0.45
+    assert us <= ff                           # 예전엔 1800 근처
+
+
+def test_kick_when_stalled_below_target():
+    """정지에 가까운데 목표 0.3 → 피드포워드(≈1741)만으로는 출발 못 함 → kick_us 이상."""
+    p = SpeedParams(kick_us=1770.0)
+    pid = SpeedPID(p)
+    pid.target = 0.3                          # 굴러가다 선 상황 (목표는 이미 0.3)
+    assert pid.step(0.3, 0.0, 0.02) >= 1770.0
+    assert pid.step(0.3, 0.3, 0.02) < 1770.0  # 굴러가면 킥 없음
+    assert pid.step(0.0, 0.0, 0.02) == p.neutral_us   # 정지 명령엔 킥 없음

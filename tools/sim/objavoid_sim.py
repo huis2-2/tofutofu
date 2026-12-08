@@ -121,11 +121,7 @@ def run(boxes, args, record=False):
         v, change = core.step(s, pts, left_dash, right_dash, v_lane, True, course_known=True, cam_obs=cam,
                               lat=lat_out, lane_ok=True, steer=steer_cmd, left_tracked=left_tr,
                               right_tracked=right_tr, now=now, scan_fresh=True, **extra)
-        if core.info.get('cancel_change'):
-            tl = int(np.clip(round(2 - y / W), 1, 3))
-            blind = 3
-            events.append((x, 'reacquire'))
-        elif change:
+        if change:   # 변경 취소도 차선 추적 초기화 없이 되돌리는 상대 변경으로 옴 (12-08 2-A)
             tl = int(np.clip(tl - change, 1, 3))
             events.append((x, f'{core.reason} {change:+d}'))
         if v is None:

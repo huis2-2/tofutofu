@@ -13,6 +13,7 @@ objavoid_node:
     car_front: 0.33        # 변경 경로 검사에 쓰는 뒷바퀴 축 → 범퍼 (parking.yaml과 같은 초기값)
     car_rear: 0.08
     turn_radius: 0.72      # 양방향 변경 후보의 원호 반경(m). 왼쪽 최대 조향 20° = 반경 0.71 이상이어야 함. (0.80 → 0.72, 12-07: 더 세게 꺾어 변경 원호가 약 8 cm 짧아짐)
+    two_lane_gap: 1.0      # m. (12-08 1-C) 두 칸 변경은 앞 박스가 이 거리 이상일 때만 (bag 143209: 0.76 m 에서 x2 시도)
     two_lane: true         # 3차선 가장자리 차로에서 바로 옆 차로도 막혔으면 반대편 끝 차로로 두 칸 변경 (12-07 bag 141204 엇갈린 박스)
     lane_frame: true       # 차로 판단 띠를 /lane/path 따라 휘게 (false = 예전처럼 차 앞 직선). 12-07 bag 140237: 차선 대비 17° 틀어져
                            #   내 차로 박스가 옆 차로로 보이고 1 cm 차이로 막힘/안 막힘 깜빡임
@@ -39,6 +40,7 @@ objavoid_node:
     change_cooldown: 0.6   # 차선 변경 후 이 거리(m) 동안 추가 변경 X (두 차선 연속 변경 시 시험)
     settle_lat: 0.08       # 차선 변경 후 횡오차가 이 안으로 settle_frames 동안 들어오면 변경 완료
     settle_frames: 5
+    change_max_heading: 0.8  # rad. (12-08 2-A) 변경 중 차선 대비 이 각도를 넘으면 반대 조향 시작 (자세 추정이 틀려도 무한히 꺾지 않게)
     # 가운데 차로 기본: 3차선 가장자리 차로(한쪽 노란 실선)면 가운데로 옮기고, 피한 뒤에도 가운데로 복귀
     # (12-07 bag 141204/142915: 3차선 들어서면 오른쪽 선을 못 봐서 노란선만 따라 1차선에 붙음)
     center_stages: [6]     # 이 구간에서만 ([] = 끔). 7번 갈림길은 가운데 차로가 막다른 길이라 빼 둠
@@ -67,6 +69,8 @@ objavoid_node:
     course_known_stages: [6]  # 이 구간에서는 YOLO 이벤트 없이 카메라 장애물로 바로 회피
     fork_stages: [5, 6, 7]
     fork_distance: 3.0     # A/B 표지 후 이 거리 동안 그쪽 바깥 차선으로 이동
+    fork_max_heading: 0.5  # rad. (12-08 3-B) 갈림길 이동은 S 자 없이 한 방향: 차선 대비 이 각도까지 꺾고 직진 유지, 목표 차로 근처면 차선 조향
+    lidar_ignore_stages: [7]  # (12-08 3-B) 이 구간에서는 LiDAR 안 씀 (카메라 박스만). 섬·표지판 기둥을 장애물로 봐서 섬 (bag 130929·134415)
     lane_timeout: 0.5
     rate: 30.0
     odom_from_cmd: true    # 거리를 엔코더 대신 명령 속도 × 시간으로. false = /encoder/distance

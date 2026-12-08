@@ -205,6 +205,9 @@ class ObstacleMap:
         return self.bounds()[:, [0, 2, 3]]
 
 
+EMPTY_PTS = np.zeros((0, 2))
+
+
 def _sign(x):
     return 1 if x > 0 else -1
 
@@ -342,7 +345,8 @@ class ObjAvoid:
                  obstacle_map=None, lidar_fallback=True,
                  turn_radius=0.80, car_front=0.33, car_rear=0.08, two_lane=True, never_stop=True,
                  lane_frame=True, no_path_creep_gap=1.0, center_confirm=0.3, center_max_bend=0.12,
-                 imminent_dist=0.35, center_clear=1.0, lane_clear=0.5, edge_margin=0.15, lat_x_ref=0.55):
+                 imminent_dist=0.35, center_clear=1.0, lane_clear=0.5, edge_margin=0.15, lat_x_ref=0.55,
+                 two_lane_gap=1.0, fork_max_heading=0.5, change_max_heading=0.8):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -372,12 +376,16 @@ class ObjAvoid:
         self.imminent_dist = imminent_dist
         self.center_clear = center_clear
         self.lane_clear = lane_clear
+        self.two_lane_gap = two_lane_gap          # 두 칸 변경은 앞 박스가 이 거리(m) 이상일 때만
+        self.fork_max_heading = fork_max_heading  # 갈림길 이동: 차선 대비 이 각도(rad)까지만 꺾고 그다음은 직진 유지
+        self.change_max_heading = change_max_heading  # 변경 중 이 각도(rad)를 넘으면 반대 조향 시작 (자세 추정 실패 대비)
         # 차선 변경 중 목표 차로 밖(노란 실선 밖 포함)으로 나가지 않게: 지금 반대로 최대 조향해도 뒷바퀴 축이
         # 목표 차로 중앙에서 (차로 폭/2 - edge_margin) 안에 멈출 수 있을 때까지만 원호를 계속 (_edge_guard)
         self.edge_margin = edge_margin
         self.lat_x_ref = lat_x_ref       # 차선 노드가 횡오차·헤딩을 재는 앞 거리 (lane.yaml x_ref)
-        self.guard = False               # 이번 변경에서 가장자리 보호로 반대 조향 중 / 끝남
+        self.guard = False               # 이번 변경에서 반대 조향 중 (착지 또는 가장자리 보호) / 끝남
         self.guard_done = False
+        self.guard_edge = False          # 반대 조향 이유가 가장자리 보호 (감속)
         self.path_block_seconds = 1.0  # 변경 원호 바로 앞 물체로 이만큼 서 있으면 변경 취소·재선택
         self.path_block_since = None
         self.change_psi0 = 0.0           # 변경 시작 때 차선 대비 차 방향 (rad, + 왼쪽)
@@ -517,6 +525,8 @@ class ObjAvoid:
         near = (self.left if side > 0 else self.right).get(s)
         if near == SOLID:
             return False
+        if near == DASHED and abs(side) == 1:
+            return True     # 점선을 직접 봤으면 차로 번호보다 우선 (번호 오판으로 off_road 탈락: bag 143209)
         if self.lane_idx is not None:
             return 1 <= self.lane_idx - side <= 3   # 불확실이어도 그쪽에 차로가 있으면 O
         if abs(side) == 2:
@@ -593,14 +603,38 @@ class ObjAvoid:
             return 'change_path'
         return None
 
+    def _own_lane_boxes(self, obs):
+        """지금 차로 띠에 걸친 카메라 박스 (차량 좌표 [xmin, xmax, ymin, ymax])."""
+        b = self._bounds(obs)
+        if not len(b):
+            return b
+        r = self._lane_rects(b)
+        y0, y1 = self._corridor(0)
+        return b[(r[:, 3] >= y0) & (r[:, 2] <= y1) & (r[:, 1] >= self.front - 0.05)]
+
+    def _beside(self, obs, pts, side):
+        """side 차로 바로 옆(차 뒤 끝 ~ 앞 범퍼 + side_near)에 물체가 있다고 확인됐는지 (카메라 지도 또는 LiDAR)."""
+        y0, y1 = self._corridor(side)
+        x0, x1 = -self.body[2], self.front + self.side_near
+        if len(obs):
+            r = self._lane_rects(self._bounds(obs))
+            if np.any((r[:, 3] >= y0) & (r[:, 2] <= y1) & (r[:, 1] >= x0) & (r[:, 0] <= x1)):
+                return True
+        lane_pts = self._lane_pts(pts)
+        for k in range(1, abs(side) + 1):          # 두 칸이면 사이 차로 옆도
+            c0, c1 = self._corridor(_sign(side) * k)
+            if count_box(lane_pts, x0, x1, c0 - 0.05, c1 + 0.05) >= self.min_points:
+                return True
+        return False
+
     def choose(self, s, obs, pts, blocked_gap):
         """내 차로가 막혔으면 옮길 차로 (-2/-1/+1/+2), 안 막혔으면 0, 갈 곳 없으면 None.
-        차로마다(1·2·3차선) 카메라로 본 장애물 중 가장 가까운 것까지 거리를 재서
-          1) 장애물이 없는 차로로
-          2) 모든 차로에 장애물이 있으면 그 장애물이 가장 먼 차로로 (= 가까운 장애물을 피함)
-          3) 거리가 비슷하면(0.1 m 안) 덜 옮기는 쪽, 그다음 갈림길 방향 → prefer
-        실선·도로 밖·원호 막힘 등으로 못 가는 차로는 뺀다. 탈락 이유는 info['rejected'], 차로별 장애물 거리는
-        info['lane_obs'] (키 = 차로 번호, 번호를 모르면 상대 위치)."""
+        방향은 경계 종류로 정한다 (12-08 1-C): 노란 실선 쪽은 절대 X, 나머지는 간다.
+        빼는 것은 '바로 옆에 물체가 있다고 확인된 쪽'(_beside) 하나뿐. 옆 차로 앞쪽 박스·원호 겹침·차로 번호로는
+        빼지 않는다 (예전엔 off_road·change_path·occupied 가 결정을 뒤집어 박스 15 cm 앞에서 끝까지 섬: bag 143209).
+        두 칸(x2)은 앞 박스가 two_lane_gap(1 m) 이상일 때만 (0.76 m 에서 x2 시도: bag 143209).
+        여러 쪽이 되면: 경계를 점선으로 본 쪽 → 그 차로 박스가 먼 쪽(없으면 9 m) → 덜 옮기는 쪽 → 갈림길·prefer 쪽.
+        차로 번호(lane_idx)는 경계를 못 봤을 때(불확실) 순위만 낮춘다."""
         fork = self.fork_side if s < self.fork_until else 0
         prefer = fork or self.prefer
         rejected = {}
@@ -610,32 +644,46 @@ class ObjAvoid:
         if blocked_gap is None:
             return 0
         rejected[0] = f'blocked {blocked_gap:.2f}'
-        free = {}
-        for side in (prefer, -prefer, 2 * prefer, -2 * prefer):
-            why = self._change_reject(side, s, obs, pts)
-            if not why and lanes[side] is not None:
-                # 변경이 끝났을 때 차 앞 범퍼 → 그 차로 장애물. lane_clear 보다 가까우면 다시 피할 공간이 없어 갇힘
-                arc = self.arcs[abs(side)]
-                end_front = 2 * self.body[0] * math.sin(arc / self.body[0]) + self.body[1]
-                if lanes[side] + self.front - end_front < self.lane_clear:
-                    why = 'occupied'
-            if why:
-                rejected[side] = why
-            else:
-                free[side] = 9.0 if lanes[side] is None else lanes[side]
-        best = None
-        if free:
-            far = max(free.values())
-            # 장애물이 가장 먼(없으면 9 m) 차로들 중 덜 옮기는 쪽, 같으면 prefer 쪽 (free 는 prefer 순서로 넣음)
-            best = min((sd for sd, g in free.items() if g >= far - 0.1), key=lambda sd: abs(sd))
-            if free[best] <= blocked_gap + 0.05:
-                # 옮겨 갈 차로 장애물이 지금 차로 것보다 가깝다 → 옮겨도 소용없음 (변경 원호 검사가 이미 통과했어도)
-                for sd in free:
-                    rejected[sd] = f'nearer {free[sd]:.2f}'
-                best = None
-        if best is None and self.never_stop:
-            best = self._fallback(s, obs, pts, prefer)
-        return best
+        own = self._own_lane_boxes(obs)
+        ranked = []
+        for order, side in enumerate((prefer, -prefer, 2 * prefer, -2 * prefer)):
+            if abs(side) not in self.arcs:
+                continue
+            near = (self.left if side > 0 else self.right).get(s)
+            if near == SOLID:
+                rejected[side] = 'solid'
+                continue
+            if abs(side) == 1 and near != DASHED and not self.can_cross(side, s):
+                rejected[side] = near            # 경계를 못 봤고 차로 번호·반대쪽 실선으로도 그쪽 차로를 확인 못 함
+                continue
+            if abs(side) == 2:
+                if blocked_gap < self.two_lane_gap:
+                    rejected[side] = f'x2_near {blocked_gap:.2f}'
+                    continue
+                if not self.can_cross(side, s):
+                    rejected[side] = 'not_edge'
+                    continue
+            if self._beside(obs, pts, side):
+                rejected[side] = 'beside'
+                continue
+            gaps = [g for g in (lanes[side], self.lidar_gap(pts, side, x1=self.front + 3.0)) if g is not None]
+            gap = min(gaps) if gaps else 9.0
+            # 변경 원호가 물체와 겹치면: 내 차로 박스만으로 겹치면 물리적으로 못 피함 → 뺌 (너무 가까움).
+            # 옆 차로 물체 때문에 겹치면 빼지 않고 순위만 낮춤 (다른 쪽이 없으면 그래도 간다: bag 143209 change_path 정지)
+            sweep_clear = not path_blocked(self.sweeps[side], self._bounds(obs), pts, self.min_points)
+            if not sweep_clear:
+                if path_blocked(self.sweeps[side], own, EMPTY_PTS, self.min_points):
+                    rejected[side] = f'too_close {blocked_gap:.2f}'
+                    continue
+                self.info.setdefault('demoted', {})[side] = 'change_path'
+            ranked.append((sweep_clear, near == DASHED, gap, order, side))
+        if ranked:
+            top = max(r[:2] for r in ranked)                  # 원호 빔 → 점선 확인 순으로 가장 나은 무리
+            group = [r for r in ranked if r[:2] == top]
+            far = max(r[2] for r in group)
+            # 박스가 가장 먼(0.1 m 안) 쪽들 중 덜 옮기는 쪽, 같으면 갈림길·prefer 쪽
+            return min((r for r in group if r[2] >= far - 0.1), key=lambda r: (abs(r[4]), r[3]))[4]
+        return self._fallback(s, obs, pts, prefer) if self.never_stop else None
 
     def _target_lane_box(self, side, clear, pts, start=None):
         """옮겨 갈 차로(side)에, 변경이 끝나는 곳 + clear 안에 박스(지도)나 LiDAR 점(min_points 개)이 있는지.
@@ -668,6 +716,19 @@ class ObjAvoid:
 
     def _straight(self):
         return self.lane_bend is not None and self.lane_bend < self.center_max_bend
+
+    def _boxes_behind_us(self, obs):
+        """가운데로 옮기는 중 앞에 보이는 카메라 박스가 모두 떠나온 쪽(원래 차로 쪽)에 있으면 True.
+        그 박스는 원래 차로의 장애물이라 돌아가면 그 앞으로 들어간다 → 변경을 계속해야 한다.
+        (12-08 bag 143424 42.3 초: 커브 끝에서 가운데로 옮기는 중 1차로 박스가 왼쪽 0.34~0.81 m 에 보였는데,
+         시작 자세 기준으로는 2차로 띠에 걸려 center_abort → 1차로 박스 앞 0.9 m 로 돌아가 4 초 기어감·정지)"""
+        if not len(obs):
+            return False
+        ahead = obs[obs[:, 1] > 0.0]
+        if not len(ahead):
+            return False
+        yc = 0.5 * (ahead[:, 2] + ahead[:, 3])
+        return bool(np.all(yc * _sign(self.change_side) < 0.0))
 
     def _center_change(self, s, obs, pts, now, center):
         """가장자리 차로(1·3)면 가운데로 한 칸. 직선이고, 옮길 길과 가운데 차로 앞이 비었을 때만."""
@@ -725,7 +786,7 @@ class ObjAvoid:
         self.last_change_s = s
         self.change_yaw = self.map.yaw
         self.change_xy = (self.map.x, self.map.y)
-        self.guard = self.guard_done = False
+        self.guard = self.guard_done = self.guard_edge = False
         meas = getattr(self, 'lane_meas', None)
         sign = _sign(side)
         if meas is not None:
@@ -767,40 +828,56 @@ class ObjAvoid:
         return q_odo, a_odo, 'odometry'
 
     def _cancel_change(self, s):
-        """변경 취소 → ACTIVE 에서 다시 고름 (차선 노드는 지금 차로를 다시 잡음)."""
+        """변경 취소 → ACTIVE 에서 바로 다시 고름. 차선 추적은 초기화하지 않는다 (12-08 2-A: 초기화하면 다시 잡을 때까지
+        멈춰 섰음 — bag 133212 3.9 s·3.4 s, 141020 6 s). 대신 지금 자세로 몇 차로 건넜는지 보고 차선 노드 목표를
+        지금 있는 차로로 되돌린다. 반환 (속도, 차선 노드에 보낼 상대 변경)."""
         self.state = self.ACTIVE
         self.reason = 'change_cancel'
         self.retry = True
         self.path_block_since = None
-        # 첫 원호도 못 마쳤으면 아직 원래 차로. 넘었으면 옮겨 간 차로
-        if self.lane_idx is not None and s - self.last_change_s < self.change_arc:
-            self.lane_idx = int(np.clip(self.lane_idx + self.change_side, 1, 3))
+        sign, n = _sign(self.change_side), abs(self.change_side)
+        q, _, _ = self._change_pose()                       # 목표 차로 중앙 기준 (변경 방향 +)
+        crossed = int(np.clip(round((q + n * self.w) / self.w), 0, n))
+        back = -sign * (n - crossed)
+        if self.lane_idx is not None:
+            self.lane_idx = int(np.clip(self.lane_idx - back, 1, 3))
         self.idx_cand = None
         self.left.reset()
         self.right.reset()
-        self.info['cancel_change'] = True
-        return 0.0, 0
+        self.info['cancel_change'] = back
+        return 0.0, back
 
-    def _edge_guard(self, first_arc):
-        """변경 원호 중 목표 차로 밖으로 나갈 것 같으면 반대 조향. 반환: 강제 조향 방향 (+1 왼쪽 / -1 오른쪽) 또는 None.
-        지금 반대로 최대 조향(반경 R)하면 방향이 차선과 나란해질 때까지 옆으로 R(1 - cos a) 더 감.
-        q + R(1 - cos a) 가 (차로 폭/2 - edge_margin) 를 넘으면 지금 꺾어야 함. 나란해지면(a ≤ 0.05) 원호 끝 →
-        차선 노드 조향으로 정렬 (12-08 bag 133212: 이미 오른쪽으로 10° 틀어진 채 변경 시작 → 62° 까지 꺾여
-        3차선 오른쪽 노란 실선 밖으로 나감. 거리로 센 첫 원호가 끝날 때까지 왼쪽으로 안 꺾었음)"""
+    def _change_steer(self):
+        """차선 변경 중 조향 (12-08 2-A): 원호 거리 대신 목표 차로 기준 자세 (q, a) 로 정한다.
+        반환: +1 = 변경 방향으로 최대 조향, -1 = 반대로, 0 = 직진(조향 0), None = 차선 노드 조향 (변경 마무리).
+        - 회피·가운데: 변경 방향으로 꺾다가, 지금 반대로 최대 조향하면 목표 차로 중앙(q=0)에 나란히 설 수 있는 순간
+          (q + R(1 - cos a) ≥ 0) 반대 조향. 나란해지면(a ≤ 0.05) 차선 노드 조향으로 정렬 → 횡오차가 settle 되면 끝.
+          예전엔 원호 두 개를 주행 거리로 재서 끊어 차로 중앙에 오기 전에 조향이 바뀌었다 (bag 143424).
+        - 갈림길(fork): S 자 없이 한 방향. fork_max_heading 까지 꺾고 그다음은 직진 유지, 목표 차로 근처(q ≥ -0.15)에
+          오면 차선 노드 조향 (bag 143424 77~78 초: 횡오차 +0.5 인데 두 번째 원호가 반대로 꺾어 B 로 감).
+        - 둘 다: 목표 차로 밖(노란 실선)으로 나갈 것 같으면(q + R(1 - cos a) ≥ 차로 폭/2 - edge_margin) 반대 조향 + 감속
+          (12-08 bag 133212: 10° 틀어진 채 변경 시작 → 62° 까지 꺾여 노란 실선 밖으로)."""
         if self.guard_done:
             return None
         q, a, src = self._change_pose()
         self.info['edge'] = (round(q, 2), round(a, 2), src)
-        limit = 0.5 * self.w - self.edge_margin
-        if not self.guard:
-            if q + (self.body[0] * (1 - math.cos(a)) if a > 0 else 0.0) < limit:
-                return None
-            self.guard = True
+        reach = q + (self.body[0] * (1 - math.cos(a)) if a > 0 else 0.0)
+        if not self.guard and reach >= 0.5 * self.w - self.edge_margin:
+            self.guard = self.guard_edge = True
             self.info['edge_guard'] = True
+        if not self.guard:
+            if self.change_kind == 'fork':
+                if q >= -0.15:
+                    self.guard_done = True
+                    return None
+                return 1 if a < self.fork_max_heading else 0
+            if reach < 0.0 and a < self.change_max_heading:
+                return 1
+            self.guard = True             # 착지 시점: 반대 조향 시작
         if a <= 0.05:
-            self.guard_done = True       # 나란해짐 → 원호 끝, 차선 조향으로
+            self.guard_done = True       # 나란해짐 → 차선 조향으로
             return None
-        return -_sign(self.change_side)
+        return -1
 
     def _fork_change(self, s, obs, pts, now):
         """갈림길 방향 바깥 차선으로. 반환: -1/0/+1."""
@@ -809,7 +886,7 @@ class ObjAvoid:
             return 0
         if self.can_cross(side, s) and not self.change_blocker(obs, pts, side):
             state = self.state
-            self._request(s, side, now)
+            self._request(s, side, now, kind='fork')
             if state == self.IDLE:
                 self.state = self.IDLE   # 장애물 회피가 아닌 갈림길 이동은 활성화하지 않음
             self.reason = 'fork'
@@ -907,11 +984,10 @@ class ObjAvoid:
                 self.settled += 1
             else:
                 self.settled = 0
-            if self.settled >= self.settle_frames and (s - self.last_change_s >= 2 * self.change_arc or
-                                                        self.guard_done):
+            if self.settled >= self.settle_frames and self.guard_done:
                 self.state = self.ACTIVE
                 self.reason = 'change_done'
-            elif s - self.last_change_s >= 2 * self.change_arc and blocked_gap is not None:
+            elif (self.guard_done or s - self.last_change_s >= 2 * self.change_arc) and blocked_gap is not None:
                 # 원호는 다 돌았는데 차선 정렬 전에 지금 차로 앞에 박스 → 변경을 마친 것으로 보고 다시 판단(피하기·정지)
                 self.state = self.ACTIVE
                 self.reason = 'change_done_blocked'
@@ -952,6 +1028,7 @@ class ObjAvoid:
         if self.state == self.CHANGING:
             progress = max(0.0, s - self.last_change_s)
             if self.change_kind == 'center' and progress < self.change_arc and \
+                    not self._boxes_behind_us(obs) and \
                     self._target_lane_box(self.change_side, self.center_clear, pts,
                                           (*self.change_xy, self.change_yaw)):
                 # 가운데로 가는 중 가운데 차로 앞에 박스가 새로 보임 (카메라 2 m 밖이라 시작 때는 안 보였음).
@@ -1011,15 +1088,13 @@ class ObjAvoid:
                         # 더 앞(옮겨 갈 차로 앞쪽) 박스: 서지 않고 변경을 마친 뒤 다시 고른다
                         self.reason = 'change_continue'
                         self.info['far_blocked'] = True
-                direction = _sign(self.change_side) * (1 if progress < self.change_arc else -1)
-                forced = self._edge_guard(progress < self.change_arc)
-                if self.guard_done:
-                    direction = 0                      # 나란해짐 → 차선 노드 조향으로 정렬
-                elif forced is not None:
-                    direction = forced
+
+        if self.state == self.CHANGING:
+            mode = self._change_steer()
+            if mode is not None:
+                self.planned_steer = mode * _sign(self.change_side) * self.arc_steer
+                if self.guard_edge and mode < 0:
                     self.reason = 'edge_guard'
-                if direction:
-                    self.planned_steer = direction * self.arc_steer
         # 차선 변경 중에는 차가 장애물에서 비켜 가는 중이라 정지 거리의 절반까지 허용 (멈춰 버리는 것 방지)
         limit = self.stop_gap * (0.5 if self.state == self.CHANGING else 1.0)
         if (danger and not scan_fresh) or (lidar_front is not None and lidar_front < limit):
@@ -1034,6 +1109,6 @@ class ObjAvoid:
             self.info['creep'] = self.reason == 'no_path' and not no_path_stop
             return (0.0 if self.retry or no_path_stop or blocked_gap < self.stop_gap
                     else min(v_lane, self.avoid_speed * 0.5)), change
-        if self.state == self.CHANGING and self.guard and not self.guard_done:
-            return min(v_lane, self.avoid_speed * 0.6), change   # 반대 조향 중 감속 (옆으로 덜 감)
+        if self.state == self.CHANGING and self.guard_edge and not self.guard_done:
+            return min(v_lane, self.avoid_speed * 0.6), change   # 가장자리 보호로 반대 조향 중 감속 (옆으로 덜 감)
         return min(v_lane, self.avoid_speed), change

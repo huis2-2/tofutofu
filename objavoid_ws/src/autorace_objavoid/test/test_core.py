@@ -50,7 +50,8 @@ def test_change_completes_when_lateral_settles():
         if oa.state == oa.ACTIVE:
             break
     assert oa.state == oa.ACTIVE and oa.reason == 'change_done'
-    assert abs(oa.map.y - oa.w) < 0.02 and abs(oa.map.yaw) < 0.03
+    # 반대 조향은 나란해지면(a ≤ 0.05) 끝나고 차선 노드 조향으로 넘김 (2-A)
+    assert abs(oa.map.y - oa.w) < 0.02 and abs(oa.map.yaw) < 0.06
 
 
 def test_change_continues_until_lane_settles():
@@ -199,7 +200,8 @@ def test_checks_swept_body_before_choosing_side():
     oa = ObjAvoid()
     # 차로별 검사 범위 사이(y=0.20~0.30)에만 걸치는 장애물
     _, change = run(oa, 0, cam((1.25, 0), (0.55, 0.25, 0.05)), course_known=True)
-    assert change == -1 and oa.info['rejected'][1] == 'change_path'
+    # 1-C: 옆 차로 물체로 원호가 겹치는 쪽은 빼지 않고 순위만 낮춤 → 빈 쪽(오른쪽)
+    assert change == -1 and oa.info['demoted'][1] == 'change_path'
     oa = ObjAvoid()
     # 앞 박스가 너무 가까우면 어느 쪽으로 꺾어도 차체가 닿는다.
     assert run(oa, 0, cam((0.8, 0)), course_known=True) == (0.0, 0)
@@ -225,7 +227,8 @@ def test_blocked_arc_replans_after_one_second():
         return oa.step(0.1, pts, True, True, 1, cam_obs=cam(), lat=0.4, now=now, **kw)
     hazard = box(0.36, 0)
     assert tick(10.1, hazard) == (0.0, 0)
-    assert tick(11.2, hazard) == (0.0, 0) and oa.info['cancel_change']
+    # 취소해도 차선 추적은 초기화하지 않고, 아직 원래 차로라 차선 노드 목표만 되돌림 (2-A)
+    assert tick(11.2, hazard) == (0.0, -1) and oa.info['cancel_change'] == -1
     assert tick(11.3, hazard) == (0.0, 0) and 'rejected' in oa.info
     assert tick(11.4, EMPTY, scan_fresh=False) == (0.0, 0)
     # 새 스캔: 정면은 열렸고 이전에 요청한 왼쪽 차로가 막혔다.
@@ -250,8 +253,7 @@ def test_two_lane_change_when_next_lane_occupied_from_edge_lane():
     oa = _three_lane()
     # 왼쪽 = 노란 실선(가장자리), 앞 박스 + 바로 오른쪽 차로 조금 더 앞 박스 → 오른쪽 두 칸
     v, change = run(oa, 0.0, cam((1.3, 0.0), (1.7, -0.62)), left=False, right=True, course_known=True)
-    assert change == -2 and v > 0
-    assert oa.info['rejected'].get(-1) == 'occupied'     # 바로 옆 차로 박스는 변경 끝 지점에 너무 가까움
+    assert change == -2 and v > 0                     # 바로 옆 차로 박스보다 비어 있는 3차로가 멀다 (1-C 순위)
     assert oa.info['lane_obs']['-1'] is not None and oa.info['lane_obs']['-2'] is None
 
 
@@ -261,7 +263,7 @@ def test_no_two_lane_change_from_middle_lane():
     v, change = run(oa, 0.0, cam((1.3, 0.0), (1.7, -0.62), (1.7, 0.62)), left=True, right=True,
                     course_known=True)
     assert abs(change) != 2 and abs(oa.change_side) != 2
-    assert change == 0 or oa.info.get('fallback')    # 한 칸은 비상 후보로만 (멈추지 않게)
+    assert change == 1                                # 1-C: 옆 차로 박스가 내 차로 것보다 멀면 서지 않고 한 칸 (prefer 왼쪽)
 
 
 def test_blocked_one_lane_change_upgrades_to_two_lanes():
@@ -357,9 +359,10 @@ def test_no_path_creeps_until_side_box_passes_then_two_lane_change():
     assert change == -2
 
 
-def test_no_path_without_creep_stops_for_good():
+def test_staggered_boxes_change_without_creep():
+    # 1-C: 예전엔 creep 을 끄면 끝까지 no_path 정지. 이제 옆 박스가 지나가면 서지 않고 두 칸 변경
     change, stopped = _drive_staggered(creep_gap=0.0)
-    assert change == 0 and stopped > 60
+    assert change == -2 and stopped < 60
 
 
 # ----- 가운데 차로 기본 / 방향 규칙 / 변경 중 정지 (12-07 bag 141204·142915) -----
@@ -544,14 +547,14 @@ def test_edge_guard_keeps_change_inside_target_lane():
     # 12-08 bag 133212: 오른쪽으로 0.2 rad 틀어진 채 오른쪽 변경 → 예전엔 노란 실선 밖으로
     oa = _known_lane(2, prefer=-1)
     worst = _drive_change_from_yaw(oa, -0.2)
-    assert oa.guard
     assert worst > -(oa.w / 2) + 0.03          # 뒷바퀴 축이 목표 차로 안
     for psi0 in (-0.35, -0.45):                # 더 틀어져도 차로 안
         oa = _known_lane(2, prefer=-1)
         assert _drive_change_from_yaw(oa, psi0) > -(oa.w / 2) + 0.03
-        off = _known_lane(2, prefer=-1)
-        off.edge_margin = -10.0                # 보호 끔 → 차로 밖으로 나감 (이 시험이 의미 있는지 확인)
-        assert _drive_change_from_yaw(off, psi0) < -(off.w / 2)
+    # 2-A 이후로는 자세로 착지 시점을 정해서(q + R(1 - cos a) ≥ 0) 가장자리 보호 없이도 중앙을 넘지 않는다
+    off = _known_lane(2, prefer=-1)
+    off.edge_margin = -10.0
+    assert _drive_change_from_yaw(off, -0.45) > -(off.w / 2) + 0.03
 
 
 def test_edge_guard_uses_odometry_when_lane_lost():
@@ -563,4 +566,4 @@ def test_edge_guard_uses_odometry_when_lane_lost():
 def test_edge_guard_quiet_when_aligned():
     oa = _known_lane(2, prefer=-1)
     _drive_change_from_yaw(oa, 0.0)
-    assert not oa.guard
+    assert not oa.guard_edge                   # 착지 반대 조향만, 가장자리 보호(감속)는 안 걸림

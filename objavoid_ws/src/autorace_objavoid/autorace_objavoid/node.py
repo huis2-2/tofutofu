@@ -85,6 +85,9 @@ class ObjAvoidNode(Node):
             lane_clear=float(d('lane_clear', 0.5).value),
             edge_margin=float(d('edge_margin', 0.15).value),
             lat_x_ref=float(d('lat_x_ref', 0.55).value),
+            two_lane_gap=float(d('two_lane_gap', 1.0).value),
+            fork_max_heading=float(d('fork_max_heading', 0.5).value),
+            change_max_heading=float(d('change_max_heading', 0.8).value),
             wheelbase=wheelbase,
             lidar_fallback=bool(d('lidar_fallback', True).value),
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
@@ -93,6 +96,9 @@ class ObjAvoidNode(Node):
         self.stages = [int(x) for x in d('stages', [6, 7]).value]
         self.watch_speed = float(d('watch_speed', 0.4).value)   # 회피 전 내 구간 주행 상한 (장애물 찾는 중)
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
+        # 이 구간에서는 LiDAR 를 안 씀 (카메라 박스만): 갈림길 섬·표지판 기둥을 장애물로 봐서 섰음
+        # (12-08 3-B: bag 130929 58~90 초 no_path, 134415 50~67 초 lidar_safety)
+        self.lidar_ignore_stages = [int(x) for x in d('lidar_ignore_stages', [7]).value]
         self.known_stages = [int(x) for x in d('course_known_stages', [6]).value]
         self.center_stages = [int(x) for x in d('center_stages', [6]).value]   # 가운데 차로 기본 구간 ([] = 끔)
         self.dashed_threshold = float(d('dashed_threshold', 0.3).value)
@@ -239,8 +245,8 @@ class ObjAvoidNode(Node):
                 if self.core.fork_side != side:
                     self.get_logger().info(f'갈림길 확정 {"A(왼쪽)" if side > 0 else "B(오른쪽)"} ({best_h:.0f} px)')
                 self.core.on_fork(side, self.s)
-                if best_h >= 30:
-                    self.fork_locked = True
+                # 한 번 확정하면 바꾸지 않음 (12-08 3-C: bag 134415 42~44 초 A/B 가 번갈아 깜빡여 46~49 초 이탈)
+                self.fork_locked = True
 
     def on_scan(self, msg):
         self.pts = scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar)
@@ -252,7 +258,7 @@ class ObjAvoidNode(Node):
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
         scan_fresh = now - self.pts_t < 0.2
-        pts = self.pts if scan_fresh else np.zeros((0, 2))
+        pts = self.pts if scan_fresh and self.stage not in self.lidar_ignore_stages else np.zeros((0, 2))
         if self.ground is None:
             cam = None
         else:
@@ -267,12 +273,7 @@ class ObjAvoidNode(Node):
             left_tracked=self.left_tracked, right_tracked=self.right_tracked, now=now,
             scan_fresh=scan_fresh, center=self.stage in self.center_stages,
             lane_path=self.path if now - self.path_t < self.lane_timeout and len(self.path) else None)
-        if self.core.info.get('cancel_change'):
-            self.lat = self.heading = None
-            self.awaiting_lane = True
-            self.left_tracked = self.right_tracked = False
-            self.change_pub.publish(Int8(data=0))   # 현재 차로를 다시 획득한 뒤 상대 이동 재시도
-        elif change:
+        if change:
             self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"} {abs(change)}칸 ({self.core.reason})')
             self.change_pub.publish(Int8(data=change))
         active = v is not None

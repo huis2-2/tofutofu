@@ -55,6 +55,11 @@ class SpeedParams:
     stop_speed: float = 0.02     # 목표가 이보다 작으면 정지
     open_loop: bool = False      # 엔코더 없을 때 피드포워드만
     min_forward_us: float = 0.0  # 0이면 중립을 전진 PWM 하한으로 사용
+    # 멈춤 방지 킥: 목표는 kick_speed 보다 큰데 측정 속도가 그보다 느리면(사실상 정지) 최소 kick_us.
+    # 1745 µs 아래로는 굴러가던 차도 서고, 정지에서는 1765 µs 는 돼야 출발 → 0.3 m/s 명령(≈1741)으로는
+    # 선 채 적분이 찰 때까지 1 초 넘게 멈춤 (12-08 bag 162209 42.7 초 코너 앞, 47.4 초 서행). 0 = 끔
+    kick_us: float = 0.0
+    kick_speed: float = 0.08
 
 
 class SpeedPID:
@@ -76,6 +81,10 @@ class SpeedPID:
         # 크기만 보면 실제 속도와 같다 → 음수 속도를 보고 ESC 를 최대로 올리는 폭주 방지
         measured = abs(measured)
         prev_target = self.target
+        if prev_target - target >= p.decel_step:
+            # 목표가 크게 떨어지면 가속 때 쌓인 적분을 비움. 상한(max_forward_us)에 붙어 가속하는 동안 적분이
+            # i_limit 까지 차서 서행 선을 지나도 1770~1800 µs 를 2 초 동안 유지했음 (12-08 bag 162209 35 초)
+            self.i = min(self.i, 0.0)
         if target > self.target:
             target = min(target, self.target + p.accel * dt)
         self.target = target
@@ -109,6 +118,12 @@ class SpeedPID:
             return p.neutral_us - depth
         d = (err - self.prev_err) / dt if dt > 0 else 0.0
         self.prev_err = err
-        self.i = max(-p.i_limit, min(p.i_limit, self.i + p.ki * err * dt))
+        i_new = max(-p.i_limit, min(p.i_limit, self.i + p.ki * err * dt))
+        us = ff + p.kp * err + i_new + p.kd * d
+        # 적분 와인드업 방지: 출력이 상한·하한에 붙은 채 그쪽으로 더 미는 적분은 쌓지 않음
+        if not ((us > p.max_forward_us and err > 0) or (us < forward_floor and err < 0)):
+            self.i = i_new
         us = ff + p.kp * err + self.i + p.kd * d
+        if p.kick_us > 0 and target > p.kick_speed and measured < p.kick_speed:
+            us = max(us, p.kick_us)
         return min(p.max_forward_us, max(forward_floor, us))
