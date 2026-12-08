@@ -519,3 +519,16 @@ def test_head_floor_steers_right_when_only_inner_line_points_right():
     assert on <= -0.15 + 1e-9 and off > -0.1                    # 1.0 × (0.25 − 0.10) = 0.15 오른쪽
     both = LaneController(p).step(0.0, 0.033, True, path, -0.25, 1.2, lat=0.0, only_line=0)[2]['want']
     assert both > -0.1                                          # 두 선이 다 보이면 안 씀
+
+
+def test_lost_creep_goes_straight_then_stops():
+    # 12-08 bag 174810 87 초: 놓치고 찾기도 끝난 뒤 서 있으면 1 m 앞 선을 영영 못 잡음 → 직진 재탐색
+    from autorace_lane.control_core import ControlParams, LaneController
+    p = ControlParams(lost_creep_dist=1.0, lost_creep_speed=0.3, lost_hold_sec=0.4, lost_search_dist=0.0)
+    c = LaneController(p)
+    v, st, info = c.step(1.0, 0.033, False, None, 0.0, 0.3, odo=5.0)
+    assert info.get('lost_creep') and v > 0
+    v, st, info = c.step(2.0, 0.033, False, None, 0.0, 0.3, odo=6.1)
+    assert v == 0.0                                              # 1 m 가도 못 찾으면 정지
+    off = LaneController(p).step(1.0, 0.033, False, None, 0.0, 0.3, odo=5.0, creep=False)[0]
+    assert off == 0.0                                            # 구간 밖이면 예전처럼

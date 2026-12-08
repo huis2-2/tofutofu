@@ -79,6 +79,9 @@ class ControlParams:
     lost_search_dist: float = 0.0  # m. 놓친 뒤 이 거리까지만 찾고 그래도 없으면 정지. 0 = 끔
     lost_search_speed: float = 0.3  # m/s
     lost_search_curve_sec: float = 1.0  # s. 놓치기 전 이 시간 안에 커브가 보였어야 그쪽으로 찾음
+    lost_creep_dist: float = 0.0   # m. 놓치고 찾기·유지까지 끝나도 못 찾으면 서지 않고 조향 0 으로 이 거리까지 천천히 직진하며
+                                   #   다시 찾기 (선이 1 m 앞에만 보이면 서 있어서는 영영 못 잡음). 0 = 끔
+    lost_creep_speed: float = 0.3  # m/s
     lost_search_heading: float = 0.26  # rad. 마지막 경로 방향이 커브 반대로 이보다 크면 찾지 않음 (엉뚱한 방향 방지)
     # 차선 신뢰: 차선을 다시 잡은 직후나 차선 위치가 갑자기 바뀌면 (엉뚱한 선을 잡았을 수 있음)
     # trust_frames 동안 연속으로 안정될 때까지 trust_speed 이하로 (그 사이 추정이 바로잡힐 시간)
@@ -316,14 +319,16 @@ class LaneController:
         self.prev_valid, self.prev_lat, self.prev_heading = True, lat, heading
         return self.stable >= p.trust_frames
 
-    def step(self, *args, free_lr=False, head_floor=True, **kw):
+    def step(self, *args, free_lr=False, head_floor=True, creep=True, **kw):
         """free_lr: 왼쪽 조향이 정상인 미션 구간(갈림길 등)이면 True → 우커브 전용 처리
         (curve_right_only, curv_block_counter) 를 끈다. 12-07 bag 134403: 갈림길 B 경로 왼쪽 굽이에서
         PP 가 왼쪽 +0.2~+0.87 을 원했는데 0 으로 묶여 직진 → 경로 밖으로 0.55 m."""
-        if not free_lr and head_floor:
+        if not free_lr and head_floor and creep:
             return self._step(*args, **kw)
         base = self.p
         ch = {} if head_floor else {'head_floor_gain': 0.0}   # head_floor_stages 밖이면 heading 바닥 조향 끔
+        if not creep:
+            ch['lost_creep_dist'] = 0.0                      # lost_creep_stages 밖이면 직진 재탐색 끔
         if free_lr:
             ch.update(curve_right_only=0.0, curv_block_counter=0.0)
         self.p = replace(base, **ch)
@@ -362,6 +367,7 @@ class LaneController:
                 self.curve_sign, self.curve_t = (1 if kc_now > 0 else -1), t
             self.last_heading = heading
             self.search_odo, self.search_done, self.search_dir = None, False, 0
+            self.creep_odo = None
             if p.lat_ki > 0 and lat is not None:
                 if p.lat_i_curve_reset > 0 and kc_now != 0.0 and self.lat_i * kc_now < 0:
                     # 커브가 보이는데 적분이 반대쪽 → 비움. 긴 직선에서 쌓인 왼쪽 +3.4° 가 우커브 진입 조향을
@@ -438,6 +444,14 @@ class LaneController:
             self.prev_valid = False
             self.lat_i = 0.0
             v = min(self.speed_cmd, p.lost_speed)
+        elif self._lost_creep(odo):
+            # 12-08 bag 174810 87 초: 갈림길 코너 뒤 선이 1 m 앞에만 남아 차선을 놓침 → 찾기 끝나고 28 초 정지.
+            # 조향 0 으로 천천히 직진하면 선이 가까워져 다시 잡힘
+            self.prev_valid = False
+            self.lat_i = 0.0
+            self.steer += p.steer_filter * (0.0 - self.steer)
+            v = p.lost_creep_speed
+            info = {'lost_creep': True}
         else:
             self.prev_valid = False
             self.lat_i = 0.0
@@ -451,6 +465,15 @@ class LaneController:
             dmax = p.steer_rate_max * dt
             self.steer = float(np.clip(self.steer, steer_prev - dmax, steer_prev + dmax))
         return v, self.steer, info
+
+    def _lost_creep(self, odo):
+        """찾기·유지가 끝나도 못 찾았을 때 lost_creep_dist 까지 직진 재탐색할지 (놓칠 때마다 한 번)."""
+        p = self.p
+        if p.lost_creep_dist <= 0 or odo is None:
+            return False
+        if getattr(self, 'creep_odo', None) is None:
+            self.creep_odo = odo
+        return abs(odo - self.creep_odo) < p.lost_creep_dist
 
     def _lost_search(self, t, odo):
         """차선을 놓친 이번 프레임에 다시 찾기를 할지. 놓친 순간 방향을 정하고 lost_search_dist 까지만."""
