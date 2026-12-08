@@ -567,3 +567,54 @@ def test_edge_guard_quiet_when_aligned():
     oa = _known_lane(2, prefer=-1)
     _drive_change_from_yaw(oa, 0.0)
     assert not oa.guard_edge                   # 착지 반대 조향만, 가장자리 보호(감속)는 안 걸림
+
+
+def test_no_center_again_right_after_center_abort():
+    # 12-08 bag 143209 67~72 초: center → center_abort 를 2 초 간격으로 3 번 반복
+    oa = _three_lane()
+    s, _, change = _enter_left_edge(oa)
+    s += 0.05
+    v, change = oa.step(s, box(1.9, -0.62), False, True, 1.0, cam_obs=cam(), course_known=True, lat=0.3,
+                        right_tracked=False, lane_path=STRAIGHT, center=True, now=s)
+    assert oa.reason == 'center_abort'
+    for s2 in np.arange(s + 0.05, s + oa.center_block_dist - 0.1, 0.05):
+        v, change = oa.step(s2, EMPTY, False, True, 1.0, cam_obs=cam(), course_known=True, lat=0.0,
+                            right_tracked=False, lane_path=STRAIGHT, center=True, now=s2)
+        assert change == 0 and oa.reason != 'center'
+
+
+def test_stopped_no_path_resets_memory_and_clears_removed_box():
+    # 양쪽 실선 = 갈 곳 없음 → 정지. 3 초 서 있으면 기억·경계 초기화, 박스가 치워지면 1.5 초 뒤 기억 삭제 후 출발
+    oa = ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12, turn_radius=0.72,
+                  obstacle_map=ObstacleMap(0.26, box_depth=0.2), prefer=1)
+    t = 0.0
+    for i in range(10):
+        v, change = oa.step(0.0, EMPTY, False, False, 1.0, cam_obs=cam((0.8, 0.0)), course_known=True,
+                            lat=0.0, now=t)
+        t += 0.1
+    assert oa.reason == 'no_path' and v == 0.0
+    seen = set()
+    for i in range(40):
+        v, change = oa.step(0.0, EMPTY, False, False, 1.0, cam_obs=cam((0.8, 0.0)), course_known=True,
+                            lat=0.0, now=t)
+        seen.add(oa.reason)
+        t += 0.1
+    assert 'no_path_reset' in seen and v == 0.0     # 진짜 박스는 다시 보여 계속 정지
+    for i in range(25):                              # 박스 치움
+        v, change = oa.step(0.0, EMPTY, False, False, 1.0, cam_obs=cam(), course_known=True, lat=0.0, now=t)
+        t += 0.1
+    assert v is not None and v > 0
+
+
+def test_edge_guard_hands_back_to_lane_after_max_distance():
+    # 12-08 bag 143424 51~72 초: 커브에서 차선 대비 각도가 0.05 아래로 안 내려가 반대 조향·저속으로 20 초
+    oa = _three_lane()
+    oa.state = oa.CHANGING
+    oa.change_kind = 'avoid'
+    oa.guard = oa.guard_edge = True
+    oa.guard_done = False
+    oa._change_pose = lambda: (0.0, 0.3, 'test')     # 계속 0.3 rad 틀어진 것으로 나옴
+    oa.last_s = 1.0
+    assert oa._change_steer() == -1
+    oa.last_s = 1.0 + oa.guard_max_dist + 0.05
+    assert oa._change_steer() is None and oa.guard_done

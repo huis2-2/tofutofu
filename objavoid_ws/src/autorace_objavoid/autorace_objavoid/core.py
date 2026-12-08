@@ -376,6 +376,15 @@ class ObjAvoid:
         self.imminent_dist = imminent_dist
         self.center_clear = center_clear
         self.lane_clear = lane_clear
+        # (12-08 남은 문제 수정)
+        self.guard_max_dist = 0.7    # m. 반대 조향(가장자리 보호·착지)을 이만큼 해도 나란해지지 않으면 차선 조향으로 넘김.
+                                     #   커브에선 차선 대비 각도가 0.05 rad 아래로 안 내려가 반대 조향·0.18 m/s 로 20 초 기어감 (bag 143424 51~72 초)
+        self.center_block_dist = 2.0 # m. center_abort 뒤 이만큼 갈 때까지 가운데로 다시 안 감 (bag 143209 67~72 초 3 번 왕복)
+        self.center_block_until = -1e9
+        self.stale_clear_sec = 1.5   # 서 있을 때 카메라에 장애물이 이만큼 안 보이면 기억 지움
+        self.stuck_reset_sec = 3.0   # no_path 로 이만큼 서 있으면 기억·경계를 지우고 다시 봄 (bag 130929 0.26 m 앞 6.7 초 정지)
+        self.stuck_since = None
+        self.cam_seen_t = None
         self.two_lane_gap = two_lane_gap          # 두 칸 변경은 앞 박스가 이 거리(m) 이상일 때만
         self.fork_max_heading = fork_max_heading  # 갈림길 이동: 차선 대비 이 각도(rad)까지만 꺾고 그다음은 직진 유지
         self.change_max_heading = change_max_heading  # 변경 중 이 각도(rad)를 넘으면 반대 조향 시작 (자세 추정 실패 대비)
@@ -736,6 +745,8 @@ class ObjAvoid:
             return 0
         if s - self.last_change_s <= self.change_cooldown or not self._straight():
             return 0
+        if s < self.center_block_until:
+            return 0                     # 방금 가운데 차로 앞 박스 때문에 돌아왔음
         side = -1 if self.lane_idx == 1 else 1
         if self._reject(side, s, obs, pts) or self._target_lane_box(side, self.center_clear, pts):
             return 0
@@ -787,6 +798,7 @@ class ObjAvoid:
         self.change_yaw = self.map.yaw
         self.change_xy = (self.map.x, self.map.y)
         self.guard = self.guard_done = self.guard_edge = False
+        self.guard_s = None
         meas = getattr(self, 'lane_meas', None)
         sign = _sign(side)
         if meas is not None:
@@ -859,6 +871,13 @@ class ObjAvoid:
           (12-08 bag 133212: 10° 틀어진 채 변경 시작 → 62° 까지 꺾여 노란 실선 밖으로)."""
         if self.guard_done:
             return None
+        if self.guard and self.last_s is not None:
+            if getattr(self, 'guard_s', None) is None:
+                self.guard_s = self.last_s
+            elif self.last_s - self.guard_s > self.guard_max_dist:
+                self.guard_done = True       # 반대 조향을 충분히 했음 → 차선 조향으로 (커브에서 각도 기준이 안 맞음)
+                self.info['guard_timeout'] = True
+                return None
         q, a, src = self._change_pose()
         self.info['edge'] = (round(q, 2), round(a, 2), src)
         reach = q + (self.body[0] * (1 - math.cos(a)) if a > 0 else 0.0)
@@ -940,6 +959,14 @@ class ObjAvoid:
 
         camera = self.camera = cam_obs is not None
         if camera:
+            if len(cam_obs):
+                self.cam_seen_t = now
+            elif self.reason == 'no_path' and self.cam_seen_t is not None and \
+                    now - self.cam_seen_t > self.stale_clear_sec:
+                # 서서 기다리는데 카메라에 장애물이 안 보임 = 치워졌거나 기억이 틀어짐
+                # (서 있으면 주행 거리가 안 늘어 거리로는 기억이 안 지워짐)
+                self.map.reset()
+                self.reason = 'stale_clear'
             self.map.add(refine_with_lidar(cam_obs, pts))
             obs = self.map.bounds()
         else:
@@ -1003,11 +1030,22 @@ class ObjAvoid:
                 self.reason = 'lidar_safety'
                 return 0.0, 0
             if side:
+                self.stuck_since = None
                 change = self._request(s, side, now)
                 self.reason = (f'change {"left" if side > 0 else "right"}{" x2" if abs(side) == 2 else ""}'
                                f'{" (fallback)" if self.info.get("fallback") else ""}')
             elif side is None:
                 self.reason = 'no_path'
+                # 한번 서면 입력이 그대로라 같은 판단만 반복 → 영영 정지. 일정 시간 서 있으면 장애물 기억과
+                # 경계(점선/실선) 판단을 지우고 지금 보이는 것만으로 다시 고름 (진짜 박스면 바로 다시 보임)
+                if self.stuck_since is None:
+                    self.stuck_since = now
+                elif now - self.stuck_since > self.stuck_reset_sec:
+                    self.map.reset()
+                    self.left.reset()
+                    self.right.reset()
+                    self.stuck_since = now
+                    self.reason = 'no_path_reset'
             if not change and blocked_gap is None:
                 change = self._center_change(s, obs, pts, now, center) or self._fork_change(s, obs, pts, now)
 
@@ -1039,6 +1077,7 @@ class ObjAvoid:
                     self.lane_idx = int(np.clip(self.lane_idx + side, 1, 3))
                 self.state = self.ACTIVE
                 self.reason = 'center_abort'
+                self.center_block_until = s + self.center_block_dist
                 self.last_change_s = s
                 self.last_seen_s = s
                 self.left.reset()
@@ -1104,7 +1143,7 @@ class ObjAvoid:
             # 후보가 모두 막히면 정지. 단 앞 박스가 아직 no_path_creep_gap 보다 멀면 서행으로 다가간다:
             # 차로 띠를 차선 따라 잡으면 박스를 일찍(1.6 m) 보는데, 그때는 옆 차로 박스가 아직 차 옆에 있어
             # 두 칸 변경 원호가 막힌다. 거기서 서 버리면 그 박스가 영영 안 지나가서 계속 no_path (12-07 bag 140237).
-            no_path_stop = self.reason == 'no_path' and (self.no_path_creep_gap <= 0 or
+            no_path_stop = self.reason in ('no_path', 'no_path_reset') and (self.no_path_creep_gap <= 0 or
                                                         blocked_gap < self.no_path_creep_gap)
             self.info['creep'] = self.reason == 'no_path' and not no_path_stop
             return (0.0 if self.retry or no_path_stop or blocked_gap < self.stop_gap
