@@ -31,6 +31,7 @@ class ControlParams:
                                    #   크게 반대로 꺾으려는 건 착시가 아니라 실제로 차가 커브 안쪽에 있는 것
     curv_ff_pp_tol: float = 0.02   # rad. PP 가 이보다 크게 반대 방향을 원하면 ff 를 안 씀
                                    #   (PP 가 왼쪽을 원한다 = 이미 우커브 안쪽으로 파고든 상태)
+    curv_ff_sharp_k: float = 0.0   # 1/m. 앞 곡률이 이보다 급하면(급커브) 위 PP 반대 게이트를 건너뛰고 ff 유지. 0 = 끔
     outer_far_x: float = 0.0       # m. 왼쪽(우커브 바깥) 선만 보이고 경로가 이보다 멀리서 시작하면 = 우커브 한가운데서
                                    #   바깥을 향함 → 오른쪽으로 최소 outer_far_steer. 0 = 끔 (curve_right_only 일 때만)
     outer_far_steer: float = 0.25  # rad. 그때 오른쪽 최소 조향
@@ -199,11 +200,16 @@ def curvature_floor(want, path, p: ControlParams, single=False, heading=None, on
     # 12-04 bag 173155: 우커브 안쪽 선에 붙어 돌 때 PP +5~14° (왼쪽) → ff 꺼짐 → 7 초 직진 → 선 놓치고 정지.
     # 경로 방향이 이미 커브 쪽이면 PP 가 반대를 겨누는 건 경로 앞부분이 옆으로 비켜 있어서일 뿐 → ff 유지.
     # (아침 bag 105906 처럼 경로가 커브 반대쪽을 향하다 꺾이는 곳에서는 그대로 게이트가 막음)
-    if want * k < 0 and abs(want) > p.curv_ff_pp_tol and not heading_in:
+    # 12-08 bag 164233 21.5 초·162209 41.3 초: 급커브(곡률 1.4~1.9) 직전 2차식 착시로 PP 가 왼쪽 +0.11~+0.21 →
+    # ff 꺼짐 + 반대 조향 0 묶음 → 0.6 초 조향 0 으로 늦게 꺾어 바깥으로 (162209 는 차선 놓치고 정지)
+    sharp = p.curv_ff_sharp_k > 0 and abs(k) >= p.curv_ff_sharp_k
+    if want * k < 0 and abs(want) > p.curv_ff_pp_tol and not heading_in and not sharp:
         return want, 0.0
     # 차가 이미 커브 안쪽에 있으면(경로 시작점이 커브 반대쪽) 쓰지 않는다 → PP 가 되돌리게 둔다
     y0 = float(path[0, 1])
     inside = p.curv_ff_inside_single if single else p.curv_ff_inside
+    if sharp:
+        inside = max(inside, p.curv_ff_inside_single)   # 급커브: 안쪽 판정을 넉넉히 (6 cm 로는 커브 입구에서 바로 꺼짐)
     ff = gain * math.atan(p.wheelbase * k)
     if y0 * k < 0:
         if p.curv_ff_inside_fade > 0:

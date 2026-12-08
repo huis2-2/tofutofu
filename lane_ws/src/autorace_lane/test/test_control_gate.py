@@ -488,3 +488,19 @@ def test_outer_head_floor_right_when_only_outer_line_heads_right():
     c3 = LaneController(p)
     s3 = [c3.step(i * 0.033, 0.033, True, path, -0.8, 0.6, lat=0.0, only_line=1, bias=-1)[1] for i in range(4)]
     assert s3[3] > -0.2                                        # 갈림길 bias 중엔 안 씀
+
+
+def test_sharp_curve_keeps_ff_even_if_pp_opposite():
+    # 12-08 bag 164233 21.5 초: 곡률 1.4~1.9 급커브 입구에서 PP 가 왼쪽 +0.11~+0.21 (2차식 착시), 경로 시작이
+    # 왼쪽 9 cm → ff 꺼짐(PP 게이트 + 안쪽 판정) → 0.4 초 조향 0. 급커브면 ff 유지
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, curvature_floor
+    xs = np.linspace(0.4, 1.0, 16)
+    R = 0.6
+    path = np.column_stack([xs, 0.09 - (R - np.sqrt(R * R - (xs - 0.4) ** 2))])
+    p = ControlParams(curv_ff=0.3, curv_ff_x=0.3, curv_ff_pp_tol=0.08, curv_ff_inside=0.06,
+                      curv_ff_inside_single=0.20)
+    assert curvature_floor(0.15, path, p) == (0.15, 0.0)       # 예전: 그대로 (조향 반대쪽)
+    p.curv_ff_sharp_k = 1.2
+    want, ff = curvature_floor(0.15, path, p)
+    assert ff < -0.05 and want == ff                            # 급커브: 커브 쪽으로
