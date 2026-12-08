@@ -32,6 +32,9 @@ class ControlParams:
     curv_ff_pp_tol: float = 0.02   # rad. PP 가 이보다 크게 반대 방향을 원하면 ff 를 안 씀
                                    #   (PP 가 왼쪽을 원한다 = 이미 우커브 안쪽으로 파고든 상태)
     curv_ff_sharp_k: float = 0.0   # 1/m. 앞 곡률이 이보다 급하면(급커브) 위 PP 반대 게이트를 건너뛰고 ff 유지. 0 = 끔
+    head_floor_gain: float = 0.0   # 오른쪽(안쪽) 선만 보이고 경로 방향(heading)이 오른쪽으로 head_floor_dead 보다 크면
+                                   #   최소 이만큼 × (|heading| − dead) 오른쪽 조향 (PP 는 가까운 점만 봐서 0 일 때). 0 = 끔
+    head_floor_dead: float = 0.10  # rad. 이보다 작은 heading 은 무시 (직선 흔들림)
     outer_far_x: float = 0.0       # m. 왼쪽(우커브 바깥) 선만 보이고 경로가 이보다 멀리서 시작하면 = 우커브 한가운데서
                                    #   바깥을 향함 → 오른쪽으로 최소 outer_far_steer. 0 = 끔 (curve_right_only 일 때만)
     outer_far_steer: float = 0.25  # rad. 그때 오른쪽 최소 조향
@@ -313,14 +316,17 @@ class LaneController:
         self.prev_valid, self.prev_lat, self.prev_heading = True, lat, heading
         return self.stable >= p.trust_frames
 
-    def step(self, *args, free_lr=False, **kw):
+    def step(self, *args, free_lr=False, head_floor=True, **kw):
         """free_lr: 왼쪽 조향이 정상인 미션 구간(갈림길 등)이면 True → 우커브 전용 처리
         (curve_right_only, curv_block_counter) 를 끈다. 12-07 bag 134403: 갈림길 B 경로 왼쪽 굽이에서
         PP 가 왼쪽 +0.2~+0.87 을 원했는데 0 으로 묶여 직진 → 경로 밖으로 0.55 m."""
-        if not free_lr:
+        if not free_lr and head_floor:
             return self._step(*args, **kw)
         base = self.p
-        self.p = replace(base, curve_right_only=0.0, curv_block_counter=0.0)
+        ch = {} if head_floor else {'head_floor_gain': 0.0}   # head_floor_stages 밖이면 heading 바닥 조향 끔
+        if free_lr:
+            ch.update(curve_right_only=0.0, curv_block_counter=0.0)
+        self.p = replace(base, **ch)
         try:
             return self._step(*args, **kw)
         finally:
@@ -366,6 +372,12 @@ class LaneController:
                 elif abs(pp) >= p.lat_i_steer and p.lat_i_decay > 0:
                     self.lat_i *= max(0.0, 1.0 - p.lat_i_decay * dt)
                 want += self.lat_i
+            if p.head_floor_gain > 0 and heading is not None and bias == 0 and only_line < 0 and \
+                    p.curve_right_only > 0 and heading < -p.head_floor_dead:
+                # 12-08 bag 170521 17.6~18.8 초: 3구간 끝 우커브 입구, 안쪽(오른쪽) 선만 보이고 경로 방향 −0.15~−0.31 rad 인데
+                # 경로 시작이 0.6 m 앞이라 PP 가 그 시작점만 겨눠 −0.02 → 1.3 m/s 로 1.2 초 직진 → 선이 화면 밖 → 정지
+                # 오른쪽(안쪽) 선만 보이고 경로가 오른쪽으로 꺾여 있을 때만 (우커브 입구). 갈림길(bias)·free_lr 구간 제외
+                want = min(want, -p.head_floor_gain * (-heading - p.head_floor_dead))
             far_now = (p.outer_far_x > 0 and p.curve_right_only > 0 and only_line > 0 and bias == 0
                        and float(path[0, 0]) > p.outer_far_x)
             self.far_n = self.far_n + 1 if far_now else 0

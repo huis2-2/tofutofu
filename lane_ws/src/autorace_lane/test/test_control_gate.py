@@ -504,3 +504,18 @@ def test_sharp_curve_keeps_ff_even_if_pp_opposite():
     p.curv_ff_sharp_k = 1.2
     want, ff = curvature_floor(0.15, path, p)
     assert ff < -0.05 and want == ff                            # 급커브: 커브 쪽으로
+
+
+def test_head_floor_steers_right_when_only_inner_line_points_right():
+    # 12-08 bag 170521 17.6~18.8 초: 오른쪽(안쪽) 선만, 경로 방향 −0.2 rad, 경로가 0.6 m 앞에서 시작 → PP ≈ 0 으로 직진
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    xs = np.linspace(0.6, 1.4, 12)
+    path = np.column_stack([xs, 0.05 - 0.2 * (xs - 0.6)])
+    p = ControlParams(head_floor_gain=1.0, head_floor_dead=0.10, curve_right_only=1.0)
+    on = LaneController(p).step(0.0, 0.033, True, path, -0.25, 1.2, lat=0.0, only_line=-1)[2]['want']
+    off = LaneController(p).step(0.0, 0.033, True, path, -0.25, 1.2, lat=0.0, only_line=-1,
+                                 head_floor=False)[2]['want']
+    assert on <= -0.15 + 1e-9 and off > -0.1                    # 1.0 × (0.25 − 0.10) = 0.15 오른쪽
+    both = LaneController(p).step(0.0, 0.033, True, path, -0.25, 1.2, lat=0.0, only_line=0)[2]['want']
+    assert both > -0.1                                          # 두 선이 다 보이면 안 씀

@@ -43,6 +43,8 @@ class ControllerNode(Node):
         self.input_timeout = float(self.declare_parameter('input_timeout', 0.3).value)
         self.boost_stages = [int(x) for x in self.declare_parameter('boost_stages', [3]).value]
         self.free_lr_stages = [int(x) for x in self.declare_parameter('free_lr_stages', [0]).value]
+        # head_floor_gain 을 쓰는 코스 구간 (12-08: 3번 자유 속도 끝 우커브). 빈 목록이 안 되게 [-9] = 어디서도 안 씀
+        self.head_floor_stages = [int(x) for x in self.declare_parameter('head_floor_stages', [-9]).value]
         self.stage = -1
         self.trusted = None
         self.map_hint_timeout = float(self.declare_parameter('map_hint_timeout', 0.5).value)
@@ -131,7 +133,8 @@ class ControllerNode(Node):
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
                                         heading, self.speed, boost, lat, hint, self.distance, single,
                                         only_line=only_line, bias=bias,
-                                        free_lr=self.stage in self.free_lr_stages)
+                                        free_lr=self.stage in self.free_lr_stages,
+                                        head_floor=self.stage in self.head_floor_stages)
         search = info.get('lost_search', 0)
         if search != self.search_mode:
             if search:
