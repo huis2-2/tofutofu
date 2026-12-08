@@ -45,6 +45,9 @@ class ControllerNode(Node):
         self.free_lr_stages = [int(x) for x in self.declare_parameter('free_lr_stages', [0]).value]
         # head_floor_gain 을 쓰는 코스 구간 (12-08: 3번 자유 속도 끝 우커브). 빈 목록이 안 되게 [-9] = 어디서도 안 씀
         self.head_floor_stages = [int(x) for x in self.declare_parameter('head_floor_stages', [-9]).value]
+        # 구간별 속도 상한 (12-08): stage_cap_stages 구간에서는 stage_cap_speed 이하로. 0 = 끔
+        self.stage_cap_stages = [int(x) for x in self.declare_parameter('stage_cap_stages', [-9]).value]
+        self.stage_cap_speed = float(self.declare_parameter('stage_cap_speed', 0.0).value)
         self.stage = -1
         self.trusted = None
         self.map_hint_timeout = float(self.declare_parameter('map_hint_timeout', 0.5).value)
@@ -135,6 +138,8 @@ class ControllerNode(Node):
                                         only_line=only_line, bias=bias,
                                         free_lr=self.stage in self.free_lr_stages,
                                         head_floor=self.stage in self.head_floor_stages)
+        if self.stage_cap_speed > 0 and self.stage in self.stage_cap_stages and v > self.stage_cap_speed:
+            v = self.stage_cap_speed
         search = info.get('lost_search', 0)
         if search != self.search_mode:
             if search:
