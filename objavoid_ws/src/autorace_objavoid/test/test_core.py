@@ -618,3 +618,12 @@ def test_edge_guard_hands_back_to_lane_after_max_distance():
     assert oa._change_steer() == -1
     oa.last_s = 1.0 + oa.guard_max_dist + 0.05
     assert oa._change_steer() is None and oa.guard_done
+
+
+def test_reacquire_lane_does_not_creep_into_close_box():
+    # 12-08 bag 182950 78.9~82.2 초: 변경 취소(retry) 뒤 차선을 못 잡은 채 박스가 0.3 m 앞 → 재획득 서행으로 박스에 다가감
+    oa = _three_lane()
+    oa.state = oa.ACTIVE
+    oa.retry = True
+    v, change = run(oa, 0.0, cam((0.33 + 0.3, 0.0)), left=False, right=False, course_known=True, lat=None)
+    assert v == 0.0 and oa.reason != 'reacquire_lane'

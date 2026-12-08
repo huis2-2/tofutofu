@@ -274,3 +274,19 @@ def test_start_keeps_current_steering():
     c = ConeCourse(max_steer=0.30, steer_filter=0.0, max_steer_step=0.03)
     out = c.step(0.0, np.array([[0.5, 0.3], [0.9, 0.1]]), steer_cmd=-0.35, allowed=True, course_known=True)
     assert c.active and c.steer <= -0.29
+
+
+def test_curving_single_row_is_not_split_into_two_rows():
+    # 12-08 bag 182950 127 초: 왼쪽 줄이 오른쪽으로 휘어 뒷부분이 차 오른쪽(y<0)에 옴 → 예전엔 '오른쪽 줄'로 쪼개져
+    # 중앙 경로가 콘 줄 위에 생김. 이어지는 콘이면 한 줄로 합쳐 그 오른쪽으로
+    import numpy as np
+    from autorace_cone.core import build_chains, center_path
+    row = np.array([[0.55, 0.17], [0.86, 0.09], [1.51, -0.11]])
+    left, right = build_chains(row)
+    assert len(left) == 3 and len(right) == 0
+    path = center_path(left, right, 0.25)
+    assert path[-1, 1] < -0.2                                   # 줄의 오른쪽
+    # 진짜 두 줄(옆에 나란히)은 그대로 두 줄
+    two = np.array([[0.5, 0.25], [0.9, 0.25], [0.5, -0.25], [0.9, -0.25]])
+    l2, r2 = build_chains(two)
+    assert len(l2) == 2 and len(r2) == 2

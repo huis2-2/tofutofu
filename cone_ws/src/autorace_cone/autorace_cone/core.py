@@ -202,7 +202,7 @@ class ConeMap:
 
 
 def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, sides=None,
-                 return_idx=False):
+                 return_idx=False, merge_split=True):
     """콘을 왼쪽 줄과 오른쪽 줄로 연결.
 
     sides: 콘마다 이미 고정된 줄 (+1 왼쪽, -1 오른쪽, 0 모름). 줄 잇기는 예전처럼 거리·꺾임으로 하되
@@ -259,6 +259,23 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, sides
             if j is not None:
                 chains[k].append(j)
                 free[j] = False
+    # 한 줄이 휘어 차 반대쪽으로 넘어오면 그 뒷부분이 반대 줄의 첫 콘으로 잡혀 한 줄이 둘로 쪼개진다
+    # (12-08 bag 182950 126~134 초: 왼쪽 줄이 오른쪽으로 휘어 (0.53,+0.17)→(0.78,+0.09)→(1.10,−0.11)→(1.66,−0.30)
+    #  인데 뒤 두 개가 '오른쪽 줄' → 중앙 경로가 콘 줄 위 → 콘으로 돌진). 반대 줄 첫 콘이 이 줄 진행 방향으로
+    # 이어지면(link_max·max_turn 안, 더 앞) 같은 줄로 합친다. 진짜 반대 줄은 옆(약 90°)에 있어 안 합쳐짐
+    if merge_split:
+        for a_, b_ in ((0, 1), (1, 0)):
+            ca, cb = chains[a_], chains[b_]
+            if len(ca) < 2 or not cb:
+                continue
+            tip, prev = cones[ca[-1]], cones[ca[-2]]
+            dvec = tip - prev
+            dvec = dvec / max(1e-6, np.linalg.norm(dvec))
+            v = cones[cb[0]] - tip
+            dd = float(np.hypot(*v))
+            if 0.03 < dd < link_max and float(v @ dvec) / dd > cos_max and cones[cb[0], 0] > tip[0]:
+                chains[a_] = ca + cb
+                chains[b_] = []
     if return_idx:
         return cones[chains[0]], cones[chains[1]], chains[0], chains[1]
     return cones[chains[0]], cones[chains[1]]

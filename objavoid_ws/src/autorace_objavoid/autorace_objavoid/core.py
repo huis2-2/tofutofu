@@ -1021,7 +1021,10 @@ class ObjAvoid:
             # 시간·거리·진행 멈춤으로 변경을 끊지 않는다: 차선을 다시 잡아 정렬될 때까지 변경을 계속한다.
             # (12-08 bag 141020: avoid_speed 0.3 에서 4 초 한도로 6 번 모두 끊겨 반대로 꺾으며 와리가리,
             #  끊긴 뒤 차선 재획득까지 속도 0 으로 6 초 정지)
-        if self.retry and (not lane_ok or lat is None):
+        if self.retry and (not lane_ok or lat is None) and \
+                (blocked_gap is None or blocked_gap >= self.no_path_creep_gap):
+            # 앞 박스가 가까우면(no_path_creep_gap 안) 차선 재획득으로 가지 않고 아래 no_path 판단(정지·3 초 뒤 재선택)으로.
+            # 12-08 bag 182950 78.9~82.2 초: no_path ↔ reacquire_lane 이 번갈아 나오며 0.3 m/s 로 박스까지 0.29 → −0.04 m 다가감
             self.reason = 'reacquire_lane'     # 서지 않고 천천히 가며 차선을 다시 잡음
             return (min(v_lane, self.avoid_speed) if lane_ok and v_lane > 0 else 0.0), 0
         if self.state == self.ACTIVE and (self.retry or s - self.last_change_s > self.change_cooldown):
