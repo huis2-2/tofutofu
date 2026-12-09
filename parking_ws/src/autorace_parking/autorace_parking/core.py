@@ -21,6 +21,10 @@
   TURN    : 오른쪽 최대 조향으로 원호 (R * pi/2 * turn_scale) 전진 → 90도 회전
   ENTER   : 직진 enter_distance (음수 설정이면 기하로 자동 계산, 0 이하면 생략)
   PARKED  : 정지 유지 (주행 끝)
+
+가로선 기준 (12-09 실측, ref_to_slot > 0 이면 우선 사용):
+  주차 구역 옆 가로선(HORIZONTAL, /lane/target T_STOP)에서 칸 중심 = 앞으로 ref_to_slot(1.15 m),
+  차로 중앙에서 오른쪽으로 slot_lateral(0.60 m). 가로선을 못 보면 위의 주차선(grid_s) 방식으로.
 """
 
 import math
@@ -33,7 +37,8 @@ class Parking:
                  turn_offset=0.0, turn_scale=1.0, enter_distance=-1.0, approach_speed=0.3,
                  maneuver_speed=0.25, max_steer=0.401, side=-1, min_measure=0.05, max_measure=1.2,
                  arm_timeout_dist=6.0, pre_shift=0.12, lane_to_slot=0.27, slot_depth=0.58,
-                 car_front=0.33, car_rear=0.08, depth_margin=0.02):
+                 car_front=0.33, car_rear=0.08, depth_margin=0.02,
+                 ref_to_slot=0.0, slot_lateral=0.0):
         self.L = wheelbase
         self.slot_width = slot_width
         self.slot_index = slot_index
@@ -53,6 +58,9 @@ class Parking:
         self.car_front = car_front
         self.car_rear = car_rear
         self.depth_margin = depth_margin
+        self.ref_to_slot = ref_to_slot     # 가로선 → 칸 중심 (앞으로, m). 0 = 안 씀
+        self.slot_lateral = slot_lateral   # 차로 중앙 → 칸 중심 (오른쪽으로, m). 0 = lane_to_slot + slot_depth/2
+        self.line_s = None                 # 가로선 위치 s (뒷바퀴 기준)
         self.geo = self.geometry()
         self.enter_distance = self.geo['enter_auto'] if enter_distance < 0 else enter_distance
         self.state = self.IDLE
@@ -64,8 +72,12 @@ class Parking:
     def geometry(self):
         """차로 중앙 기준 깊이 계산 (m). ok=False 면 칸 안에 못 들어감 → 실측/후진 주차 검토."""
         d_turn = self.R - self.pre_shift                       # 회전 후 뒷바퀴 축 깊이
-        slot_near = self.lane_to_slot
-        slot_far = self.lane_to_slot + self.slot_depth
+        if self.slot_lateral > 0:
+            slot_near = self.slot_lateral - 0.5 * self.slot_depth
+            slot_far = self.slot_lateral + 0.5 * self.slot_depth
+        else:
+            slot_near = self.lane_to_slot
+            slot_far = self.lane_to_slot + self.slot_depth
         center = 0.5 * (slot_near + slot_far)
         want = center - 0.5 * (self.car_front - self.car_rear)  # 차 중심이 칸 중심에 오는 축 깊이
         enter = max(0.0, want - d_turn)
@@ -99,6 +111,28 @@ class Parking:
             # 가장 가까운 선이 구역 시작이므로, 더 앞쪽 값(다음 칸 선)으로 끌려가지 않게 작은 쪽 우선
             self.grid_s = min(self.grid_s, est) if est < self.grid_s + 0.1 else self.grid_s
 
+    def observe_stop(self, s, stop_dist):
+        """stop_dist: 앞바퀴 → 가로선 거리 (lane T_STOP, 없으면 음수). 신호등 구간부터 계속 불러도 됨:
+        앞쪽에 새 가로선이 보이면(지금 기억과 0.3 m 넘게 다르고 더 앞) 그것으로 바꾼다 → 마지막으로 본 가로선.
+        회전 시작 뒤에는 고정."""
+        if self.ref_to_slot <= 0 or self.state in (self.TURN, self.ENTER, self.PARKED):
+            return
+        if stop_dist is None or not (self.min_measure <= stop_dist <= self.max_measure):
+            return
+        est = s + stop_dist + self.L
+        if self.line_s is None or est > self.line_s + 0.3:
+            self.line_s = est
+        elif abs(est - self.line_s) <= 0.3:
+            self.line_s += 0.3 * (est - self.line_s)
+
+    def slot_center_s(self):
+        """칸 중심 s (뒷바퀴 기준). 가로선 기준이 있으면 그것, 없으면 주차선 기준, 둘 다 없으면 None."""
+        if self.ref_to_slot > 0 and self.line_s is not None:
+            return self.line_s + self.ref_to_slot
+        if self.grid_s is not None:
+            return self.grid_s + self.slot_index * self.slot_width
+        return None
+
     def _record_line(self, est, merge=0.08):
         for i, ls in enumerate(self.lines):
             if abs(est - ls) < merge:
@@ -117,7 +151,7 @@ class Parking:
                 f'칸 폭 {self.slot_width:.2f})')
 
     def turn_s(self):
-        return self.grid_s + self.slot_index * self.slot_width - self.R + self.turn_offset
+        return self.slot_center_s() - self.R + self.turn_offset
 
     def step(self, s, parking_dist, lane_steer, v_lane):
         """반환: (speed, steer) 또는 None (비활성 → lane)."""
@@ -125,7 +159,7 @@ class Parking:
             return None
         if self.state == self.ARMED:
             self.observe(s, parking_dist)
-            if self.grid_s is not None:
+            if self.slot_center_s() is not None:
                 self.state = self.APPROACH
             elif s - self.arm_s > self.arm_timeout_dist:
                 self.state = self.IDLE  # 오검출
@@ -133,7 +167,7 @@ class Parking:
             else:
                 return min(v_lane, self.approach_speed), lane_steer
         if self.state == self.APPROACH:
-            if s < self.grid_s - 0.3:
+            if self.grid_s is not None and s < self.grid_s - 0.3:
                 self.observe(s, parking_dist)
             if s >= self.turn_s():
                 self.state = self.TURN

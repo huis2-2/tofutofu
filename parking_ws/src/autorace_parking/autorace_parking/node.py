@@ -17,7 +17,7 @@ from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8, String
 
 from .core import Parking
 
-T_VALID, T_LAT, T_PARK = 0, 1, 6
+T_VALID, T_LAT, T_STOP, T_PARK = 0, 1, 4, 6
 
 
 class ParkingNode(Node):
@@ -42,7 +42,11 @@ class ParkingNode(Node):
             lane_to_slot=float(d('lane_to_slot', 0.27).value),
             slot_depth=float(d('slot_depth', 0.58).value),
             car_front=float(d('car_front', 0.33).value),
-            car_rear=float(d('car_rear', 0.08).value))
+            car_rear=float(d('car_rear', 0.08).value),
+            ref_to_slot=float(d('ref_to_slot', 0.0).value),
+            slot_lateral=float(d('slot_lateral', 0.0).value))
+        # 가로선은 신호등 구간(정지 후 출발)에서 이미 지나갈 수 있어 ARMED 전부터 본다
+        self.line_stages = [int(x) for x in d('line_stages', [10, 11]).value]
         self.arm_stages = [int(x) for x in d('arm_stages', [11]).value]
         self.sign_stages = [int(x) for x in d('sign_stages', [10, 11]).value]
         self.stage = -1
@@ -58,6 +62,7 @@ class ParkingNode(Node):
         self.lane_t = 0.0
         self.s = 0.0
         self.park_dist = -1.0
+        self.stop_dist = -1.0
         self.lat = None
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/parking/command_03', 10)
         self.state_pub = self.create_publisher(String, '/parking/state', 10)
@@ -86,6 +91,9 @@ class ParkingNode(Node):
     def on_target(self, msg):
         if len(msg.data) > T_PARK:
             self.park_dist = msg.data[T_PARK]
+            self.stop_dist = msg.data[T_STOP]
+            if self.stage in self.line_stages:
+                self.core.observe_stop(self.s, float(self.stop_dist))
             self.lat = float(msg.data[T_LAT]) if msg.data[T_VALID] > 0.5 else None
 
     def tick(self):
@@ -100,12 +108,14 @@ class ParkingNode(Node):
             if c.state == c.TURN:
                 # /lane/offset 을 반영한 경로 기준 횡오차 → 0 에 가까우면 사전 이동(pre_shift)이 끝난 것
                 lat = 'None' if self.lat is None else f'{self.lat:+.3f}'
-                extra = (f' s={self.s:.2f} grid_s={c.grid_s:.2f} turn_s={c.turn_s():.2f}, '
+                ref = (f'가로선 {c.line_s:.2f} + {c.ref_to_slot:.2f}' if c.ref_to_slot > 0 and c.line_s is not None
+                       else f'주차선 grid_s {c.grid_s:.2f}')
+                extra = (f' s={self.s:.2f} 칸 중심 {c.slot_center_s():.2f} ({ref}) turn_s={c.turn_s():.2f}, '
                          f'사전 이동 잔여 횡오차 {lat} m, {c.line_report()}')
             elif c.state in (c.ENTER, c.PARKED):
                 extra = f' s={self.s:.2f} (직전 단계 시작부터 {self.s - c.mark_s:.2f} m)'
             elif c.state == c.APPROACH:
-                extra = f' grid_s={c.grid_s:.2f}, {c.line_report()}'
+                extra = f' 칸 중심 {c.slot_center_s():.2f} (가로선 {c.line_s}, grid_s {c.grid_s}), {c.line_report()}'
             self.get_logger().info(f'parking: {self.last_state} → {self.core.state}{extra}')
             self.last_state = self.core.state
             self.state_pub.publish(String(data=self.core.state))
