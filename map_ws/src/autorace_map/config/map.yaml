@@ -20,13 +20,13 @@ map_node:
     match_window: 0.6      # 흰 선을 넘었을 때 지도 선을 찾는 범위 ± m (마지막으로 맞춘 뒤 1 m 마다 + window_growth)
     window_growth: 0.1
     conf_full_dist: 2.5    # 마지막으로 맞춘 뒤 이 거리까지 신뢰 1.0
-    conf_zero_dist: 6.0    # 이 거리면 신뢰 0 (그 사이는 직선으로 감소)
+    conf_zero_dist: 9.0    # (6 → 9, 12-09 corner_line: 3번 시작선 뒤 3.4~4.4 m 의 첫 코너 한가운데서 신뢰 0.5 아래로 떨어져 안쪽 이동이 끊김) 이 거리면 신뢰 0
     min_conf: 0.5          # 신뢰가 이보다 낮으면 보조 기능 전부 끔 (위치 추정·로그는 계속)
 
     # ── 보조 기능 (전부 false = 로그 모드: 주행에 영향 없음) ────────────────────────────
     lost_follow: false     # 차선을 놓치면 지도 곡률대로 조금 더 가며 다시 찾기
     corner_slow: false     # 코너 전 미리 감속 (속도를 낮추기만)
-    corner_line: false     # 코너 아웃-인-아웃 (/lane/offset, 이게 켜진 동안 lane 의 커브 바깥 붙기는 자동으로 꺼짐)
+    corner_line: true      # (12-09 켬: 실측 풀조향 반경 0.73~0.98 m > 코너 중앙선 R0.625 → 차선 중앙으로는 무조건 밀림. 아웃-인-아웃이면 실효 반경 ≈ 0.625 + 5.8 × offset) 코너 아웃-인-아웃 (/lane/offset, 이게 켜진 동안 lane 의 커브 바깥 붙기는 자동으로 꺼짐)
     camera_check: false    # 카메라 곡률이 지도와 크게 다르면 속도만 낮춤
 
     wheelbase: 0.26
@@ -46,6 +46,6 @@ map_node:
     camera_check_tol: 1.0     # 1/m. 카메라 곡률이 지도 곡률 범위를 이만큼 넘게 벗어나면
     camera_check_ahead: 0.3   # m. 카메라 곡률을 재는 곳 (lane x_ref 0.55 − 축거 0.26)
     camera_check_window: 0.3  # m. 지도 곡률 범위를 볼 앞뒤 폭 (위치 오차 허용)
-    camera_check_speed: 0.3# (0.5 → 0.4 → 0.3, 12-08 전체 -0.2. -0.3 은 멈춤 위험으로 되돌림) m/s 그때 속도 상한
+    camera_check_speed: 0.3  # (0.5 → 0.4 → 0.3, 12-08 전체 -0.2. -0.3 은 멈춤 위험으로 되돌림) m/s 그때 속도 상한
 
     rate: 20.0
