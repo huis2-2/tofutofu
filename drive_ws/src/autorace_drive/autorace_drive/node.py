@@ -38,9 +38,6 @@ class DriveNode(Node):
         # 장애물 구간에서 장애물을 찾는 중(objavoid 비활성)에만 쓰는 스로틀 상한. 0 = 끔
         self.search_stages = [int(x) for x in d('search_stages', [6]).value]
         self.search_max_forward_us = float(d('search_max_forward_us', 0.0).value)
-        # (12-09) 자유 속도 구간에서는 스로틀 상한을 올림 (엔코더가 맞게 읽어 PID 가 실제 속도로 조절)
-        self.boost_stages = [int(x) for x in d('boost_stages', [3]).value]
-        self.boost_max_forward_us = float(d('boost_max_forward_us', 0.0).value)
         self.stage = -1
         self.objavoid_active = False
         rate = float(d('rate', 50.0).value)
@@ -101,8 +98,6 @@ class DriveNode(Node):
         cap = None
         if (self.search_max_forward_us > 0 and self.stage in self.search_stages and not self.objavoid_active):
             cap = self.search_max_forward_us
-        elif self.boost_max_forward_us > 0 and self.stage in self.boost_stages:
-            cap = self.boost_max_forward_us
         throttle_us = self.pid.step(max(0.0, target), self.speed, dt, enc_ok, steer=ratio, max_forward_us=cap)
         self.out.write(steer_us, throttle_us)
         self.steer_us_pub.publish(Int32(data=int(round(steer_us))))
