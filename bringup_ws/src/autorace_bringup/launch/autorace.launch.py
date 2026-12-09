@@ -51,7 +51,7 @@ def cfg_optional(pkg, name):
 RECORD_TOPICS = [
     '/camera/image_raw/compressed',
     '/drive/cmd', '/drive/steering_us', '/drive/throttle_us', '/drive/steering',
-    '/encoder/speed', '/encoder/distance', '/encoder/count',
+    '/encoder/speed', '/encoder/distance', '/encoder/count', '/encoder/pulses', '/encoder/a_edges', '/encoder/b_edges',   # pulses: (12-09) 빠를 때 카운트 상쇄 비교용
     '/lidar/speed', '/lidar/odom_debug',   # (12-09) 엔코더 비교용 LiDAR 속도
     '/scan',
     '/yolo/detections', '/yolo/timing', '/yolo/signal', '/yolo/LR_sign',

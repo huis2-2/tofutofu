@@ -18,8 +18,11 @@ encoder_node:
     reverse: true
     publish_rate: 50.0
     print_period: 0.0
-    meters_per_pulse: 0.00412   # 실측: Total Pulses 변화량 x 0.00412 m
-    use_count: true             # true: 쿼드러처 카운트로 거리·방향 (에지 떨림 상쇄). false: 예전 방식 (Total Pulses + ESC 명령 방향)
+    meters_per_pulse: 0.00171   # (0.00412 → 0.00171, 12-09) 에지 1개 = 1/585 m (한 채널 에지, 손 밀기 1 m 551~606). LiDAR 속도와 비교해 다시 보정
+    use_count: false            # (true → false, 12-09) true: 쿼드러처 카운트로 거리·방향. false: 펄스 수 + ESC 명령 방향
+                                #   B 선(13번 핀)이 끊김(모터 일체형 선이라 교체 불가): 손 밀기 1 m 카운트 상쇄 87~97 %
+    pulse_source: max           # A·B 에지를 따로 세서 주기마다 많은 쪽 (끊긴 채널이 바뀌어도 거리 유지).
+                                #   손 밀기 1 m: 한 채널만 살아 있을 때 599·570, B 551~606 (A 는 0~283 들쭉날쭉)
     meters_per_count: 0.00412   # 12-04 bag 의 흰 선 사이 거리로 확인: 주행 중 약 0.0042. 0.01087(1 m = 92 카운트)은 속도를 2.6 배 부풀려 PID 가 계속 브레이크 → 가다 서다 함 (run_20261204_111454)
     neutral_us: 1680            # (use_count: false 일 때만) 방향 = /drive/throttle_us 가 이보다 크면 전진, 작으면 후진
     switch_stop_time: 0.1       # 바퀴가 이 시간 이상 멈춰 있을 때만 방향 전환 (주행 중 1680 아래 = 브레이크)
