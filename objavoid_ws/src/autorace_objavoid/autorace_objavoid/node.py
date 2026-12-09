@@ -76,6 +76,7 @@ class ObjAvoidNode(Node):
             center_confirm=float(d('center_confirm', 0.3).value),
             center_max_bend=float(d('center_max_bend', 0.12).value),
             advance_max_bend=float(d('advance_max_bend', 0.25).value),
+            align_bend=float(d('align_bend', 0.0).value),
             blocked_approach_speed=float(d('blocked_approach_speed', 0.20).value),
             blocked_approach_gap=float(d('blocked_approach_gap', 0.50).value),
             change_clearance=float(d('change_clearance', 1.0).value),
@@ -110,7 +111,8 @@ class ObjAvoidNode(Node):
         self.lane_recovery_stages = [int(x) for x in d('lane_recovery_stages', [7]).value]
         self.dashed_threshold = float(d('dashed_threshold', 0.3).value)
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
-        self.box_width = float(d('box_width', 0.30).value)   # 화면 끝에 잘린 박스를 이 폭까지 늘림 (0 = 끔)
+        self.box_width = float(d('box_width', 0.30).value)
+        self.merge_ratio = float(d('merge_ratio', 0.0).value)   # 화면 끝에 잘린 박스를 이 폭까지 늘림 (0 = 끔)
         self.cam_conf = float(d('cam_min_conf', 0.3).value)
         self.cam_max_range = float(d('cam_max_range', 2.0).value)
         self.cam_timeout = float(d('cam_timeout', 0.3).value)
@@ -237,7 +239,8 @@ class ObjAvoidNode(Node):
             return
         fp = boxes_to_footprints(msg.data, self.obstacle_idx, self.ground.width,
                                  self.ground.height, self.ground, self.cam_conf,
-                                 self.cam_max_range, box_width=self.box_width)
+                                 self.cam_max_range, box_width=self.box_width,
+                                 merge_ratio=self.merge_ratio)
         self.cam_obs = filter_far(fp, self.cam_near_range, self.far_max_steer, self.steer)
         self.cam_t = time.monotonic()
 

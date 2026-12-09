@@ -192,6 +192,19 @@ def test_clipped_box_at_image_edge_gets_full_width():
     assert fp0[0, 2] - fp0[0, 1] < 0.1
 
 
+def test_merged_wide_box_trimmed_on_center_side():
+    class Flat:
+        def image_to_ground(self, uv):
+            uv = np.asarray(uv, float)
+            return np.column_stack([3.0 - uv[:, 1] / 200.0, (320 - uv[:, 0]) / 400.0])
+    det = [8, 0.9, 0.62, 0.1, 0.94, 0.5]      # 오른쪽, 폭 0.51 m (겹친 박스 둘, bag 195702)
+    fp = boxes_to_footprints(det, 8, 640, 480, Flat(), merge_ratio=1.5)
+    assert abs(fp[0, 2] - fp[0, 1] - 0.30) < 1e-9 and abs(fp[0, 1] - (320 - 0.94 * 640) / 400.0) < 1e-9
+    ahead = [8, 0.9, 0.3, 0.1, 0.7, 0.5]      # 정면을 걸침 → 그대로
+    fa = boxes_to_footprints(ahead, 8, 640, 480, Flat(), merge_ratio=1.5)
+    assert fa[0, 2] - fa[0, 1] > 0.6
+
+
 # ----- 가운데 차로 유지 -----
 STRAIGHT = np.array([[x, 0.0] for x in np.linspace(0.4, 1.2, 10)])
 

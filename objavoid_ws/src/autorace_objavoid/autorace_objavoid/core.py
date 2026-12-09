@@ -25,7 +25,7 @@ DASHED, SOLID, UNKNOWN = 'dashed', 'solid', 'unknown'
 
 
 def boxes_to_footprints(dets, cls_idx, width, height, ground, min_conf=0.3, max_range=2.0,
-                        box_width=0.30, edge=0.005):
+                        box_width=0.30, edge=0.005, merge_ratio=0.0):
     """/yolo/detections [cls, conf, x1, y1, x2, y2]*N (정규화) → 바닥 자국 (M,3) [x, y_right, y_left].
 
     박스 아래 가장자리의 왼쪽·가운데·오른쪽 픽셀을 바닥으로 투영. x = 가운데 점(앞면), y 는 양 끝.
@@ -49,6 +49,15 @@ def boxes_to_footprints(dets, cls_idx, width, height, ground, min_conf=0.3, max_
         cut_left = a[:, 2] <= edge
         out[cut_right, 1] = np.minimum(out[cut_right, 1], out[cut_right, 2] - box_width)
         out[cut_left, 2] = np.maximum(out[cut_left, 2], out[cut_left, 1] + box_width)
+    if box_width > 0 and merge_ratio > 0:
+        # YOLO 가 앞뒤로 겹친 박스 둘을 한 상자로 잡으면 아래 끝은 가까운 박스, 옆 끝은 먼 박스라 폭이 넓게 나옴
+        # (12-09 bag 195702 45.4 초: 0.5 m 폭 → 1차로까지 걸쳐 내 차로 막힘 → 박스 쪽으로 변경해 갇힘).
+        # 먼 박스는 화면 가운데 쪽 → 차 정면을 걸치지 않는 넓은 자국은 가운데 쪽을 box_width 로 자름
+        wide = (out[:, 2] - out[:, 1]) > merge_ratio * box_width
+        right = wide & (out[:, 2] < 0)
+        left = wide & (out[:, 1] > 0)
+        out[right, 2] = out[right, 1] + box_width
+        out[left, 1] = out[left, 2] - box_width
     ok = np.isfinite(out).all(axis=1) & (out[:, 0] > 0) & (np.hypot(out[:, 0], mid[:, 1]) < max_range)
     return out[ok]
 
@@ -229,7 +238,7 @@ class ObjAvoid:
                  require_yolo=True, fork_distance=3.0, stop_gap=0.25, side_near=0.35,
                  boundary_hold=0.8, settle_lat=0.08, settle_frames=5,
                  wheelbase=0.26, obstacle_map=None, car_rear=0.08,
-                 lane_frame=True, center_confirm=0.3, center_max_bend=0.12, advance_max_bend=0.25, center_clear=1.0,
+                 lane_frame=True, center_confirm=0.3, center_max_bend=0.12, advance_max_bend=0.25, align_bend=0.0, center_clear=1.0,
                  blocked_approach_speed=0.20, blocked_approach_gap=0.50,
                  change_clearance=1.0, change_stop_gap=0.18, change_front_stop_gap=0.10,
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
@@ -256,6 +265,7 @@ class ObjAvoid:
         self.center_confirm = center_confirm
         self.center_max_bend = center_max_bend
         self.advance_max_bend = advance_max_bend
+        self.align_bend = align_bend
         self.center_clear = center_clear
         self.blocked_approach_speed = blocked_approach_speed
         self.blocked_approach_gap = blocked_approach_gap
@@ -742,7 +752,15 @@ class ObjAvoid:
         cooldown_done = s - self.last_change_s > self.change_cooldown
         if self.state != self.ACTIVE:
             self.no_path_t = None
-        if self.state == self.ACTIVE and not finished_change and (cooldown_done or blocked_gap is not None):
+        # 커브 출구에서 차가 차선에 크게 비스듬하면(차선 경로가 1.2 m 안에서 align_bend 이상 휨) 박스 차로 판정이 틀림
+        # (12-09 bag 195702 45.4 초: 22° 틀어진 채 2차로 박스를 1차로로 보고 오른쪽 = 박스 쪽으로 변경 → 갇힘).
+        # 아직 멀면 차로를 정하지 않고 현재 차로를 따라 천천히 가며 똑바로 선 뒤 판단
+        aligning = (self.align_bend > 0 and self.state == self.ACTIVE and not finished_change and not danger
+                    and blocked_gap is not None and self.lane_bend is not None and self.lane_bend > self.align_bend
+                    and blocked_gap > max(self.blocked_approach_gap, self.stop_gap) and self.blocked_approach_speed > 0)
+        if aligning:
+            self.reason = 'align_creep'
+        elif self.state == self.ACTIVE and not finished_change and (cooldown_done or blocked_gap is not None):
             relax = self.stuck_sec > 0 and self.no_path_t is not None and now - self.no_path_t >= self.stuck_sec
             side = self.choose(s, obs, blocked_gap, center, relax=relax)
             self.info['stuck_relax'] = relax
@@ -802,6 +820,9 @@ class ObjAvoid:
             return 0.0, change
         if blocked_gap is not None:
             if self.state == self.ACTIVE and not change:
+                if self.reason == 'align_creep':
+                    self.info['creep'] = True
+                    return min(v_lane, self.avoid_speed, self.blocked_approach_speed), change
                 if (center and lat is not None and
                         self._can_advance_past_side_box(s, obs, blocked_gap)):
                     self.reason = 'advance_past_side_box'

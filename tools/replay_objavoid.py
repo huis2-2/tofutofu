@@ -58,6 +58,7 @@ def make_core(P):
         car_rear=p('car_rear', 0.08), lane_frame=p('lane_frame', True), center_confirm=p('center_confirm', 0.3),
         center_max_bend=p('center_max_bend', 0.12),
         advance_max_bend=p('advance_max_bend', 0.25),
+        align_bend=p('align_bend', 0.0),
         blocked_approach_speed=p('blocked_approach_speed', 0.20),
         blocked_approach_gap=p('blocked_approach_gap', 0.50), change_clearance=p('change_clearance', 1.0),
         lane_recovery_speed=p('lane_recovery_speed', 0.20),
@@ -100,7 +101,8 @@ class Replay:
         elif topic == '/yolo/detections':
             fp = boxes_to_footprints(m.data, P.get('obstacle_class', OBSTACLE_IDX), self.g.width, self.g.height,
                                      self.g, P.get('cam_min_conf', 0.3), P.get('cam_max_range', 2.0),
-                                     box_width=P.get('box_width', 0.30))
+                                     box_width=P.get('box_width', 0.30),
+                                     merge_ratio=P.get('merge_ratio', 0.0))
             self.cam = filter_far(fp, P.get('cam_near_range', 0.0), P.get('far_max_steer', 0.2), self.steer)
             self.cam_t = now
 
