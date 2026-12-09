@@ -16,6 +16,8 @@ map_node:
     start_s: 0.0           # 출발할 때 앞바퀴의 s (체커 선 위에 앞바퀴를 두면 0)
 
     # ── 엔코더 ─────────────────────────────────────────────────────────────────────
+    distance_source: lidar # (12-09) lidar = /lidar/speed 가 있으면 그걸로 거리 (엔코더는 1 m/s 넘으면 덜 셈: bag 190331 6.9 m 를 5.9 m 로), 없으면 엔코더. encoder = 엔코더만
+    lidar_timeout: 0.3     # s
     encoder_scale: 1.0     # 엔코더 거리 / 실제 거리. 한 바퀴 돈 뒤 로그 '엔코더 배율 ... 평균' 값을 넣기
     match_window: 0.6      # 흰 선을 넘었을 때 지도 선을 찾는 범위 ± m (마지막으로 맞춘 뒤 1 m 마다 + window_growth)
     window_growth: 0.1

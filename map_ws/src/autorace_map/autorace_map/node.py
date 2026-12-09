@@ -64,7 +64,15 @@ class MapNode(Node):
         self.hint_pub = self.create_publisher(Float32MultiArray, '/map/hint', 10)
         self.offset_pub = self.create_publisher(Float32, '/lane/offset', 10)
         self.status_pub = self.create_publisher(String, '/map/status', 10)
+        # 거리: 엔코더는 1 m/s 넘게 달리면 펄스를 놓쳐 덜 셈 (12-09 bag 190331: 2번 선 → 급커브 LiDAR 6.9 m, 엔코더 5.9 m
+        # → 지도가 코너를 1 m 늦게 보고 신뢰도 0.47 로 꺼짐). lidar = /lidar/speed 가 lidar_timeout 안이면 그 속도 × 시간,
+        # 아니면 엔코더 증가량. encoder = 예전처럼 엔코더만.
+        self.dist_source = str(d('distance_source', 'lidar').value)
+        self.lidar_timeout = float(d('lidar_timeout', 0.3).value)
+        self.lidar_v, self.lidar_t = 0.0, -1e9
+        self.odo, self.last_enc, self.last_enc_t = 0.0, None, None
         self.create_subscription(Float64, '/encoder/distance', self.on_distance, 10)
+        self.create_subscription(Float32, '/lidar/speed', self.on_lidar_speed, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
         self.create_timer(1.0 / float(d('rate', 20.0).value), self.tick)
         feats = [n for n, on in (('lost_follow', self.f_lost), ('corner_slow', self.f_slow),
@@ -73,8 +81,21 @@ class MapNode(Node):
             f'지도 {self.track.length:.2f} m, 흰 선 {len(self.prog.lines)}개, encoder_scale '
             f'{self.prog.scale:.3f}, 보조 기능: {", ".join(feats) if feats else "없음 (로그 모드)"}')
 
+    def on_lidar_speed(self, msg):
+        self.lidar_v, self.lidar_t = max(0.0, float(msg.data)), self.get_clock().now().nanoseconds * 1e-9
+
     def on_distance(self, msg):
-        self.prog.update_encoder(msg.data)
+        if self.dist_source != 'lidar':
+            self.prog.update_encoder(msg.data)
+            return
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if self.last_enc is not None:
+            d_enc = max(0.0, msg.data - self.last_enc)
+            dt = min(0.2, max(0.0, now - self.last_enc_t))
+            fresh = now - self.lidar_t < self.lidar_timeout
+            self.odo += self.lidar_v * dt if fresh else d_enc
+        self.last_enc, self.last_enc_t = msg.data, now
+        self.prog.update_encoder(self.odo)
 
     def on_target(self, msg):
         if len(msg.data) <= T_STOP:
