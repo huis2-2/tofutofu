@@ -40,6 +40,8 @@ class LaneParams:
     max_gap_bins: int = 5        # 점선 틈 허용
     quad_min_span: float = 0.32  # 선이 이 길이(m) 이상 보일 때만 2차 피팅
     start_window: float = 0.35   # 이전 추정이 없으면 차 가까이(x_min+이 값 안)에서 시작해야 함
+    start_window_initial: float = 0.0  # 켠 뒤 처음 차선을 잡기 전까지만 쓰는 start_window (0 = 같음). 출발선에 놓은 위치에 따라
+                                       # 선이 0.65~0.75 m 부터 보여 영영 못 잡고 출발 안 함 (12-09 bag 191635)
     wheelbase: float = 0.26      # 원점(뒷바퀴) → 앞바퀴
     x_ref: float = 0.55          # 횡오차/헤딩을 재는 앞쪽 거리
     feature_min_points: int = 15
@@ -149,6 +151,7 @@ class LaneEstimator:
 
     def __init__(self, params=None):
         self.p = params or LaneParams()
+        self.ever_valid = False      # 켠 뒤 한 번이라도 차선을 잡았는지 (start_window_initial). reset() 에서도 유지
         self.prev_left = None
         self.prev_right = None
         self.width = self.p.lane_width
@@ -204,7 +207,9 @@ class LaneEstimator:
             else:
                 y_exp = _polyval(prev, xc) if prev is not None else y0
                 margin = p.margin if prev is not None else p.first_margin
-            if not xs and prev is None and xc > p.x_min + p.start_window:
+            window = p.start_window if self.ever_valid or p.start_window_initial <= 0 else \
+                max(p.start_window, p.start_window_initial)
+            if not xs and prev is None and xc > p.x_min + window:
                 break  # 먼 곳에서 처음 잡히는 선은 반대편 선이 휘어 들어온 것일 수 있다
             a, b = idx[i], idx[i + 1]
             if b - a < p.min_points_bin:
@@ -352,6 +357,7 @@ class LaneEstimator:
             self.prev_left = left.poly if left.poly is not None else _shift_poly(right.poly, p.lane_width)
             self.prev_right = right.poly if right.poly is not None else _shift_poly(left.poly, -p.lane_width)
             res.valid = True
+            self.ever_valid = True
             res.path = path
             cpoly = np.polyfit(path[:, 0], path[:, 1], 2)
             xr = p.x_ref

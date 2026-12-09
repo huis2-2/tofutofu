@@ -13,6 +13,7 @@ lane_node:
     margin: 0.12
     first_margin: 0.20
     start_window: 0.35
+    start_window_initial: 0.6  # (12-09) 켠 뒤 처음 차선을 잡을 때만. bag 191635: 출발 위치에서 선이 0.65~0.75 m 부터 보여 못 잡고 출발 안 함
     stride: 2              # 마스크 픽셀 샘플링 간격
     fork_hold_distance: 3.0  # A/B 표지 후 이 거리(m) 동안 한쪽 경계만 추종. (6.0 → 3.0, 12-08) bag 164233: B 표지 2.7 m 에서
                              #   이미 B 차로로 갈라졌는데 6 m 까지 오른쪽 선만 써서 B 뒤 굽은 곳(3.1~4.5 m)에서 조향 0 → 바깥 이탈
