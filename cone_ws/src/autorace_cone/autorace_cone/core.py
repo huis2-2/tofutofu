@@ -17,6 +17,34 @@ import math
 import numpy as np
 
 
+def drop_body(pts, body):
+    """차 몸통 안(뒷바퀴 원점 x_min~x_max, |y| <= half_w)의 점·콘을 뺀다. body None 또는 half_w <= 0 이면 그대로.
+    12-09 bag 175505: LiDAR 가 차체 일부를 (0.13~0.17, 0) 군집으로 봄 → 카메라 콘과 합쳐져 콘 지도에 들어가
+    왼쪽 줄 첫 콘이 되어 경로가 오른쪽으로 당겨짐 → 마지막 콘 충돌."""
+    pts = np.asarray(pts, np.float64).reshape(-1, 2)
+    if body is None or body[2] <= 0 or not len(pts):
+        return pts
+    x_min, x_max, half_w = body
+    inside = (pts[:, 0] >= x_min) & (pts[:, 0] <= x_max) & (np.abs(pts[:, 1]) <= half_w)
+    return pts[~inside]
+
+
+def debug_dict(core, s, speed, cam, lidar):
+    """콘 판단 진단 (12-09: bag 175505 마지막 콘에서 조향이 갑자기 반대로 → 이유를 로스백에서 보려고).
+    좌표는 차량 기준 (x 앞, y 왼쪽, m), 소수 3자리."""
+    def pts(a):
+        a = np.asarray(a, np.float64).reshape(-1, 2)
+        return np.round(a, 3).tolist()
+    return {
+        's': round(float(s), 3), 'reason': core.reason, 'speed': None if speed is None else round(float(speed), 3),
+        'steer': round(float(core.steer), 4),
+        'target': None if core.target is None else pts(core.target)[0],
+        'left': pts(core.left), 'right': pts(core.right),
+        'path': pts(core.path) if core.path is not None else [],
+        'map': pts(core.map.vehicle_cones()), 'cam': pts(cam), 'lidar': pts(lidar),
+    }
+
+
 def scan_to_points(ranges, angle_min, angle_inc, range_min=0.05, range_max=3.0,
                    lidar_x=0.20, lidar_yaw=0.0, flip=False):
     """LaserScan → 차량 좌표 (뒷바퀴 원점) (N,2)."""
@@ -352,8 +380,9 @@ class ConeCourse:
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
                  steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
-                 lock_sides=False, entry_left_dist=0.0):
+                 lock_sides=False, entry_left_dist=0.0, body=None):
         self.L = wheelbase
+        self.body = body   # (x_min, x_max, half_w) 차 몸통. 그 안의 콘은 무시 (drop_body)
         # 시작 뒤 이 거리(m) 안에서 한 줄만 보이면 그 줄을 '왼쪽 줄'로 본다 (0 = 끔).
         # 코스: 통로 첫 줄은 왼쪽 줄이 먼저 보이고 오른쪽 줄은 가려지거나 멀다. 그 줄이 차 오른쪽에 있으면
         # 예전엔 오른쪽 줄로 보고 그 왼쪽(통로 바깥)으로 갔다 (12-08 bag 184830 90 초)
@@ -409,8 +438,8 @@ class ConeCourse:
         ds = 0.0 if self.last_s is None else s - self.last_s
         self.last_s = s
         self.map.move(ds, self.steer if steer_cmd is None else steer_cmd)
-        cones = self._roi(cones)
-        extra = self._roi(lidar_only if lidar_only is not None else np.zeros((0, 2)))
+        cones = drop_body(self._roi(cones), self.body)
+        extra = drop_body(self._roi(lidar_only if lidar_only is not None else np.zeros((0, 2))), self.body)
 
         if not allowed:
             if self.active:
@@ -452,7 +481,7 @@ class ConeCourse:
         if len(extra):
             self.map.add(extra, create=False)
 
-        known = self.map.vehicle_cones()
+        known = drop_body(self.map.vehicle_cones(), self.body)
         sides = self.map.sides() if self.lock_sides else None
         from_map = len(known) > 0
         if not from_map and len(cones):

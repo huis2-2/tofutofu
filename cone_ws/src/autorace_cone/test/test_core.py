@@ -290,3 +290,44 @@ def test_curving_single_row_is_not_split_into_two_rows():
     two = np.array([[0.5, 0.25], [0.9, 0.25], [0.5, -0.25], [0.9, -0.25]])
     l2, r2 = build_chains(two)
     assert len(l2) == 2 and len(r2) == 2
+
+
+def test_debug_dict_is_json():
+    import json
+
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse, debug_dict
+    core = ConeCourse()
+    d = debug_dict(core, 1.0, 0.3, np.array([[0.5, 0.2]]), np.zeros((0, 2)))
+    out = json.loads(json.dumps(d))
+    assert out['cam'] == [[0.5, 0.2]] and out['lidar'] == [] and out['target'] is None
+    assert out['speed'] == 0.3 and 'left' in out and 'right' in out and 'path' in out
+
+
+def test_drop_body_removes_self_cluster():
+    import numpy as np
+
+    from autorace_cone.core import drop_body
+    pts = np.array([[0.16, 0.0], [0.15, -0.23], [0.6, 0.0], [-0.3, 0.0]])
+    out = drop_body(pts, (-0.10, 0.34, 0.12))
+    assert out.tolist() == [[0.15, -0.23], [0.6, 0.0], [-0.3, 0.0]]   # 옆 콘·앞 콘·뒤 콘은 남김
+    assert len(drop_body(pts, None)) == 4 and len(drop_body(pts, (0, 0, 0))) == 4
+
+
+def test_body_cone_not_in_chain():
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    core = ConeCourse(body=(-0.10, 0.34, 0.12), require_yolo=False)
+    # 통로: 왼쪽 줄 y=+0.27, 오른쪽 줄 y=-0.27, 그리고 차체 가짜 콘 (0.15, 0)
+    left = [[x, 0.27] for x in (0.4, 0.7, 1.0)]
+    right = [[x, -0.27] for x in (0.4, 0.7, 1.0)]
+    cones = np.array(left + right + [[0.15, 0.0]])
+    out = None
+    for k in range(3):
+        out = core.step(0.01 * k, cones, 0.0, True, course_known=True, cam_count=len(cones))
+    assert out is not None
+    allc = np.vstack([core.left, core.right])
+    assert not ((np.abs(allc[:, 0] - 0.15) < 0.05) & (np.abs(allc[:, 1]) < 0.05)).any()
+    assert abs(out[1]) < 0.05   # 가운데로 직진

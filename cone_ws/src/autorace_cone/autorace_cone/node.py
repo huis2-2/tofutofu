@@ -13,6 +13,7 @@
 카메라 설정은 lane.yaml 의 /** 블록을 같이 읽는다 (launch 에서 lane.yaml + cone.yaml).
 """
 
+import json
 import time
 
 import numpy as np
@@ -22,9 +23,10 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8
+from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8, String
 
-from .core import ConeCourse, ConeMap, boxes_to_pixels, clusters, scan_to_points, split_fuse
+from .core import (ConeCourse, ConeMap, boxes_to_pixels, clusters, debug_dict, drop_body, scan_to_points,
+                   split_fuse)
 
 try:
     from autorace_yolo.classes import SIGN_NAMES
@@ -64,7 +66,11 @@ class ConeNode(Node):
         self.fork_entry_stage = int(d('fork_entry_stage', 7).value)
         self.passed_stages = [int(x) for x in d('fork_passed_stages', [8]).value]
         wheelbase = float(d('wheelbase', 0.26).value)
+        # 차 몸통 (뒷바퀴 원점): 이 안의 LiDAR 점·콘은 무시
+        self.body = (float(d('body_x_min', -0.10).value), float(d('body_x_max', 0.34).value),
+                     float(d('body_half_width', 0.12).value))
         self.core = ConeCourse(
+            body=self.body,
             wheelbase=wheelbase,
             roi_x=(float(d('roi_x_min', -0.3).value), float(d('roi_x_max', 2.0).value)),
             roi_y=float(d('roi_y', 1.2).value), lookahead=float(d('lookahead', 0.5).value),
@@ -110,6 +116,8 @@ class ConeNode(Node):
         self.lidar_t = 0.0
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/cone/command_06', 10)
         self.active_pub = self.create_publisher(Bool, '/cone/active', 10)
+        # 콘 구간 동안 판단 진단 (JSON): 왼/오 줄, 경로, 목표점, 조향, 입력 콘 (로스백 분석용)
+        self.debug_pub = self.create_publisher(String, '/cone/debug', 10)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.create_subscription(Float32MultiArray, '/yolo/detections', self.on_dets, 10)
         self.create_subscription(Bool, '/yolo/cone', self.on_yolo, 10)
@@ -169,7 +177,8 @@ class ConeNode(Node):
     def on_scan(self, msg):
         if not self.use_lidar:
             return
-        pts = scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar)
+        pts = drop_body(scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar),
+                        self.body)
         self.lidar_cones = clusters(pts, self.cluster_gap, self.max_size)
         self.lidar_t = time.monotonic()
 
@@ -194,6 +203,7 @@ class ConeNode(Node):
                              cam_count=n_cam if n_cam is not None else 0, lidar_only=extra,
                              fork_ok=self.fork_ok())
         active = out is not None
+        just_ended = self.was_active and not active
         if active != self.was_active:
             self.get_logger().info(
                 f'cone {"시작" if active else "종료"} ({self.core.reason}, 구간 {self.stage}, '
@@ -207,6 +217,9 @@ class ConeNode(Node):
                 f'cone 대기: {self.core.reason} (구간 {self.stage}, 갈림길 {fork}, 카메라 콘 {n_cam}, '
                 f'LiDAR 군집 {len(lid)}, YOLO cone {"봄" if self.yolo_seen else "못 봄"})')
         self.active_pub.publish(Bool(data=active))
+        if active or just_ended:
+            self.debug_pub.publish(String(data=json.dumps(
+                debug_dict(self.core, self.s, out[0] if active else None, cam, lid), ensure_ascii=False)))
         if not active:
             return
         m = AckermannDriveStamped()

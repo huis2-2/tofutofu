@@ -61,7 +61,7 @@ RECORD_TOPICS = [
     '/mission/lane', '/mux/active_source',
     '/crosswalk/state', '/signal/state', '/parking/state',
     '/slow/active', '/objavoid/active', '/cone/active',
-    '/slow/state', '/objavoid/state',
+    '/slow/state', '/objavoid/state', '/cone/debug',   # cone/debug: (12-09) 콘 판단 진단 JSON
     '/course/stage', '/course/name', '/lane/offset', '/lane/change',
     '/map/hint', '/map/status',
 ]
