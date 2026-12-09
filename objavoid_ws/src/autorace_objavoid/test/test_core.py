@@ -577,6 +577,22 @@ def test_stale_memory_cleared_when_stopped_and_camera_sees_nothing():
     assert not oa.map.obs and oa.stale_clears == 1 and v > 0.0
 
 
+def test_stale_clear_keeps_close_front_box():
+    """bag 202825 73.4 초: 0.5 m 앞(범퍼 0.25 m) 박스를 YOLO 가 못 잡아도 기억 유지. 범퍼에 붙은 기억(131343)은 지움."""
+    for x, kept in ((0.51, True), (0.31, False)):
+        oa = ObjAvoid(stale_clear_sec=2.0, stale_keep_x=0.8)
+        for k in range(2):
+            oa.step(0.0, True, True, 1.0, cam_obs=cam((x, 0.0)), course_known=True, lat=0.0, heading=0.0,
+                    now=0.03 * k)
+        t = 0.03
+        while t < 2.5:
+            t += 0.1
+            v, _ = oa.step(0.0, True, True, 1.0, cam_obs=cam(), course_known=True, lat=0.0, heading=0.0, now=t)
+        assert bool(oa.map.obs) == kept
+        if kept:
+            assert v <= 0.2            # 기억 삭제 뒤 0.7 m/s 출발하지 않음
+
+
 def test_stale_memory_kept_while_lane_is_lost():
     # bag 131343 49.5~53 초: 박스가 화면을 덮어 차선이 끊겼는데 YOLO 는 못 잡음 → 진짜 박스일 수 있어 지우지 않음
     oa = _stopped_by_box()

@@ -242,7 +242,7 @@ class ObjAvoid:
                  blocked_approach_speed=0.20, blocked_approach_gap=0.50,
                  change_clearance=1.0, change_stop_gap=0.18, change_front_stop_gap=0.10,
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
-                 lane_recovery_timeout=2.5, stale_clear_sec=2.0, side_box_margin=0.5, two_lane_gap=1.0,
+                 lane_recovery_timeout=2.5, stale_clear_sec=2.0, stale_keep_x=0.0, side_box_margin=0.5, two_lane_gap=1.0,
                  two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
                  wait_lane_idx=False):
         self.w = lane_width
@@ -286,6 +286,7 @@ class ObjAvoid:
         # 서 있는 동안 카메라가 박스를 못 보면 장애물 기억을 비움 (0 = 끔). 기억은 주행 거리로만 지워져서
         # 서 있으면 영영 안 지워진다 (12-09 bag 131343 64.4 초~: YOLO 는 아무것도 못 보는데 기억 속 박스 '정면 0.05' 로 23 초 정지)
         self.stale_clear_sec = stale_clear_sec
+        self.stale_keep_x = stale_keep_x
         self.side_box_margin = side_box_margin   # 옆 차로 박스가 내 차로 박스보다 이만큼 이상 멀어야 그 차로로 (0 = 끔)
         self.two_lane_gap = two_lane_gap         # 두 칸 변경: 내 차로 박스가 이만큼 이상 멀 때만 (0 = 끔)
         self.two_lane_side_gap = two_lane_side_gap   # 두 칸 변경: 건너가는 옆 차로 박스는 이만큼 이상 멀어야 함
@@ -660,10 +661,22 @@ class ObjAvoid:
         since_seen = now - (self.cam_seen_t if self.cam_seen_t is not None else self.stopped_since)
         if now - self.stopped_since < self.stale_clear_sec or since_seen < self.stale_clear_sec:
             return
-        self.map.obs = []
-        self.stale_clears += 1
+        kept = [o for o in self.map.obs if self._keep_close_front(o)]
         self.stopped_since = now     # 다시 서면 처음부터 다시 셈
+        if len(kept) == len(self.map.obs):
+            return
+        self.map.obs = kept
+        self.stale_clears += 1
         self._cleared_now = True
+
+    def _keep_close_front(self, o):
+        """코앞(앞면 x < stale_keep_x) 정면 박스는 기억 삭제에서 뺀다: 너무 가까우면 위가 잘려 YOLO 가 못 잡음
+        (12-09 bag 202825 73.4~75.8 초: 0.5 m 앞 박스가 화면 절반을 가리는데 검출 0 → 기억 삭제 → 0.74 m/s 출발)."""
+        if self.stale_keep_x <= 0:
+            return False
+        vx, vy = self.map._to_vehicle(o[0], o[1], self.map.yaw)
+        # 범퍼에 붙은(앞면 < front + 0.1) 기억은 지움: bag 131343 64.4 초 '정면 0.05' 유령 박스로 23 초 정지
+        return self.front + 0.1 < vx < self.stale_keep_x and abs(vy) < o[2] + self.corridor_half + 0.05
 
     def _step(self, s, left, right, v_lane, allowed, course_known, cam_obs, lat, lane_ok, steer,
               cone_active, left_tracked, right_tracked, lane_path, center, heading,

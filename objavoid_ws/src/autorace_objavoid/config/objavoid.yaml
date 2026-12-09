@@ -40,6 +40,7 @@ objavoid_node:
     lane_recovery_distance: 0.35 # m
     lane_recovery_timeout: 2.5   # s. 재탐색 최대 시간
     stale_clear_sec: 2.0         # s. 정지 명령 중 이 시간 동안 카메라가 박스를 못 봤고 차선은 보이면 장애물 기억 삭제 (0 = 끔)
+    stale_keep_x: 0.8            # (12-09 bag 202825 73.4~75.8 초: 0.5 m 앞 박스를 YOLO 가 못 잡아 기억 삭제 → 0.74 m/s 로 출발) 뒷바퀴 기준 이보다 가까운 정면 박스는 기억 삭제 안 함. 0 = 끔
                                  #   기억은 주행 거리로만 지워져 서 있으면 영영 남음 (12-09 bag 131343 64.4 초~ 유령 박스로 23 초 정지)
     side_near: 0.35        # 옆 박스를 지나갈지 판단하는 근거리 범위 (m)
     corridor_half: 0.12    # 차 폭/2 + 여유

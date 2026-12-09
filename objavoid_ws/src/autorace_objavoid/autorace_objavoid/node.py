@@ -84,6 +84,7 @@ class ObjAvoidNode(Node):
             lane_recovery_distance=float(d('lane_recovery_distance', 0.35).value),
             lane_recovery_timeout=float(d('lane_recovery_timeout', 2.5).value),
             stale_clear_sec=float(d('stale_clear_sec', 2.0).value),
+            stale_keep_x=float(d('stale_keep_x', 0.0).value),
             side_box_margin=float(d('side_box_margin', 0.5).value),
             two_lane_gap=float(d('two_lane_gap', 1.0).value),
             two_lane_side_gap=float(d('two_lane_side_gap', 1.6).value),
