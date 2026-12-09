@@ -14,9 +14,9 @@ drive_node:
     # 조향
     center_us: 1660.0
     left_us: 2000.0
-    right_us: 1400.0
+    right_us: 1370.0       # (1400 → 1370, 12-09: 1360 부터 서보가 '지잉' = 기계 끝. 10 µs 여유. 실측 풀조향 반경 0.9 m 라 우커브 R0.625 에서 밀림)
     max_left_rad: 0.349    # 실측 좌회전 최대 20도 (left_us 2000)
-    max_right_rad: 0.401   # 실측 우회전 최대 23도 (right_us 1400)
+    max_right_rad: 0.447   # (0.401 → 0.447: µs 당 각도 그대로 290/260 배) 예전 실측 우회전 23도 (right_us 1400)
     trim_us: 0.0           # 직진이 한쪽으로 쏠리면 조정
     # 속도 PID (엔코더 /encoder/speed 필요)
     neutral_us: 1680.0     # 실측 정지
