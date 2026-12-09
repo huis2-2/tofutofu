@@ -1,6 +1,6 @@
 /**:
   ros__parameters:
-    max_speed: 0.75        # m/s. 서행 상한 및 6번 장애물 구간 전진 목표 속도
+    max_speed: 0.85        # (12-09 2차 +: 0.75 → 0.85, 6번 회피 전진 속도도 이 값)  m/s. 서행 상한 및 6번 장애물 구간 전진 목표 속도
 
 slow_node:
   ros__parameters:

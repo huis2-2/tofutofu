@@ -29,7 +29,7 @@ drive_node:
     kd: 0.0
     i_limit: 120.0
     min_forward_us: 1700.0 # 전진 PWM 하한 (기존 1680 + 20 µs)
-    max_forward_us: 1800.0 # (1780 → 1800, 12-09) 기본 전진 스로틀 PWM 상한. 조향 보정 steer_cap_us가 별도로 더해진다.
+    max_forward_us: 1830.0 # (1800 → 1830, bag 180944: 1·3구간 스로틀이 1800 에 붙어 실제 0.65~0.73 m/s)  (1780 → 1800, 12-09) 기본 전진 스로틀 PWM 상한. 조향 보정 steer_cap_us가 별도로 더해진다.
                            #   bag 175505: 1780 에 막혀 자유 속도 구간 명령 1.49 m/s 인데 실제 0.5 (배터리가 닳아 1780 → 0.73 에서 0.48 m/s 로 떨어짐)
     search_stages: [6]           # (12-09) 이 구간에서 장애물을 찾는 중(/objavoid/active false)에만 아래 상한 사용
     search_max_forward_us: 0.0   # (1795 → 0 끔, 12-09 bag 133146: 1 m/s 로 박스에 접근해 충돌) 1780 에서는 objavoid 명령 0.75 에도 엔코더 0.3~0.45 m/s (bag 131343 36~41 초. LiDAR 실측은 0.75~0.85: 엔코더가 주행 중 절반쯤으로 읽힘, tools/compare_speed.py). 0 = 끔

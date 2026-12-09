@@ -684,3 +684,41 @@ def test_seen_cap():
     assert seen_cap(0.0, 10.0, 9.9, 1.5, 0.3) == 0.0        # 정지는 유지
     assert seen_cap(None, 10.0, 9.9, 1.5, 0.3) is None
     assert seen_cap(0.75, 10.0, 9.9, 1.5, 0.0) == 0.75      # 0 = 끔
+
+
+def test_stuck_no_path_crosses_unknown_after_wait():
+    """bag 180944: 2차로에서 앞 0.53 m 박스, 왼쪽 실선(오인식)·오른쪽 unknown → 8 초 정지. 1 초 막히면 unknown 쪽으로."""
+    oa = ObjAvoid(stuck_sec=1.0)
+    oa.lane_idx = 2
+    kw = dict(left=False, right=False, right_tracked=False, course_known=True)
+    v, change = run(oa, 0.0, cam((0.8, 0.0)), now=10.0, **kw)
+    assert change == 0 and oa.reason == 'no_path' and v == 0.0
+    v, change = run(oa, 0.0, cam((0.8, 0.0)), now=10.5, **kw)
+    assert change == 0
+    v, change = oa.step(0.0, False, False, 1.0, cam_obs=cam((0.8, 0.0)), now=11.1,
+                        right_tracked=False, course_known=True)
+    assert change == -1 and oa.state == oa.CHANGING
+
+
+def test_stuck_never_crosses_solid_or_off_track():
+    oa = ObjAvoid(stuck_sec=1.0)
+    kw = dict(left=False, right=False, course_known=True)      # 양쪽 실선
+    for t in (10.0, 11.5, 13.0):
+        v, change = run(oa, 0.0, cam((0.8, 0.0)), now=t, **kw)
+        assert change == 0
+    oa = ObjAvoid(stuck_sec=1.0)
+    oa.lane_idx = 3      # 3차로: 오른쪽엔 차로가 없음
+    kw = dict(left=False, right=False, right_tracked=False, course_known=True)
+    for t in (10.0, 11.5, 13.0):
+        v, change = run(oa, 0.0, cam((0.8, 0.0)), now=t, **kw)
+        assert change == 0
+
+
+def test_stuck_relax_still_needs_free_side_lane():
+    oa = ObjAvoid(stuck_sec=1.0)
+    oa.lane_idx = 2
+    kw = dict(left=False, right=False, right_tracked=False, course_known=True)
+    boxes = cam((0.8, 0.0), (0.6, -0.5))     # 오른쪽 차로도 박스
+    for t in (10.0, 11.5, 13.0):
+        v, change = run(oa, 0.0, boxes, now=t, **kw)
+        assert change == 0

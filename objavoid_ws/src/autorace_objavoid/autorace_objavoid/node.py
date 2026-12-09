@@ -87,6 +87,7 @@ class ObjAvoidNode(Node):
             two_lane_side_gap=float(d('two_lane_side_gap', 1.6).value),
             solid_confirm=int(d('solid_confirm', 3).value),
             entry_lane_idx=int(d('entry_lane_idx', 0).value),
+            stuck_sec=float(d('stuck_sec', 1.0).value),
             wheelbase=wheelbase,
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
                                      min_hits=int(d('min_hits', 2).value),

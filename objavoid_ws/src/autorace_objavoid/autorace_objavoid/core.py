@@ -234,7 +234,7 @@ class ObjAvoid:
                  change_clearance=1.0, change_stop_gap=0.18, change_front_stop_gap=0.10,
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
                  lane_recovery_timeout=2.5, stale_clear_sec=2.0, side_box_margin=0.5, two_lane_gap=1.0,
-                 two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0):
+                 two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -272,6 +272,10 @@ class ObjAvoid:
         self.side_box_margin = side_box_margin   # 옆 차로 박스가 내 차로 박스보다 이만큼 이상 멀어야 그 차로로 (0 = 끔)
         self.two_lane_gap = two_lane_gap         # 두 칸 변경: 내 차로 박스가 이만큼 이상 멀 때만 (0 = 끔)
         self.two_lane_side_gap = two_lane_side_gap   # 두 칸 변경: 건너가는 옆 차로 박스는 이만큼 이상 멀어야 함
+        # 앞이 막혔는데 갈 곳이 없어(no_path) 이 시간(s) 넘게 서 있으면 '모름(unknown)' 경계도 넘는다 (실선은 여전히 X).
+        # 12-09 bag 180944 60.7~68.5 초: 2차로에서 0.53 m 앞 박스, 오른쪽 경계가 unknown 이라 8 초 정지 (0 = 끔)
+        self.stuck_sec = stuck_sec
+        self.no_path_t = None
         self.stopped_since = None    # 이 클래스가 정지(0) 명령을 내기 시작한 시각
         self.cam_seen_t = None       # 카메라에 fixed_obstacle 이 마지막으로 보인 시각
         self.stale_clears = 0
@@ -366,17 +370,19 @@ class ObjAvoid:
             m &= obs[:, 0] >= near_min      # 앞면이 이보다 뒤 = 이미 차 옆 → 앞 막힘 아님
         return float(obs[m, 0].min() - self.front) if m.any() else None
 
-    def can_cross(self, side, s, use_known_edge=False):
+    def can_cross(self, side, s, use_known_edge=False, relax=False):
         if abs(side) != 1:
             return False
         near = (self.left if side > 0 else self.right).get(s)
         opposite = (self.right if side > 0 else self.left).get(s)
+        if near == UNKNOWN and relax and (self.lane_idx is None or 1 <= self.lane_idx - side <= 3):
+            return True     # 오래 막힘: 그쪽에 차로가 있으면 경계 모름이어도 넘음 (차로 비었는지는 _reject 가 확인)
         if near == UNKNOWN and use_known_edge and self.lane_idx == 2 + side and opposite == SOLID:
             return True
         return near == DASHED or (near == UNKNOWN and not self.require_dashed)
 
-    def _reject(self, side, s, obs, clearance=None, use_known_edge=False):
-        if not self.can_cross(side, s, use_known_edge=use_known_edge):
+    def _reject(self, side, s, obs, clearance=None, use_known_edge=False, relax=False):
+        if not self.can_cross(side, s, use_known_edge=use_known_edge, relax=relax):
             return (self.left if side > 0 else self.right).get(s)
         x1 = None if clearance is None else self.front + clearance
         if self.cam_gap(obs, side, x0=-self.car_rear, x1=x1) is not None:
@@ -420,7 +426,7 @@ class ObjAvoid:
             return n if 1 <= n <= 3 else None
         return f'{side:+d}' if side else '0'
 
-    def choose(self, s, obs, blocked_gap, center=False):
+    def choose(self, s, obs, blocked_gap, center=False, relax=False):
         """인접 차로의 진입 공간을 확인하고, 먼 장애물은 방향의 우선순위에만 쓴다.
         옆 차로 박스가 내 차로 박스보다 side_box_margin 이상 멀지 않으면 그 차로는 뺀다 (12-09 bag 133146 61.79 초:
         2차로 박스 1.00 m < 내 차로 1.20 m 인데 2차로로 꺾어 충돌). 가장자리 차로에서 옆 차로가 박스로 막혔으면 두 칸."""
@@ -433,7 +439,7 @@ class ObjAvoid:
         candidates = {}
         clearance = max(self.change_clearance, self.side_near + self.stop_gap)
         for side in (1, -1):
-            reason = self._reject(side, s, obs, clearance, use_known_edge=True)
+            reason = self._reject(side, s, obs, clearance, use_known_edge=True, relax=relax)
             if not reason and self.side_box_margin > 0 and lanes[side] is not None and \
                     lanes[side] < blocked_gap + self.side_box_margin:
                 reason = f'lane_blocked {lanes[side]:.2f}'
@@ -723,8 +729,17 @@ class ObjAvoid:
                 change = self._replan_toward_center(s, obs, blocked_gap, lat)
 
         cooldown_done = s - self.last_change_s > self.change_cooldown
+        if self.state != self.ACTIVE:
+            self.no_path_t = None
         if self.state == self.ACTIVE and not finished_change and (cooldown_done or blocked_gap is not None):
-            side = self.choose(s, obs, blocked_gap, center)
+            relax = self.stuck_sec > 0 and self.no_path_t is not None and now - self.no_path_t >= self.stuck_sec
+            side = self.choose(s, obs, blocked_gap, center, relax=relax)
+            self.info['stuck_relax'] = relax
+            if side is None:
+                if self.no_path_t is None:
+                    self.no_path_t = now
+            else:
+                self.no_path_t = None
             visible_exit = side and self.lane_ref is not None and lat is not None and (
                 self.left if side > 0 else self.right).get(s) == DASHED
             if side and lane_ok and (not danger or visible_exit):
