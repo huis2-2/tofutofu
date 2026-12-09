@@ -722,3 +722,12 @@ def test_stuck_relax_still_needs_free_side_lane():
     for t in (10.0, 11.5, 13.0):
         v, change = run(oa, 0.0, boxes, now=t, **kw)
         assert change == 0
+
+
+def test_never_changes_off_track_even_if_edge_reads_dashed():
+    """bag 133146 재생 (cam_max_range 2.0): 1차로인데 왼쪽 경계를 dashed 로 읽어 왼쪽 변경 → 트랙 밖."""
+    oa = ObjAvoid()
+    oa.lane_idx = 1
+    v, change = run(oa, 0.0, cam((1.0, 0.0), (0.6, -0.55)), course_known=True)   # 양쪽 점선, 오른쪽 차로 막힘
+    assert change != 1
+    assert oa.info['rejected'][1] == 'off_track'

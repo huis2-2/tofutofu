@@ -384,6 +384,10 @@ class ObjAvoid:
     def _reject(self, side, s, obs, clearance=None, use_known_edge=False, relax=False):
         if not self.can_cross(side, s, use_known_edge=use_known_edge, relax=relax):
             return (self.left if side > 0 else self.right).get(s)
+        if self.lane_idx is not None and not 1 <= self.lane_idx - side <= 3:
+            # 차로 번호상 그쪽엔 차로가 없음 (1차로 왼쪽 / 3차로 오른쪽 = 트랙 밖). 경계를 점선으로 잘못 읽어도 X
+            # (12-09 bag 133146 재생: cam_max_range 2.0 에서 1차로인데 왼쪽 경계를 dashed 로 읽고 왼쪽 변경)
+            return 'off_track'
         x1 = None if clearance is None else self.front + clearance
         if self.cam_gap(obs, side, x0=-self.car_rear, x1=x1) is not None:
             return 'occupied'
