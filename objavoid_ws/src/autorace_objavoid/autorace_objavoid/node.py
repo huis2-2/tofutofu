@@ -22,7 +22,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8, String
 
-from .core import ObjAvoid, ObstacleMap, boxes_to_footprints, filter_far
+from .core import ObjAvoid, ObstacleMap, boxes_to_footprints, filter_far, seen_cap, sees_obstacle
 
 try:
     from autorace_yolo.classes import SIGN_NAMES
@@ -96,6 +96,10 @@ class ObjAvoidNode(Node):
         self.slow_speed = float(d('max_speed', 0.45).value)
         # 장애물을 찾는 중(비활성) 고정 속도 구간 전진 속도. 회피 중에는 max_speed 그대로. 0 이하 = max_speed
         self.search_speed = float(d('search_speed', 0.0).value)
+        # (12-09) 고정 속도 구간에서 박스(거리 무관)를 보면 seen_hold_sec 동안 seen_slow_speed 이하. 0 = 끔
+        self.seen_slow_speed = float(d('seen_slow_speed', 0.0).value)
+        self.seen_hold_sec = float(d('seen_hold_sec', 1.5).value)
+        self.seen_t = float('-inf')
         self.fixed_speed_stages = [int(x) for x in d('fixed_speed_stages', [6]).value]
         self.watch_speed = float(d('watch_speed', 0.4).value)   # 회피 전 내 구간 주행 상한 (장애물 찾는 중)
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
@@ -225,6 +229,8 @@ class ObjAvoidNode(Node):
 
     def on_dets(self, msg):
         self.fork_vote(msg.data)
+        if sees_obstacle(msg.data, self.obstacle_idx, self.cam_conf):
+            self.seen_t = time.monotonic()
         if self.ground is None:
             return
         fp = boxes_to_footprints(msg.data, self.obstacle_idx, self.ground.width,
@@ -293,6 +299,8 @@ class ObjAvoidNode(Node):
             v = self.slow_speed
         elif fixed_speed and not active and lane_ok and v_lane > 0.0 and not self.cone_active:
             v = self.search_speed if self.search_speed > 0.0 else self.slow_speed
+        if fixed_speed:
+            v = seen_cap(v, now, self.seen_t, self.seen_hold_sec, self.seen_slow_speed)
         if active != self.was_active:
             self.get_logger().info(f'objavoid {"시작" if active else "종료"} ({self.core.reason}, 구간 {self.stage})')
             self.was_active = active

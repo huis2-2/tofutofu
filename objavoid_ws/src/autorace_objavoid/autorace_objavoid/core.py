@@ -62,6 +62,19 @@ def filter_far(footprints, near_range, max_steer, steer):
     return fp[~far]
 
 
+def sees_obstacle(detections, obstacle_idx, min_conf):
+    """YOLO 검출 (N*6: cls, conf, x1, y1, x2, y2) 에 고정 장애물이 하나라도 있는지. 거리 제한 없음."""
+    d = np.asarray(detections, np.float64).reshape(-1, 6)
+    return bool(np.any((np.round(d[:, 0]) == obstacle_idx) & (d[:, 1] >= min_conf)))
+
+
+def seen_cap(v, now, seen_t, hold, cap):
+    """박스를 본 뒤 hold 초 동안 전진 속도를 cap 이하로. cap <= 0 이면 그대로."""
+    if v is None or v <= 0.0 or cap <= 0.0 or now - seen_t >= hold:
+        return v
+    return min(v, cap)
+
+
 def lane_reference(path, max_shift=0.6, x_far=3.0):
     """차선 경로 (N,2, 차량 좌표) → 차로 판단용 기준선 (xs, ys). 없거나 쓸 수 없으면 None.
 

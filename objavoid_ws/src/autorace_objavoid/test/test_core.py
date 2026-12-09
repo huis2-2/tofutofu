@@ -665,3 +665,22 @@ def test_far_observation_needs_second_sighting():
     m2 = ObstacleMap(min_hits=1, far_x=1.5)
     m2.add(cam((1.0, 0.0)))
     assert len(m2.bounds()) == 1                                # 가까운 박스는 한 번에
+
+
+def test_sees_obstacle_any_distance():
+    from autorace_objavoid.core import sees_obstacle
+    far_box = [8, 0.9, 0.4, 0.05, 0.5, 0.12]   # 화면 위쪽 작은 박스 (1.5 m 밖)
+    assert sees_obstacle(far_box, 8, 0.3)
+    assert not sees_obstacle([8, 0.2, 0.4, 0.05, 0.5, 0.12], 8, 0.3)   # 신뢰도 낮음
+    assert not sees_obstacle([7, 0.9, 0.4, 0.05, 0.5, 0.12], 8, 0.3)   # 콘
+    assert not sees_obstacle([], 8, 0.3)
+
+
+def test_seen_cap():
+    from autorace_objavoid.core import seen_cap
+    assert seen_cap(0.75, 10.0, 9.0, 1.5, 0.3) == 0.3       # 1 초 전에 봄
+    assert seen_cap(0.75, 10.0, 8.0, 1.5, 0.3) == 0.75      # 2 초 전 → 해제
+    assert seen_cap(0.2, 10.0, 9.9, 1.5, 0.3) == 0.2        # 이미 느리면 그대로
+    assert seen_cap(0.0, 10.0, 9.9, 1.5, 0.3) == 0.0        # 정지는 유지
+    assert seen_cap(None, 10.0, 9.9, 1.5, 0.3) is None
+    assert seen_cap(0.75, 10.0, 9.9, 1.5, 0.0) == 0.75      # 0 = 끔
