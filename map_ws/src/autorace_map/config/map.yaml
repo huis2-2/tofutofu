@@ -27,7 +27,7 @@ map_node:
 
     # ── 보조 기능 (전부 false = 로그 모드: 주행에 영향 없음) ────────────────────────────
     lost_follow: false     # 차선을 놓치면 지도 곡률대로 조금 더 가며 다시 찾기
-    corner_slow: false     # 코너 전 미리 감속 (속도를 낮추기만)
+    corner_slow: true      # (12-09 켬: bag 192649 3구간 첫 코너에 1.2~1.3 m/s 로 진입, 카메라 경로 곡률은 코너 0.1 초 전에야 커져서 늦게 꺾고 바깥으로) 코너 전 미리 감속 (속도를 낮추기만)
     corner_line: true      # (12-09 켬: 실측 풀조향 반경 0.73~0.98 m > 코너 중앙선 R0.625 → 차선 중앙으로는 무조건 밀림. 아웃-인-아웃이면 실효 반경 ≈ 0.625 + 5.8 × offset) 코너 아웃-인-아웃 (/lane/offset, 이게 켜진 동안 lane 의 커브 바깥 붙기는 자동으로 꺼짐)
     camera_check: false    # 카메라 곡률이 지도와 크게 다르면 속도만 낮춤
 
@@ -38,8 +38,8 @@ map_node:
     lost_lookahead: 0.3    # m. 이만큼 앞의 지도 곡률로 조향
     # corner_slow
     corner_a_lat: 1.0      # m/s² 코너 속도 = √(a_lat × 반지름) → R0.625 에서 0.79 m/s
-    corner_decel: 1.5      # m/s² 코너까지 남은 거리만큼 여유
-    corner_slow_dist: 1.5  # 코너 이 거리 앞부터
+    corner_decel: 0.5      # (1.5 → 0.5: 실제 감속 ~1 m/s² + 명령 지연 0.3 s 를 감안해 일찍) m/s² 코너까지 남은 거리만큼 여유
+    corner_slow_dist: 2.0  # (1.5 → 2.0) 코너 이 거리 앞부터
     # corner_line
     corner_line_offset: 0.08  # m 최대 옆 이동 (차선 폭 0.5 에서 선을 안 밟을 만큼)
     corner_line_entry: 0.8    # 코너 이 거리 앞부터 바깥으로
