@@ -812,3 +812,38 @@ def test_fork_waits_slowly_while_side_box_blocks():
     oa2.on_fork(1, 0.0)
     run(oa2, 0.0, cam(), course_known=True, lat=0.0, heading=0.0)
     assert oa2.state == oa2.CHANGING and oa2.change_side == 1   # 옆이 비면 바로 변경
+
+
+def test_lane_recovery_turns_back_toward_lane_when_skewed_and_lane_gave_up():
+    """12-10 bag 001327 51.2~63.7 초: 변경 중 차선 방향 +0.42 rad (차가 오른쪽으로 틀어짐)를 마지막으로 차선을 놓치고
+    lane 은 찾기를 끝내 속도 0 → 12 초 정지. 마지막 차선 방향 쪽(왼쪽)으로 꺾으며 천천히 가야 한다."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.heading_recovery_min = 0.15
+    _, change = oa.step(0.0, False, True, 0.45, cam_obs=cam((1.1, 0.0)), course_known=True, center=True, now=0.0)
+    assert change == -1
+    oa.map.reset()
+    oa.step(0.1, True, True, 0.30, cam_obs=cam(), lat=-0.19, heading=0.42, steer=-0.10, now=1.0)
+    assert oa.state == oa.CHANGING
+    v, _ = oa.step(0.15, True, True, 0.0, cam_obs=cam(), steer=-0.10, allow_lane_recovery=True, now=1.2)
+    assert v > 0.0 and oa.reason == 'lane_recovery'
+    assert oa.info['recover_steer'] > 0.3              # 왼쪽 끝까지
+    # 왼쪽으로 꺾으며 0.3 m 가면 방향 오차가 거의 없어짐 → 조향 풀기
+    s, t = 0.15, 1.2
+    for _ in range(10):
+        s += 0.03
+        t += 0.15
+        v, _ = oa.step(s, True, True, 0.0, cam_obs=cam(), steer=oa.info.get('recover_steer', 0.0),
+                       allow_lane_recovery=True, now=t)
+    assert abs(oa._heading_error()) < 0.1 and v > 0.0
+    assert abs(oa.info['recover_steer']) < 0.15
+    # 거리 제한 (0.6 m)
+    v, _ = oa.step(0.8, True, True, 0.0, cam_obs=cam(), steer=0.0, allow_lane_recovery=True, now=t + 0.1)
+    assert v == 0.0 and oa.reason == 'lane_recovery_limit'
+
+
+def test_lane_recovery_not_allowed_keeps_lane_zero_stop():
+    oa = _lane_recovery_start()
+    oa.heading_recovery_min = 0.15
+    v, _ = oa.step(0.15, True, True, 0.0, cam_obs=cam(), allow_lane_recovery=False, now=1.2)
+    assert v == 0.0 and oa.info.get('lane_zero')

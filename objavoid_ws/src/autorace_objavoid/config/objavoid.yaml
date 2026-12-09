@@ -35,7 +35,10 @@ objavoid_node:
     two_lane_gap: 1.0            # m. (12-09) 가장자리 차로에서 옆 차로도 박스로 막혔으면 두 칸 변경. 내 차로 박스가 이 거리 이상일 때만.
                                  #   안 되면 정지 (박스로 꺾어 들어가지 않음). 0 = 두 칸 끔
     two_lane_side_gap: 1.6       # m. 두 칸 변경 때 비스듬히 건너가는 옆 차로 박스까지 최소 거리 (반경 0.72 m 로는 1.0 m 앞 박스 못 비킴)
-    lane_recovery_stages: [7]    # 갈림길에서만 변경 중 차선이 잠깐 끊겨도 저속 직진 재탐색
+    lane_recovery_stages: [6, 7] # (6 추가, 12-10 bag 001327 51.5~63.7 초: 장애물 차선 변경 중 40° 틀어져 차선 놓침 → 12 초 정지) 변경 중 차선이 끊기면 저속 재탐색
+    heading_recovery_min: 0.15   # rad. 마지막 차선 방향 − 그 뒤 꺾은 양이 이보다 크면 그쪽으로 꺾으며 재탐색 (직진 대신). 0 = 끔
+    heading_recovery_gain: 1.5   # 조향 = gain × 방향 오차 (좌 0.349 / 우 0.447 로 자름)
+    heading_recovery_distance: 0.6  # m. 방향 되돌리기 재탐색 최대 거리 (0.42 rad 를 왼쪽 끝까지로 되돌리는 데 약 0.3 m)
     lane_recovery_speed: 0.20    # m/s
     lane_recovery_distance: 0.35 # m
     lane_recovery_timeout: 2.5   # s. 재탐색 최대 시간

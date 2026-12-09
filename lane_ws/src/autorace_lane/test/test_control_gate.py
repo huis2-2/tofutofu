@@ -619,3 +619,28 @@ def test_large_steering_caps_speed_even_when_estimated_curvature_is_zero():
     for i in range(7, 13):
         speed, steer, _ = controller.step(i * 0.033, 0.033, True, straight, 0.0, 1.0, boost=True)
     assert speed == 1.4
+
+
+def test_straight_lookahead_softens_offset_correction():
+    """12-10 bag 001327 19.5 초: 직선에서 오른쪽으로 15 cm 밀림, 0.85 m/s. Ld 0.46 → +0.39 (왼쪽 끝) 이던 것을 줄인다."""
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController, path_is_straight
+    xs = np.linspace(0.35, 1.3, 16)
+    off = np.column_stack([xs, np.full_like(xs, 0.15)])
+    curve = _arc_right()
+    p = ControlParams(lookahead_base=0.20, lookahead_gain=0.30, steer_filter=1.0, steer_rate_max=0.0, accel=100.0)
+    assert path_is_straight(off, p) and not path_is_straight(curve, p)
+
+    def run(v):
+        c = LaneController(p)
+        out = 0.0
+        for k in range(15):
+            _, out, _ = c.step(0.033 * k, 0.033, True, off, 0.0, v, lat=0.15)
+        return out
+    s_old = run(0.85)
+    p.straight_lookahead = 0.70
+    s_new = run(0.85)
+    assert s_old > 0.3 and 0.1 < s_new < 0.2
+    s_slow = run(0.3)
+    p.straight_lookahead = 0.0
+    assert s_slow == run(0.3)                              # 느리면 예전 그대로

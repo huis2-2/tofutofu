@@ -9,6 +9,10 @@ import numpy as np
 @dataclass
 class ControlParams:
     wheelbase: float = 0.26
+    straight_lookahead: float = 0.0   # m. 직선(경로 방향 변화 < straight_max_turn, 앞 곡률 0, 지도 코너 아님)이고
+                                      #   straight_min_speed 이상이면 Ld 를 이만큼 이상으로. 0 = 끔
+    straight_max_turn: float = 0.12   # rad
+    straight_min_speed: float = 0.5   # m/s
     lookahead_min: float = 0.35
     lookahead_max: float = 1.20
     lookahead_base: float = 0.25   # Ld = base + gain * v
@@ -140,9 +144,21 @@ def lookahead_point(path, ld):
     return p0 + t * (p1 - p0)
 
 
-def pure_pursuit(path, speed, p: ControlParams):
+def path_is_straight(path, p: ControlParams):
+    """경로 첫 구간과 끝 구간 방향 차이가 straight_max_turn 보다 작고 길이가 0.4 m 이상이면 직선."""
+    if path is None or len(path) < 4:
+        return False
+    if float(np.hypot(*(path[-1] - path[0]))) < 0.4:
+        return False
+    a0 = math.atan2(*(path[1] - path[0])[::-1])
+    a1 = math.atan2(*(path[-1] - path[-2])[::-1])
+    return abs(math.remainder(a1 - a0, 2 * math.pi)) < p.straight_max_turn
+
+
+def pure_pursuit(path, speed, p: ControlParams, ld_floor=0.0):
     ld = float(np.clip(p.lookahead_base + p.lookahead_gain * max(0.0, speed),
                        p.lookahead_min, p.lookahead_max))
+    ld = max(ld, ld_floor)
     tx, ty = lookahead_point(path, ld)
     ld_act = max(1e-3, math.hypot(tx, ty))
     alpha = math.atan2(ty, tx)
@@ -363,7 +379,14 @@ class LaneController:
         if valid and path is not None and len(path) >= 2:
             self.last_valid_t = t
             trusted = self._trust(lat, heading)
-            want, target, ld = pure_pursuit(path, measured_speed, p)
+            # 12-10 bag 001327 19.5·27.1·28.7 초: 직선 0.85 m/s 에서 Ld 0.46 m → 오른쪽으로 15 cm 밀린 걸 왼쪽 끝까지(+0.34)
+            # 꺾고 (조향 반응 0.2~0.25 초 늦음) 넘어가서 와리가리. 직선에서 빠를 때만 멀리 본다 (커브 입구는 그대로)
+            ld_floor = 0.0
+            if p.straight_lookahead > 0 and measured_speed >= p.straight_min_speed and \
+                    (hint is None or float(hint.get('speed_cap', 99.0)) >= 98.0) and \
+                    curve_ahead(path, p) == 0.0 and path_is_straight(path, p):
+                ld_floor = p.straight_lookahead
+            want, target, ld = pure_pursuit(path, measured_speed, p, ld_floor)
             pp = want
             want, ff = curvature_floor(want, path, p, single, heading, only_line)
             if p.curv_ff_hold > 0:

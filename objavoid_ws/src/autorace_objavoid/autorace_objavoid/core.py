@@ -242,7 +242,8 @@ class ObjAvoid:
                  blocked_approach_speed=0.20, blocked_approach_gap=0.50,
                  change_clearance=1.0, change_stop_gap=0.18, change_front_stop_gap=0.10,
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
-                 lane_recovery_timeout=2.5, stale_clear_sec=2.0, stale_keep_x=0.0, side_box_margin=0.5, two_lane_gap=1.0,
+                 lane_recovery_timeout=2.5, heading_recovery_min=0.0, heading_recovery_gain=1.5,
+                 heading_recovery_distance=0.6, max_left=0.349, max_right=0.447, stale_clear_sec=2.0, stale_keep_x=0.0, side_box_margin=0.5, two_lane_gap=1.0,
                  two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
                  wait_lane_idx=False, fork_wait_speed=0.0):
         self.w = lane_width
@@ -287,6 +288,16 @@ class ObjAvoid:
         self.lane_recovery_speed = lane_recovery_speed
         self.lane_recovery_distance = lane_recovery_distance
         self.lane_recovery_timeout = lane_recovery_timeout
+        # 차선을 놓쳤을 때 마지막으로 본 차선 방향과 그 뒤 꺾은 양으로 차를 차선 방향으로 되돌리며 재탐색.
+        # heading_recovery_min (rad) 보다 많이 틀어졌을 때만. 0 = 끔 (예전처럼 직진 재탐색만)
+        self.heading_recovery_min = heading_recovery_min
+        self.heading_recovery_gain = heading_recovery_gain
+        self.heading_recovery_distance = heading_recovery_distance
+        self.max_left = max_left
+        self.max_right = max_right
+        self.lane_hd = None          # 마지막으로 본 차선 경로 방향 (rad, + 왼쪽)
+        self.yaw_since_hd = 0.0      # 그 뒤 차가 돈 양 (조향 × 거리 적분)
+        self.hd_prev_s = None
         self.car_rear = car_rear
         # 서 있는 동안 카메라가 박스를 못 보면 장애물 기억을 비움 (0 = 끔). 기억은 주행 거리로만 지워져서
         # 서 있으면 영영 안 지워진다 (12-09 bag 131343 64.4 초~: YOLO 는 아무것도 못 보는데 기억 속 박스 '정면 0.05' 로 23 초 정지)
@@ -567,6 +578,7 @@ class ObjAvoid:
         self.merged = 0
         self.recovery_start = None
         self.last_straight_path_t = float('-inf')
+        self.lane_hd = None
         self.changes += 1
         self.requested = True
         self.left.reset()
@@ -583,26 +595,50 @@ class ObjAvoid:
         # 뒤 차축과 전방 기준점이 모두 차체 폭을 남겨 두고 차로 안에 있어야 한다.
         return max(abs(lat), abs(rear_offset)) < self.w / 2 - self.corridor_half
 
+    def _track_heading(self, s, lat, heading, steer):
+        """차선 방향 기억: 보이면 갱신, 안 보이면 그 뒤 돈 양을 조향·거리로 적분."""
+        ds = 0.0 if self.hd_prev_s is None else s - self.hd_prev_s
+        self.hd_prev_s = s
+        if lat is not None and heading is not None:
+            self.lane_hd, self.yaw_since_hd = heading, 0.0
+            self.recovery_start = None
+        elif self.lane_hd is not None:
+            self.yaw_since_hd += ds * math.tan(steer) / self.map.L
+
+    def _heading_error(self):
+        """차선 방향 − 차 방향 (rad, + = 차선이 왼쪽). 모르면 None."""
+        return None if self.lane_hd is None else self.lane_hd - self.yaw_since_hd
+
     def _recover_lane(self, s, now, obs, v_lane):
-        """차선이 잠깐 끊겼을 때 확인된 직진 방향으로만 짧게 이동한다."""
+        """차선이 잠깐 끊겼을 때 짧게 이동하며 다시 찾는다. 확인된 직진 방향이면 직진,
+        차가 차선에 비스듬하면(heading_recovery_min 이상) 차선 방향으로 되돌리며 (12-10 bag 001327)."""
         if min(self.lane_recovery_speed, self.lane_recovery_distance, self.lane_recovery_timeout) <= 0:
             return 0.0
         if self.cam_gap(obs, 0, x0=self.front - 0.05, x1=self.front + self.blocked_approach_gap,
                         lane_relative=False) is not None:
             self.reason = 'obstacle_close'
             return 0.0
+        err = self._heading_error()
+        turn = self.heading_recovery_min > 0 and err is not None and abs(err) >= self.heading_recovery_min
         if self.recovery_start is None:
-            if now - self.last_straight_path_t > 0.5:
+            if not turn and now - self.last_straight_path_t > 0.5:
                 self.reason = 'lane_recovery_wait'
                 return 0.0
             self.recovery_start = (s, now)
         start_s, start_t = self.recovery_start
-        if s - start_s >= self.lane_recovery_distance or now - start_t >= self.lane_recovery_timeout:
+        limit = max(self.lane_recovery_distance, self.heading_recovery_distance if turn else 0.0)
+        if s - start_s >= limit or now - start_t >= self.lane_recovery_timeout:
             self.reason = 'lane_recovery_limit'
             return 0.0
         self.reason = 'lane_recovery'
-        self.info.update(lane_recovery=True, creep=True)
-        return min(v_lane, self.avoid_speed, self.lane_recovery_speed)
+        steer = 0.0
+        if err is not None and self.heading_recovery_min > 0:
+            steer = max(-self.max_right, min(self.max_left, self.heading_recovery_gain * err))
+            if abs(err) < 0.5 * self.heading_recovery_min:
+                steer = 0.0
+        self.info.update(lane_recovery=True, creep=True, recover_steer=steer, heading_err=err)
+        return min(v_lane, self.avoid_speed, self.lane_recovery_speed) if v_lane > 0 else \
+            min(self.avoid_speed, self.lane_recovery_speed)
 
     def _replan_toward_center(self, s, obs, blocked_gap, lat):
         """바깥 차로 진입 중 앞이 막히면 확인된 점선 너머 가운데 차로를 다시 본다."""
@@ -761,6 +797,8 @@ class ObjAvoid:
                         return min(v_lane, self.fork_wait_speed), 0
                     return None, 0
 
+        if self.state == self.CHANGING:
+            self._track_heading(s, lat if lane_ok else None, heading if lane_ok else None, steer)
         if self.state == self.CHANGING and not change:
             if now is None:
                 now = time.monotonic()
@@ -843,6 +881,10 @@ class ObjAvoid:
         if not lane_ok:
             self.reason = 'lane_stale'
             return 0.0, change
+        if v_lane <= 0.0 and self.state == self.CHANGING and allow_lane_recovery and not change and \
+                (self.lane_ref is None or lat is None):
+            # 12-10 bag 001327 51.5~63.7 초: 차선 변경 중 40° 틀어진 채 차선을 놓침 → lane 이 찾기 끝내고 0 → 12 초 정지
+            return self._recover_lane(s, now, obs, v_lane), change
         if v_lane <= 0.0:
             self.info['lane_zero'] = True   # lane 이 차선을 놓쳐서 0 → 경로 확인 없이 강제로 올리지 않음
             return 0.0, change

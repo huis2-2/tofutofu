@@ -83,6 +83,11 @@ class ObjAvoidNode(Node):
             lane_recovery_speed=float(d('lane_recovery_speed', 0.20).value),
             lane_recovery_distance=float(d('lane_recovery_distance', 0.35).value),
             lane_recovery_timeout=float(d('lane_recovery_timeout', 2.5).value),
+            heading_recovery_min=float(d('heading_recovery_min', 0.0).value),
+            heading_recovery_gain=float(d('heading_recovery_gain', 1.5).value),
+            heading_recovery_distance=float(d('heading_recovery_distance', 0.6).value),
+            max_left=float(d('recovery_max_left', 0.349).value),
+            max_right=float(d('recovery_max_right', 0.447).value),
             stale_clear_sec=float(d('stale_clear_sec', 2.0).value),
             stale_keep_x=float(d('stale_keep_x', 0.0).value),
             side_box_margin=float(d('side_box_margin', 0.5).value),
@@ -327,7 +332,10 @@ class ObjAvoidNode(Node):
         m.header.stamp = self.get_clock().now().to_msg()
         m.header.frame_id = 'base_link'
         m.drive.speed = float(v)
-        m.drive.steering_angle = float(self.lane.drive.steering_angle) if lane_ok and not recovering else 0.0
+        if recovering:
+            m.drive.steering_angle = float(self.core.info.get('recover_steer', 0.0))
+        else:
+            m.drive.steering_angle = float(self.lane.drive.steering_angle) if lane_ok else 0.0
         self.pub.publish(m)
 
     def _diag(self, v, v_lane, lane_ok, now):
