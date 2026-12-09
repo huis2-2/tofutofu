@@ -417,6 +417,37 @@ def test_outer_far_right_floor_needs_persistence_and_no_bias():
     assert s_bias[-1] > 0                                 # 갈림길(bias) 에선 안 씀
 
 
+def test_map_corner_floor_only_with_outer_line():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    xs = np.linspace(0.6, 1.5, 10)
+    left = np.column_stack([xs, 0.3 * (xs - xs[0])])       # 바깥(왼쪽) 선만 보이고 경로가 왼쪽을 향함 (bag 193115)
+    p = ControlParams(map_corner_gain=1.0, map_corner_min=0.2, steer_filter=1.0, curv_block_counter=1.0)
+    hint = {'speed_cap': 99.0, 'lost_steer': -0.39, 'lost_speed': 0.0, 'lost_dist': 0.8}
+    _, s, info = LaneController(p).step(0.0, 0.033, True, left, 0.3, 0.8, lat=0.0, only_line=1, hint=hint)
+    assert s <= -0.39 + 1e-6 and info['map_corner']
+    _, s_both, _ = LaneController(p).step(0.0, 0.033, True, left, 0.3, 0.8, lat=0.0, only_line=0, hint=hint)
+    assert s_both > -0.2                                    # 두 선 다 보이면 카메라 그대로
+    _, s_off, _ = LaneController(p).step(0.0, 0.033, True, left, 0.3, 0.8, lat=0.0, only_line=1,
+                                         hint=dict(hint, lost_steer=0.0))
+    assert s_off > -0.2                                     # 지도상 코너 밖
+
+
+def test_head_floor_only_near_map_corner():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    xs = np.linspace(1.0, 1.5, 8)
+    far = np.column_stack([xs, -0.16 - 0.3 * (xs - 1.0)])  # 오른쪽 선만 멀리, heading −0.47 (bag 193115 36.0 초)
+    p = ControlParams(head_floor_gain=1.0, head_floor_dead=0.1, head_floor_map_gate=1.0, curve_right_only=1.0,
+                      steer_filter=1.0, curv_block_counter=0.0)
+    far_hint = {'speed_cap': 99.0, 'lost_steer': 0.0, 'lost_speed': 0.0, 'lost_dist': 0.8}
+    _, s_far, _ = LaneController(p).step(0.0, 0.033, True, far, -0.47, 0.8, lat=0.0, only_line=-1, hint=far_hint)
+    _, s_near, _ = LaneController(p).step(0.0, 0.033, True, far, -0.47, 0.8, lat=0.0, only_line=-1,
+                                          hint=dict(far_hint, speed_cap=1.1))
+    _, s_nomap, _ = LaneController(p).step(0.0, 0.033, True, far, -0.47, 0.8, lat=0.0, only_line=-1)
+    assert s_far > -0.2 and s_near <= -0.37 + 1e-6 and s_nomap <= -0.37 + 1e-6
+
+
 def test_ff_hold_decays_instead_of_dropping():
     import numpy as np
     from autorace_lane.control_core import ControlParams, LaneController

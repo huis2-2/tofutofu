@@ -43,6 +43,9 @@ class ControlParams:
                                    #   → 오른쪽 최소 outer_head_steer. 0 = 끔. 경로가 짧고 휘어 PP 가 직진만 겨눌 때
                                    #   (12-07 bag 140237 라바콘 전 우커브: heading −0.6~−1.2 인데 조향 −0.07 → 바깥으로)
     outer_head_steer: float = 0.35 # rad. 그때 오른쪽 최소 조향
+    map_corner_gain: float = 0.0   # 지도상 코너 안(/map/hint lost_steer)인데 바깥 선만 보이면 지도 조향 × 이 값을 최소 조향으로. 0 = 끔
+    map_corner_min: float = 0.2    # rad. 지도 조향이 이보다 클 때만 (코너 안)
+    head_floor_map_gate: float = 0.0  # 1 = 지도(/map/hint)가 있으면 코너 감속 거리(speed_cap < 99) 안에서만 head_floor. 0 = 지도 무시
     outer_head_frames: float = 3.0 # 연속 프레임 수
     curv_ff_hold: float = 0.0      # s. ff 가 약해지거나 꺼지면 바로 떨어뜨리지 않고 이 시간에 걸쳐 줄임 (0 = 바로).
                                    #   선이 깜빡여(바깥 선만 ↔ 양쪽) ff 가 −20° ↔ 0 으로 튀며 와리가리하는 것 방지
@@ -386,8 +389,12 @@ class LaneController:
                 elif abs(pp) >= p.lat_i_steer and p.lat_i_decay > 0:
                     self.lat_i *= max(0.0, 1.0 - p.lat_i_decay * dt)
                 want += self.lat_i
+            # 12-09 bag 193115 36.0 초: 3구간 시작(코너 4.3 m 앞) 오른쪽 선만 멀리 보여 heading −0.47 로 잘못 나옴 →
+            # head_floor 가 −0.37 rad 로 꺾어 와리가리 시작. 지도가 있으면 코너 근처에서만
+            near_corner = (p.head_floor_map_gate <= 0 or hint is None or
+                           float(hint.get('speed_cap', 99.0)) < 98.0)
             if p.head_floor_gain > 0 and heading is not None and bias == 0 and only_line < 0 and \
-                    p.curve_right_only > 0 and heading < -p.head_floor_dead:
+                    p.curve_right_only > 0 and heading < -p.head_floor_dead and near_corner:
                 # 12-08 bag 170521 17.6~18.8 초: 3구간 끝 우커브 입구, 안쪽(오른쪽) 선만 보이고 경로 방향 −0.15~−0.31 rad 인데
                 # 경로 시작이 0.6 m 앞이라 PP 가 그 시작점만 겨눠 −0.02 → 1.3 m/s 로 1.2 초 직진 → 선이 화면 밖 → 정지
                 # 오른쪽(안쪽) 선만 보이고 경로가 오른쪽으로 꺾여 있을 때만 (우커브 입구). 갈림길(bias)·free_lr 구간 제외
@@ -409,7 +416,16 @@ class LaneController:
             outer_head = head_now and self.head_n >= p.outer_head_frames
             if outer_head:
                 want = min(want, -p.outer_head_steer)
-            if p.curv_block_counter > 0:
+            map_corner = False
+            if p.map_corner_gain > 0 and hint is not None and bias == 0:
+                # 12-09 bag 193115 3구간 우커브 40.7~41.8 초: 지도는 코너 안(−0.39 rad)인데 바깥(왼쪽) 선만 보여
+                # 경로가 왼쪽(+0.25~+0.8 rad)을 향함 → 1.3 초 직진하다 바깥 선까지 밀림
+                ms = float(hint.get('lost_steer', 0.0))
+                if abs(ms) > p.map_corner_min and only_line * ms < 0:
+                    floor = ms * p.map_corner_gain
+                    want = min(want, floor) if floor < 0 else max(want, floor)
+                    map_corner = True
+            if p.curv_block_counter > 0 and not map_corner:
                 # 앞에 커브가 보이는데 반대쪽으로 꺾으려 하면 0 으로 묶음 (커브 직전 2차식 착시로 PP 가 반대쪽을 겨눔.
                 # 12-04 bag 164418: 우커브 직전 0.45 초 왼쪽/직진 → 바깥 선 넘음)
                 kc = curve_ahead(path, p)
@@ -440,7 +456,7 @@ class LaneController:
             if hint is not None:
                 v = min(v, hint['speed_cap'])   # 지도: 코너 전 감속 / 카메라 의심 (낮추기만)
             self.lost_odo = None
-            info = {'outer_far': outer_far, 'outer_head': outer_head, 'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
+            info = {'outer_far': outer_far, 'outer_head': outer_head, 'map_corner': map_corner, 'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
                     'pp': pp, 'delta': delta,
                     'trusted': trusted}
         elif self._map_lost_follow(hint, odo):
