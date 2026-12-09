@@ -1,6 +1,6 @@
 import numpy as np
 
-from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ObjAvoid, ObstacleMap,
+from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ObjAvoid, ObstacleMap, filter_far,
                                     boxes_to_footprints)
 
 
@@ -539,3 +539,129 @@ def test_fork_lane_recovery_expires_even_without_odometry_progress():
     assert oa.step(0.1, True, True, 0.30, cam_obs=cam(), allow_lane_recovery=True,
                    now=3.7) == (0.0, 0)
     assert oa.reason == 'lane_recovery_limit'
+
+
+def _stopped_by_box(now=0.0):
+    oa = ObjAvoid(stale_clear_sec=2.0)
+    for k in range(2):
+        v, _ = oa.step(0.0, True, True, 1.0, cam_obs=cam((0.26 + 0.15, 0.0)), course_known=True,
+                       lat=0.0, heading=0.0, now=now + 0.03 * k)
+    assert v == 0.0 and oa.map.obs
+    return oa
+
+
+def test_stale_memory_cleared_when_stopped_and_camera_sees_nothing():
+    # bag 131343 64.4 초~: YOLO 는 아무것도 못 보는데 기억 속 박스로 끝까지 정지
+    oa = _stopped_by_box()
+    t, v = 0.03, 0.0
+    while t < 1.9:
+        t += 0.1
+        v, _ = oa.step(0.0, True, True, 1.0, cam_obs=cam(), course_known=True, lat=0.0, heading=0.0, now=t)
+        assert v == 0.0            # 2 초 전에는 그대로 정지
+    for _ in range(3):
+        t += 0.1
+        v, _ = oa.step(0.0, True, True, 1.0, cam_obs=cam(), course_known=True, lat=0.0, heading=0.0, now=t)
+    assert not oa.map.obs and oa.stale_clears == 1 and v > 0.0
+
+
+def test_stale_memory_kept_while_lane_is_lost():
+    # bag 131343 49.5~53 초: 박스가 화면을 덮어 차선이 끊겼는데 YOLO 는 못 잡음 → 진짜 박스일 수 있어 지우지 않음
+    oa = _stopped_by_box()
+    t = 0.03
+    while t < 4.0:
+        t += 0.1
+        oa.step(0.0, True, True, 1.0, cam_obs=cam(), course_known=True, lat=None, heading=None, now=t)
+    assert oa.map.obs and oa.stale_clears == 0
+
+
+def test_stale_memory_kept_while_camera_still_sees_box():
+    oa = _stopped_by_box()
+    t = 0.03
+    while t < 4.0:
+        t += 0.1
+        v, _ = oa.step(0.0, True, True, 1.0, cam_obs=cam((0.26 + 0.15, 0.0)), course_known=True,
+                       lat=0.0, heading=0.0, now=t)
+    assert v == 0.0 and oa.stale_clears == 0
+
+
+def _lane1(**kw):
+    """1차로: 왼쪽 노란 실선, 오른쪽 점선. 차로 폭 0.62 (objavoid.yaml)."""
+    return ObjAvoid(lane_width=0.62, corridor_half=0.12, **kw)
+
+
+def _choose(oa, *boxes):
+    return run(oa, 0.0, cam(*boxes), left=False, right=True, course_known=True, lat=0.0, heading=0.0)
+
+
+def test_does_not_change_into_lane_whose_box_is_closer():
+    # bag 133146 61.79 초: 1차로 박스 1.20 m, 2차로 박스 1.00 m → 2차로로 꺾어 충돌. 이제는 정지
+    oa = _lane1()
+    v, change = _choose(oa, (0.26 + 1.20, 0.0), (0.26 + 1.05, -0.62))
+    assert change == 0 and v == 0.0
+    assert oa.info['rejected'][-1].startswith('lane_blocked')
+    assert oa.info['rejected'][-2].startswith('x2_near')     # 2차로 박스가 가까워 비스듬히 못 건넘
+
+
+def test_two_lane_change_when_adjacent_box_is_far_enough():
+    oa = _lane1()
+    v, change = _choose(oa, (0.26 + 1.20, 0.0), (0.26 + 1.65, -0.62))
+    assert change == -2 and oa.reason == 'change right x2'
+
+
+def test_single_change_when_adjacent_box_is_well_beyond_own_box():
+    oa = _lane1()
+    v, change = _choose(oa, (0.26 + 1.20, 0.0), (0.26 + 1.80, -0.62))
+    assert change == -1
+
+
+def test_confirmed_solid_survives_short_dropouts():
+    # bag 133146 61.2~61.8 초: 노란선을 한 프레임씩 놓쳐 '불확실'이 깜빡임 → 1차로 확정 실패
+    b = Boundary(hold=0.8, solid_confirm=3)
+    for k in range(3):
+        b.update(0.01 * k, True, False)
+    b.update(0.05, False, False)
+    assert b.get(0.05) == SOLID
+    assert b.get(0.9) == UNKNOWN          # hold 거리를 넘으면 불확실
+
+
+def test_one_frame_solid_is_still_dropped():
+    b = Boundary(hold=0.8, solid_confirm=3)
+    b.update(0.0, True, False)
+    b.update(0.01, False, False)
+    assert b.get(0.01) == UNKNOWN
+
+
+def test_entry_lane_prior_in_center_stage():
+    oa = ObjAvoid(entry_lane_idx=1)
+    oa.step(0.0, False, False, 1.0, allowed=False, cam_obs=cam())
+    assert oa.lane_idx is None
+    oa.step(0.0, False, True, 1.0, cam_obs=cam(), center=True, left_tracked=False, right_tracked=False)
+    assert oa.lane_idx == 1
+    oa2 = ObjAvoid(entry_lane_idx=1)
+    oa2.step(0.0, False, True, 1.0, cam_obs=cam(), center=False)
+    assert oa2.lane_idx is None           # 가운데 차로 구간이 아니면 사전값 안 씀
+
+
+def test_entry_lane_prior_overridden_by_observed_boundaries():
+    oa = ObjAvoid(entry_lane_idx=1)
+    for k in range(10):                    # 양쪽 점선 = 2차로를 0.3 m 넘게 봄
+        oa.step(0.05 * k, True, True, 1.0, cam_obs=cam(), center=True)
+    assert oa.lane_idx == 2
+
+
+def test_filter_far_drops_distant_boxes_while_turning():
+    fp = cam((1.0, 0.0), (2.2, -0.6))
+    assert len(filter_far(fp, 1.5, 0.2, steer=-0.35)) == 1     # 커브 중: 먼 박스 버림
+    assert len(filter_far(fp, 1.5, 0.2, steer=0.05)) == 2      # 직진: 둘 다
+    assert len(filter_far(fp, 0.0, 0.2, steer=-0.35)) == 2     # 끔
+
+
+def test_far_observation_needs_second_sighting():
+    m = ObstacleMap(min_hits=1, far_x=1.5)
+    m.add(cam((2.2, 0.0)))
+    assert len(m.bounds()) == 0
+    m.add(cam((2.2, 0.0)))
+    assert len(m.bounds()) == 1
+    m2 = ObstacleMap(min_hits=1, far_x=1.5)
+    m2.add(cam((1.0, 0.0)))
+    assert len(m2.bounds()) == 1                                # 가까운 박스는 한 번에

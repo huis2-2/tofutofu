@@ -5,7 +5,11 @@ objavoid_node:
     # 카메라 설정은 lane.yaml /** 블록 (launch 에서 같이 읽음)
     use_camera: true
     cam_min_conf: 0.3
-    cam_max_range: 1.5     # (1.0 → 1.5, 12-08 bag 135431: 1.3 m 앞 가운데 박스를 버려서 충돌) 이보다 먼 카메라 장애물은 위치 오차가 커서 버림
+    cam_max_range: 1.5     # 뒷바퀴 기준 거리. (1.0 → 1.5, 12-08 bag 135431: 1.3 m 앞 가운데 박스를 버려서 충돌)
+                           #   (12-09) 2.6 으로 늘려 일찍 결정하려 했으나 1.8 m 거리에서 옆 위치 오차 ~0.35 m → 2차로 박스를 3차로로 배정해
+                           #   2차로로 꺾는 결정이 나옴 (bag 133146 오프라인 재생). 먼 박스 옆 위치가 정확해지기 전까지 1.5 유지
+    cam_near_range: 0.0    # (12-09) 이보다 먼 박스는 직진 중(|조향| ≤ far_max_steer)일 때만 받고 두 번 봐야 씀. cam_max_range 를 늘릴 때 1.5 로. 0 = 끔
+    far_max_steer: 0.2     # rad. 커브 도는 중엔 먼 박스 위치가 옆으로 1~3 m 씩 튐 (bag 133146 60.8~61.1 초)
     cam_timeout: 0.3
     assoc_dist: 0.2        # 장애물 지도에서 같은 물체로 보는 거리
     min_hits: 1            # 이만큼 본 장애물만 사용 (오검출 1프레임 무시)
@@ -17,17 +21,24 @@ objavoid_node:
     wheelbase: 0.26
     lane_width: 0.62       # 도면: 3차선 각 500 mm (+ 선 20 mm). TODO 실측
     front: 0.26            # 뒷바퀴 → 차 앞 끝. 범퍼가 앞바퀴보다 튀어나와 있으면 그만큼 더하기
-    check_dist: 1.6        # 현재 경로에서 앞 박스를 확인하는 거리
+    check_dist: 1.6        # 현재 경로에서 앞 박스를 확인하는 거리 (범퍼 기준). cam_max_range 를 늘릴 때 같이 늘려야 의미 있음
     stop_gap: 0.25         # 평상시 앞 범퍼 기준 정지 거리 (m)
     change_stop_gap: 0.05  # 변경 중 목표 차로 정지 거리의 하한. 앞이 막히고 대안이 없으면 stop_gap도 적용한다.
     change_front_stop_gap: 0.05  # 차선 변경 중 차량 정면의 카메라 박스 즉시 정지 거리 (m)
     blocked_approach_speed: 0.20  # 옆 박스를 지나갈 공간이 남았을 때 현재 차로에서만 낮은 속도로 접근 (m/s)
     blocked_approach_gap: 0.50    # 접근 중 유지할 전방 장애물 여유 (m)
     change_clearance: 1.0        # 인접 차로 진입에 필요한 앞 범퍼 기준 여유 (m)
+    side_box_margin: 0.5         # m. (12-09) 옆 차로 박스가 내 차로 박스보다 이만큼 이상 멀어야 그 차로로 변경 (0 = 끔)
+                                 #   bag 133146 61.79 초: 2차로 박스 1.00 m < 내 차로 1.20 m 인데 2차로로 꺾어 충돌
+    two_lane_gap: 1.0            # m. (12-09) 가장자리 차로에서 옆 차로도 박스로 막혔으면 두 칸 변경. 내 차로 박스가 이 거리 이상일 때만.
+                                 #   안 되면 정지 (박스로 꺾어 들어가지 않음). 0 = 두 칸 끔
+    two_lane_side_gap: 1.6       # m. 두 칸 변경 때 비스듬히 건너가는 옆 차로 박스까지 최소 거리 (반경 0.72 m 로는 1.0 m 앞 박스 못 비킴)
     lane_recovery_stages: [7]    # 갈림길에서만 변경 중 차선이 잠깐 끊겨도 저속 직진 재탐색
     lane_recovery_speed: 0.20    # m/s
     lane_recovery_distance: 0.35 # m
     lane_recovery_timeout: 2.5   # s. 재탐색 최대 시간
+    stale_clear_sec: 2.0         # s. 정지 명령 중 이 시간 동안 카메라가 박스를 못 봤고 차선은 보이면 장애물 기억 삭제 (0 = 끔)
+                                 #   기억은 주행 거리로만 지워져 서 있으면 영영 남음 (12-09 bag 131343 64.4 초~ 유령 박스로 23 초 정지)
     side_near: 0.35        # 옆 박스를 지나갈지 판단하는 근거리 범위 (m)
     corridor_half: 0.12    # 차 폭/2 + 여유
     change_cooldown: 0.1   # 차선 변경 후 이 거리(m) 동안 추가 변경 X
@@ -38,14 +49,21 @@ objavoid_node:
     # (12-07 bag 141204/142915: 3차선 들어서면 오른쪽 선을 못 봐서 노란선만 따라 1차선에 붙음)
     center_stages: [6]     # 이 구간에서만 ([] = 끔). 7번 갈림길은 가운데 차로가 막다른 길이라 빼 둠
     center_confirm: 0.3    # m. 경계 종류(실선/점선)로 차로 번호를 정할 때 이 거리 동안 같아야 확정
+    entry_lane_idx: 1      # (12-09) center_stages 에 들어설 때 차로 번호 사전값 (횡단보도 뒤 우커브 → 1차로). 경계로 다른 번호가
+                           #   center_confirm 동안 보이면 바뀜. 0 = 끔
     center_max_bend: 0.12  # m. 차선 경로가 1.2 m 안에서 이보다 옆으로 휘면(커브·차가 아직 비뚤어짐) 옮기지 않음
     exit_distance: 0.8     # 장애물이 이 거리 동안 안 보이면 종료
     fixed_speed_stages: [6]  # 전진 명령은 slow.yaml의 max_speed를 공통 사용. 안전 정지는 0 유지.
+    search_speed: 0.0      # m/s. (12-09 0.95 → 0: bag 133146 에서 1 m/s 로 박스 앞 1.5 m 까지 와서 피할 시간 없이 충돌) (12-09) 고정 속도 구간에서 장애물을 찾는 중(비활성) 전진 속도. 회피 중은 max_speed(0.75) 그대로.
+                           #   스로틀 상한 1780 µs 에 막혀 명령 0.75 에도 실제 0.3~0.45 m/s 였음 (bag 131343 36~41 초)
+                           #   → drive.yaml search_max_forward_us 와 같이 올림. 0 = max_speed
     avoid_speed: 0.3       # 고정 속도 구간 밖에서 회피할 때
     watch_speed: 0.4       # 고정 속도 구간 밖에서 장애물을 탐색할 때
     require_dashed: true   # 점선 쪽으로만 변경 (노란 실선 = 트랙 밖). 경계 인식 불확실도 넘지 않음
     dashed_threshold: 0.3
     boundary_hold: 0.8     # 경계가 잠깐 가려지면 마지막 점선 판정을 이 거리 동안 사용
+    solid_confirm: 3       # (12-09) 실선(노란선)을 이 프레임 이상 연속으로 봤으면 잠깐 안 보여도 boundary_hold 동안 유지.
+                           #   예전엔 한 프레임만 놓쳐도 지워 1차로를 확정 못 함 (bag 133146 61.2~61.8 초)
     prefer: 1              # 양쪽 인접 차로가 비었을 때 기본 방향 (1 왼쪽, -1 오른쪽)
     require_yolo: true     # course_known_stages 밖에서는 YOLO fixed_obstacle 이벤트 후에만 시작
     active_timeout_dist: 2.5

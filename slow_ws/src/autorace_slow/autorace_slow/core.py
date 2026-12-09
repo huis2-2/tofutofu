@@ -42,8 +42,14 @@ class SlowMission:
     def __init__(self, ratio=0.45, max_speed=0.45, min_speed=0.15, line_to_marker=0.10,
                  match_window=0.6, arm_distance=2.5, until_line_min=0.6, until_line_max=3.0,
                  handoff_max=4.0, handoff_stop=0.0, min_measure=0.03, max_measure=1.2,
-                 speed_offset=0.0):
+                 speed_offset=0.0, max_entry_ratio=0.0, floor_speed=0.0):
         self.ratio = ratio
+        # 서행 목표 상한 = 진입 속도 × 이 값 (0 = 끔). speed_offset·min_speed 로 올린 목표가 진입 속도보다 커지면
+        # 감속이 안 보인다 (12-09 bag 131343 17.94 초: 진입 0.42 → 목표 0.49). 규칙 50% 를 넘지 않게 마지막에 자름
+        self.max_entry_ratio = max_entry_ratio
+        # max_entry_ratio 로 자른 뒤에도 지킬 최저 목표 (0 = 끔). 진입이 0.33 m/s 면 50% = 0.17 → 가다 서다 반복
+        # (12-09 bag 133146 4번 서행: 0.07~0.32 m/s, 2번 서행 4.8 m 에 16 초)
+        self.floor_speed = floor_speed
         self.speed_offset = speed_offset
         self.max_speed = max_speed
         self.min_speed = min_speed
@@ -108,6 +114,9 @@ class SlowMission:
         self.trigger_stage = stage
         self.v_entry = v_meas if v_meas > 0.05 else v_lane
         self.target = max(self.min_speed, min(self.v_entry * self.ratio + self.speed_offset, self.max_speed))
+        if self.max_entry_ratio > 0 and self.v_entry > 0:
+            self.target = min(self.target, self.v_entry * self.max_entry_ratio)
+        self.target = max(self.target, self.floor_speed)
         if stage >= 0:
             self.mode = 'line' if stage <= 2 else 'handoff'
         else:

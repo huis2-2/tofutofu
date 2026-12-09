@@ -53,6 +53,15 @@ def boxes_to_footprints(dets, cls_idx, width, height, ground, min_conf=0.3, max_
     return out[ok]
 
 
+def filter_far(footprints, near_range, max_steer, steer):
+    """먼 박스(뒷바퀴 기준 거리 > near_range)는 조향이 max_steer 이하일 때만 남긴다. near_range <= 0 이면 그대로."""
+    fp = np.asarray(footprints, np.float64).reshape(-1, 3)
+    if near_range <= 0 or abs(steer) <= max_steer or not len(fp):
+        return fp
+    far = np.hypot(fp[:, 0], 0.5 * (fp[:, 1] + fp[:, 2])) > near_range
+    return fp[~far]
+
+
 def lane_reference(path, max_shift=0.6, x_far=3.0):
     """차선 경로 (N,2, 차량 좌표) → 차로 판단용 기준선 (xs, ys). 없거나 쓸 수 없으면 None.
 
@@ -84,7 +93,7 @@ class ObstacleMap:
     """카메라 장애물을 세계 좌표로 기억 (출발 = 처음 본 시점). 자기 위치는 거리 + 조향 적분."""
 
     def __init__(self, wheelbase=0.26, assoc_dist=0.2, blend=0.4, behind=0.6, forget_dist=2.5,
-                 min_hits=2, box_depth=0.40):
+                 min_hits=2, box_depth=0.40, far_x=0.0):
         self.L = wheelbase
         self.assoc_dist = assoc_dist
         self.blend = blend
@@ -92,6 +101,9 @@ class ObstacleMap:
         self.forget_dist = forget_dist
         self.min_hits = min_hits
         self.box_depth = box_depth
+        # 이보다 먼(차량 x) 새 관측은 한 번 더 봐야 쓴다 (0 = 끔). 먼 박스는 바닥 투영 오차가 커서 한 프레임 오검출이
+        # 엉뚱한 차로를 막지 않게 (12-09: 계획용으로 cam_max_range 1.5 → 2.6)
+        self.far_x = far_x
         self.reset()
 
     def reset(self):
@@ -128,7 +140,8 @@ class ObstacleMap:
                 if d < bd:
                     best, bd = o, d
             if best is None:
-                self.obs.append([wx, wy, half, 1, self.odo, self.yaw])
+                hits = 0 if self.far_x > 0 and x > self.far_x else 1
+                self.obs.append([wx, wy, half, hits, self.odo, self.yaw])
             else:
                 best[0] += self.blend * (wx - best[0])
                 best[1] += self.blend * (wy - best[1])
@@ -162,19 +175,28 @@ class ObstacleMap:
 
 
 class Boundary:
-    """차선 경계 하나의 상태 (점선 / 실선 / 불확실). 잠깐 가려지면 직전 상태를 hold 거리 동안 사용."""
+    """차선 경계 하나의 상태 (점선 / 실선 / 불확실). 잠깐 가려지면 직전 상태를 hold 거리 동안 사용.
+    실선은 solid_confirm 프레임 이상 연속으로 봤을 때만 유지한다 (한두 프레임 실선 오검출이 그 방향을 계속 막지 않게).
+    예전엔 실선을 한 프레임만 놓쳐도 바로 지워서 노란선 옆에서 '불확실'이 깜빡였고, 차로 번호(1차로)를 끝내 확정하지
+    못해 두 칸 변경을 못 골랐다 (12-09 bag 133146 61.2~61.8 초)."""
 
-    def __init__(self, hold=0.8):
+    def __init__(self, hold=0.8, solid_confirm=3):
         self.hold = hold
-        self.state = UNKNOWN
-        self.seen_s = -1e9
+        self.solid_confirm = solid_confirm
+        self.reset()
 
     def update(self, s, tracked, dashed):
+        if self.state != UNKNOWN and s - self.seen_s > self.hold:
+            self.reset()
         if tracked:
-            self.state = DASHED if dashed else SOLID
+            if dashed:
+                self.state, self.solid_hits = DASHED, 0
+            else:
+                self.solid_hits = self.solid_hits + 1 if self.state == SOLID else 1
+                self.state = SOLID
             self.seen_s = s
-        elif self.state == SOLID:
-            self.reset()   # 한 프레임의 실선 판정으로 시야에서 사라진 방향을 계속 막지 않는다.
+        elif self.state == SOLID and self.solid_hits < self.solid_confirm:
+            self.reset()
 
     def get(self, s):
         return self.state if s - self.seen_s <= self.hold else UNKNOWN
@@ -182,6 +204,7 @@ class Boundary:
     def reset(self):
         self.state = UNKNOWN
         self.seen_s = -1e9
+        self.solid_hits = 0
 
 
 class ObjAvoid:
@@ -197,7 +220,8 @@ class ObjAvoid:
                  blocked_approach_speed=0.20, blocked_approach_gap=0.50,
                  change_clearance=1.0, change_stop_gap=0.18, change_front_stop_gap=0.10,
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
-                 lane_recovery_timeout=2.5):
+                 lane_recovery_timeout=2.5, stale_clear_sec=2.0, side_box_margin=0.5, two_lane_gap=1.0,
+                 two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -229,13 +253,27 @@ class ObjAvoid:
         self.lane_recovery_distance = lane_recovery_distance
         self.lane_recovery_timeout = lane_recovery_timeout
         self.car_rear = car_rear
+        # 서 있는 동안 카메라가 박스를 못 보면 장애물 기억을 비움 (0 = 끔). 기억은 주행 거리로만 지워져서
+        # 서 있으면 영영 안 지워진다 (12-09 bag 131343 64.4 초~: YOLO 는 아무것도 못 보는데 기억 속 박스 '정면 0.05' 로 23 초 정지)
+        self.stale_clear_sec = stale_clear_sec
+        self.side_box_margin = side_box_margin   # 옆 차로 박스가 내 차로 박스보다 이만큼 이상 멀어야 그 차로로 (0 = 끔)
+        self.two_lane_gap = two_lane_gap         # 두 칸 변경: 내 차로 박스가 이만큼 이상 멀 때만 (0 = 끔)
+        self.two_lane_side_gap = two_lane_side_gap   # 두 칸 변경: 건너가는 옆 차로 박스는 이만큼 이상 멀어야 함
+        self.stopped_since = None    # 이 클래스가 정지(0) 명령을 내기 시작한 시각
+        self.cam_seen_t = None       # 카메라에 fixed_obstacle 이 마지막으로 보인 시각
+        self.stale_clears = 0
+        self._cleared_now = False
         self.lane_bend = None        # 차선 경로가 1.2 m 안에서 옆으로 벗어난 최대 거리 (직선 확인용)
         self.lane_idx = None         # 3차선 번호 1 왼쪽 끝 / 2 가운데 / 3 오른쪽 끝. None = 모름
         self.idx_cand = None
         self.idx_cand_s = 0.0
         self.map = obstacle_map or ObstacleMap(wheelbase)
-        self.left = Boundary(boundary_hold)
-        self.right = Boundary(boundary_hold)
+        self.left = Boundary(boundary_hold, solid_confirm)
+        self.right = Boundary(boundary_hold, solid_confirm)
+        # 가운데 차로 구간(center)에 들어설 때 차로 번호 사전값 (0 = 끔). 횡단보도 뒤 우커브를 나오면 1차로로 들어간다
+        # (12-09 bag 131343·133146). 경계 조합이 다른 번호를 center_confirm 동안 보이면 그 값으로 바뀐다
+        self.entry_lane_idx = entry_lane_idx
+        self.was_allowed = False
         self.state = self.IDLE
         self.armed_until = -1e9      # YOLO fixed_obstacle 로 무장된 거리 범위
         self.last_change_s = -1e9
@@ -370,7 +408,9 @@ class ObjAvoid:
         return f'{side:+d}' if side else '0'
 
     def choose(self, s, obs, blocked_gap, center=False):
-        """인접 차로의 진입 공간을 확인하고, 먼 장애물은 방향의 우선순위에만 쓴다."""
+        """인접 차로의 진입 공간을 확인하고, 먼 장애물은 방향의 우선순위에만 쓴다.
+        옆 차로 박스가 내 차로 박스보다 side_box_margin 이상 멀지 않으면 그 차로는 뺀다 (12-09 bag 133146 61.79 초:
+        2차로 박스 1.00 m < 내 차로 1.20 m 인데 2차로로 꺾어 충돌). 가장자리 차로에서 옆 차로가 박스로 막혔으면 두 칸."""
         lanes = self.lane_obstacles(obs)
         self.info['lane_obs'] = {self._lane_name(sd): g for sd, g in lanes.items() if self._lane_name(sd) is not None}
         rejected = self.info['rejected'] = {}
@@ -381,15 +421,49 @@ class ObjAvoid:
         clearance = max(self.change_clearance, self.side_near + self.stop_gap)
         for side in (1, -1):
             reason = self._reject(side, s, obs, clearance, use_known_edge=True)
+            if not reason and self.side_box_margin > 0 and lanes[side] is not None and \
+                    lanes[side] < blocked_gap + self.side_box_margin:
+                reason = f'lane_blocked {lanes[side]:.2f}'
             if reason:
                 rejected[side] = reason
                 continue
             candidates[side] = float('inf') if lanes[side] is None else lanes[side]
+        if not candidates:
+            return self._two_lane_side(s, obs, lanes, blocked_gap, rejected)
         if self.lane_idx in (1, 3) and self.lane_idx - 2 in candidates:
             return self.lane_idx - 2
         prefer = self.fork_side if not center and s < self.fork_until else 0
         prefer = prefer or self.prefer
         return max(candidates, key=lambda side: (candidates[side], side == prefer), default=None)
+
+    def _edge_lane_toward(self, s, side):
+        """지금 차로가 side 반대쪽 가장자리 차로인지 (side 쪽으로 두 차로가 있음)."""
+        if self.lane_idx is not None:
+            return 1 <= self.lane_idx - 2 * side <= 3
+        far = (self.right if side > 0 else self.left).get(s)   # side 반대쪽 경계
+        return far == SOLID
+
+    def _two_lane_side(self, s, obs, lanes, blocked_gap, rejected):
+        """가장자리 차로에서 내 차로·옆 차로가 모두 박스로 막혔으면 같은 방향 두 칸 (2·3차로 → 3·1차로).
+        옆 차로를 비스듬히 건너가므로 옆 차로 박스는 two_lane_side_gap 이상 멀어야 하고 (반경 0.72 m 로 1.0 m 앞 옆 차로
+        박스는 못 비킴: bag 133146), 두 칸 차로는 비어 있어야 함. 안 되면 None → 정지."""
+        if self.two_lane_gap <= 0:
+            return None
+        for side in (-1, 1):
+            if not str(rejected.get(side, '')).startswith('lane_blocked'):
+                continue        # 실선·여유 부족 등으로 빠진 쪽은 두 칸도 X (점선 쪽이 박스로만 막혔을 때만)
+            if not self._edge_lane_toward(s, side):
+                rejected[2 * side] = 'not_edge'
+                continue
+            if blocked_gap < self.two_lane_gap or lanes[side] < self.two_lane_side_gap:
+                rejected[2 * side] = f'x2_near {min(blocked_gap, lanes[side]):.2f}'
+                continue
+            far = lanes.get(2 * side)
+            if far is not None and far < blocked_gap + self.side_box_margin:
+                rejected[2 * side] = f'lane_blocked {far:.2f}'
+                continue
+            return 2 * side
+        return None
 
     def _straight(self):
         return self.lane_bend is not None and self.lane_bend < self.center_max_bend
@@ -502,6 +576,43 @@ class ObjAvoid:
              lat=None, lane_ok=True, steer=0.0, cone_active=False, left_tracked=True,
              right_tracked=True, lane_path=None, center=False, heading=None,
              camera_fresh=True, target_new=True, allow_lane_recovery=False, now=None):
+        if now is None:
+            now = time.monotonic()
+        if camera_fresh and cam_obs is not None and len(cam_obs):
+            self.cam_seen_t = now
+        self._clear_stale_memory(now, camera_fresh, cam_obs, lane_ok, lat)
+        v, change = self._step(s, left, right, v_lane, allowed, course_known, cam_obs, lat, lane_ok, steer,
+                               cone_active, left_tracked, right_tracked, lane_path, center, heading,
+                               camera_fresh, target_new, allow_lane_recovery, now)
+        if v is not None and v <= 0.0:
+            if self.stopped_since is None:
+                self.stopped_since = now
+        else:
+            self.stopped_since = None
+        if self._cleared_now:
+            self.info['stale_clear'] = True
+        return v, change
+
+    def _clear_stale_memory(self, now, camera_fresh, cam_obs, lane_ok, lat):
+        """정지한 채 stale_clear_sec 동안 카메라가 박스를 하나도 못 봤으면 기억을 지운다.
+        차선이 보일 때만 (박스가 화면을 가려 차선이 끊긴 경우는 진짜 박스가 코앞일 수 있음: bag 131343 49.5~53 초,
+        박스가 화면을 덮었는데 YOLO 가 못 잡음). 진짜 박스면 다음 프레임에 다시 보여 바로 기억된다."""
+        self._cleared_now = False
+        if self.stale_clear_sec <= 0 or self.stopped_since is None or not self.map.obs:
+            return
+        if not camera_fresh or cam_obs is None or len(cam_obs) or not lane_ok or lat is None:
+            return
+        since_seen = now - (self.cam_seen_t if self.cam_seen_t is not None else self.stopped_since)
+        if now - self.stopped_since < self.stale_clear_sec or since_seen < self.stale_clear_sec:
+            return
+        self.map.obs = []
+        self.stale_clears += 1
+        self.stopped_since = now     # 다시 서면 처음부터 다시 셈
+        self._cleared_now = True
+
+    def _step(self, s, left, right, v_lane, allowed, course_known, cam_obs, lat, lane_ok, steer,
+              cone_active, left_tracked, right_tracked, lane_path, center, heading,
+              camera_fresh, target_new, allow_lane_recovery, now):
         """cam_obs: 카메라 fixed_obstacle 바닥 자국 (M,3) [x, y_right, y_left].
         left/right: 경계가 점선인지 (bool). *_tracked: 그 경계를 이번 프레임에 추적했는지.
         lat: 횡오차 (차선 변경 완료 확인, 가장자리 보호). heading: 차선 경로 방향 (lat 와 같은 x_ref, rad). cone_active: 라바콘 미션 활성 → 양보.
@@ -523,10 +634,16 @@ class ObjAvoid:
                 self.lane_bend = float(np.abs(p[:, 1]).max())
         if not allowed or cone_active:
             self.lane_idx = self.idx_cand = None
+            self.was_allowed = False
             self.state = self.IDLE
             self.reason = 'cone' if cone_active else 'stage'
             return None, 0
 
+        if not self.was_allowed:
+            self.was_allowed = True
+            if center and self.entry_lane_idx in (1, 2, 3) and self.lane_idx is None:
+                self.lane_idx = self.entry_lane_idx
+                self.info['entry_lane'] = self.entry_lane_idx
         if not camera_fresh or cam_obs is None:
             self.reason = 'camera_stale'
             return 0.0, 0
@@ -598,7 +715,8 @@ class ObjAvoid:
             visible_exit = side and self.lane_ref is not None and lat is not None and (
                 self.left if side > 0 else self.right).get(s) == DASHED
             if side and lane_ok and (not danger or visible_exit):
-                change = self._request(s, side, 'change left' if side > 0 else 'change right')
+                change = self._request(s, side, ('change left' if side > 0 else 'change right') +
+                                       (' x2' if abs(side) == 2 else ''))
                 self.change_replanned = danger
             elif side and danger:
                 self.reason = 'obstacle_close'

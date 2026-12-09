@@ -22,7 +22,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8, String
 
-from .core import ObjAvoid, ObstacleMap, boxes_to_footprints
+from .core import ObjAvoid, ObstacleMap, boxes_to_footprints, filter_far
 
 try:
     from autorace_yolo.classes import SIGN_NAMES
@@ -47,6 +47,10 @@ class ObjAvoidNode(Node):
         super().__init__('objavoid_node')
         d = self.declare_parameter
         wheelbase = float(d('wheelbase', 0.26).value)
+        # cam_near_range 보다 먼 박스는 조향이 far_max_steer 이하(직진 중)일 때만 받음. 커브를 도는 중에는 먼 박스 위치가
+        # 옆으로 1~3 m 씩 튐 (bag 133146 60.8~61.1 초). 장애물 지도의 '두 번 봐야 씀' 기준(far_x)과 같은 값. 0 = 끔
+        self.cam_near_range = float(d('cam_near_range', 0.0).value)
+        self.far_max_steer = float(d('far_max_steer', 0.2).value)
         self.core = ObjAvoid(
             lane_width=float(d('lane_width', 0.50).value), front=float(d('front', 0.26).value),
             check_dist=float(d('check_dist', 1.3).value),
@@ -77,12 +81,21 @@ class ObjAvoidNode(Node):
             lane_recovery_speed=float(d('lane_recovery_speed', 0.20).value),
             lane_recovery_distance=float(d('lane_recovery_distance', 0.35).value),
             lane_recovery_timeout=float(d('lane_recovery_timeout', 2.5).value),
+            stale_clear_sec=float(d('stale_clear_sec', 2.0).value),
+            side_box_margin=float(d('side_box_margin', 0.5).value),
+            two_lane_gap=float(d('two_lane_gap', 1.0).value),
+            two_lane_side_gap=float(d('two_lane_side_gap', 1.6).value),
+            solid_confirm=int(d('solid_confirm', 3).value),
+            entry_lane_idx=int(d('entry_lane_idx', 0).value),
             wheelbase=wheelbase,
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
                                      min_hits=int(d('min_hits', 2).value),
-                                     box_depth=float(d('box_depth', 0.40).value)))
+                                     box_depth=float(d('box_depth', 0.40).value),
+                                     far_x=self.cam_near_range))
         self.stages = [int(x) for x in d('stages', [6, 7]).value]
         self.slow_speed = float(d('max_speed', 0.45).value)
+        # 장애물을 찾는 중(비활성) 고정 속도 구간 전진 속도. 회피 중에는 max_speed 그대로. 0 이하 = max_speed
+        self.search_speed = float(d('search_speed', 0.0).value)
         self.fixed_speed_stages = [int(x) for x in d('fixed_speed_stages', [6]).value]
         self.watch_speed = float(d('watch_speed', 0.4).value)   # 회피 전 내 구간 주행 상한 (장애물 찾는 중)
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
@@ -214,9 +227,10 @@ class ObjAvoidNode(Node):
         self.fork_vote(msg.data)
         if self.ground is None:
             return
-        self.cam_obs = boxes_to_footprints(msg.data, self.obstacle_idx, self.ground.width,
-                                           self.ground.height, self.ground, self.cam_conf,
-                                           self.cam_max_range, box_width=self.box_width)
+        fp = boxes_to_footprints(msg.data, self.obstacle_idx, self.ground.width,
+                                 self.ground.height, self.ground, self.cam_conf,
+                                 self.cam_max_range, box_width=self.box_width)
+        self.cam_obs = filter_far(fp, self.cam_near_range, self.far_max_steer, self.steer)
         self.cam_t = time.monotonic()
 
     def fork_vote(self, data):
@@ -275,9 +289,10 @@ class ObjAvoidNode(Node):
                 change or not target_fresh or not path_fresh or self.lane_t <= self.change_t or self.lat is None):
             v = 0.0
         fixed_speed = self.stage in self.stages and self.stage in self.fixed_speed_stages
-        if fixed_speed and ((active and v > 0.0 and not self.core.info.get('creep')) or
-                            (not active and lane_ok and v_lane > 0.0 and not self.cone_active)):
+        if fixed_speed and active and v > 0.0 and not self.core.info.get('creep'):
             v = self.slow_speed
+        elif fixed_speed and not active and lane_ok and v_lane > 0.0 and not self.cone_active:
+            v = self.search_speed if self.search_speed > 0.0 else self.slow_speed
         if active != self.was_active:
             self.get_logger().info(f'objavoid {"시작" if active else "종료"} ({self.core.reason}, 구간 {self.stage})')
             self.was_active = active
@@ -305,8 +320,9 @@ class ObjAvoidNode(Node):
                 f'카메라 물체 {i.get("obs", 0)} 앞막힘 {"-" if blocked is None else f"{blocked:.2f}"} | '
                 f'{f"정면 {camera_front:.2f} | " if camera_front is not None else ""}'
                 f'장애물 차로 {_fmt_lanes(i.get("lane_obs"))} | 탈락 {i.get("rejected", {})} | v={v:.2f} lane={v_lane:.2f}'
-                f'{" (서행 접근)" if i.get("creep") else ""}{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}')
-        key = f'{c.state}{c.reason}{i.get("lane_idx")}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}'
+                f'{" (서행 접근)" if i.get("creep") else ""}{" (안 보이는 장애물 기억 삭제)" if i.get("stale_clear") else ""}{"" if lane_ok else " (lane 명령 끊김)"}{" (lane 속도 0)" if i.get("lane_zero") else ""}')
+        key = (f'{c.state}{c.reason}{i.get("lane_idx")}{i.get("left")}{i.get("right")}{i.get("rejected")}{v == 0.0}'
+               f'{c.stale_clears}')
         if key != self.last_diag:
             self.last_diag = key
             self.get_logger().info(text)

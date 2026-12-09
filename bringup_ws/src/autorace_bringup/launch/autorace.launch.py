@@ -55,6 +55,7 @@ RECORD_TOPICS = [
     '/scan',
     '/yolo/detections', '/yolo/timing', '/yolo/signal', '/yolo/LR_sign',
     '/yolo/slow_sign', '/yolo/slow_down', '/yolo/no_speed_limit', '/yolo/parking_sign',
+    '/yolo/lane_mask',   # (12-09) 320x240 mono8 ≈ 1.5 MB/s. 먼 장애물 차로 배정(화면 기준) 검증용
     '/lane/target', '/lane/path', '/lane/zigzag', '/lane/control_debug',
     '/mission/lane', '/mux/active_source',
     '/crosswalk/state', '/signal/state', '/parking/state',

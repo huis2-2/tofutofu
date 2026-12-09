@@ -131,8 +131,9 @@ class SpeedPID:
             return min(measured, max(target, self.settle_v))
         return measured
 
-    def step(self, target, measured, dt, encoder_ok=True, steer=0.0):
-        """steer: 조향비 (-1 오른쪽 ~ +1 왼쪽, 크기만 씀). 조향 보상(steer_ff_us·steer_cap_us)용."""
+    def step(self, target, measured, dt, encoder_ok=True, steer=0.0, max_forward_us=None):
+        """steer: 조향비 (-1 오른쪽 ~ +1 왼쪽, 크기만 씀). 조향 보상(steer_ff_us·steer_cap_us)용.
+        max_forward_us: 이번 틱 스로틀 상한 (None = 파라미터 값). 구간별로 상한을 바꿀 때."""
         p = self.p
         s = min(1.0, abs(steer))
         # 이 차는 앞으로만 간다 (target >= 0). 엔코더 속도 부호가 틀려도(후진으로 읽어도)
@@ -154,7 +155,7 @@ class SpeedPID:
                 return p.brake_us
             return p.neutral_us
         forward_floor = max(p.neutral_us, p.min_forward_us)
-        max_us = p.max_forward_us + p.steer_cap_us * s
+        max_us = (p.max_forward_us if max_forward_us is None else max_forward_us) + p.steer_cap_us * s
         ff = p.neutral_us + p.deadband_us + p.kff * target + p.steer_ff_us * s
         if p.open_loop or not encoder_ok:
             self.reset()
