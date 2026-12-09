@@ -731,3 +731,21 @@ def test_never_changes_off_track_even_if_edge_reads_dashed():
     v, change = run(oa, 0.0, cam((1.0, 0.0), (0.6, -0.55)), course_known=True)   # 양쪽 점선, 오른쪽 차로 막힘
     assert change != 1
     assert oa.info['rejected'][1] == 'off_track'
+
+
+def test_advances_when_side_box_is_nearer_than_own_box():
+    """bag 183059: 1차로 박스 1.13 m, 2차로 박스 0.88 m (side_near 0.35 밖) → 예전엔 no_path 로 11 초 정지."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    v, change = run(oa, 0.0, cam((0.26 + 1.13 + 0.1, 0.0), (0.26 + 0.88 + 0.1, -0.62)),
+                    left=False, right=True, course_known=True, center=True, lat=0.0, lane_path=STRAIGHT)
+    assert change == 0 and v == oa.blocked_approach_speed
+    assert oa.reason == 'advance_past_side_box'
+
+
+def test_no_advance_when_side_box_is_farther_than_own_box():
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    v, change = run(oa, 0.0, cam((0.26 + 0.9 + 0.1, 0.0), (0.26 + 1.4 + 0.1, -0.62)),
+                    left=False, right=True, course_known=True, center=True, lat=0.0, lane_path=STRAIGHT)
+    assert v == 0.0 and oa.reason != 'advance_past_side_box'

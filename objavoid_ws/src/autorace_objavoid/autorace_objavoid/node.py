@@ -296,10 +296,12 @@ class ObjAvoidNode(Node):
                 change or not target_fresh or not path_fresh or self.lane_t <= self.change_t or self.lat is None):
             v = 0.0
         fixed_speed = self.stage in self.stages and self.stage in self.fixed_speed_stages
+        # 고정 속도라도 lane 의 커브 감속(turn_speed·a_lat_max)보다 빠르게는 안 감 (12-09 bag 183059: 횡단보도 뒤 우커브를
+        # 고정 0.85 로 → 실제 0.90 m/s, 풀조향인데 바깥으로 0.74 m 밀림. 0.67 m/s 일 땐 0.39 m)
         if fixed_speed and active and v > 0.0 and not self.core.info.get('creep'):
-            v = self.slow_speed
+            v = min(self.slow_speed, v_lane) if v_lane > 0.0 else self.slow_speed
         elif fixed_speed and not active and lane_ok and v_lane > 0.0 and not self.cone_active:
-            v = self.search_speed if self.search_speed > 0.0 else self.slow_speed
+            v = min(self.search_speed if self.search_speed > 0.0 else self.slow_speed, v_lane)
         if fixed_speed:
             v = seen_cap(v, now, self.seen_t, self.seen_hold_sec, self.seen_slow_speed)
         if active != self.was_active:

@@ -502,7 +502,11 @@ class ObjAvoid:
         for side in (-1, 1):
             if not self.can_cross(side, s, use_known_edge=True):
                 continue
-            if self.cam_gap(obs, side, x0=-self.car_rear, x1=self.front + self.side_near) is not None:
+            # 옆 차로 박스가 내 차로 박스보다 가까우면 (지나가야 옆으로 갈 수 있음) 내 차로에서 전진.
+            # 예전엔 side_near(0.35 m) 안의 박스만 → cam_max_range 2.0 으로 일찍 멈추면 옆 박스 0.88 m 라 영영 정지
+            # (12-09 bag 183059 40.8 초~: 1차로 1.13 m, 2차로 0.88 m 에서 11 초 정지)
+            reach_side = self.front + max(self.side_near, blocked_gap)
+            if self.cam_gap(obs, side, x0=-self.car_rear, x1=reach_side) is not None:
                 return True
         return False
 
