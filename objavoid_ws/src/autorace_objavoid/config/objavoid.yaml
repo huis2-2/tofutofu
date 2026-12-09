@@ -51,6 +51,7 @@ objavoid_node:
     center_confirm: 0.3    # m. 경계 종류(실선/점선)로 차로 번호를 정할 때 이 거리 동안 같아야 확정
     entry_lane_idx: 1      # (12-09) center_stages 에 들어설 때 차로 번호 사전값 (횡단보도 뒤 우커브 → 1차로). 경계로 다른 번호가
                            #   center_confirm 동안 보이면 바뀜. 0 = 끔
+    advance_max_bend: 0.25 # m. 옆 박스 지나가려고 현재 차로에서 기어갈 때 허용 휘어짐 (커브 출구에서도 전진)
     center_max_bend: 0.12  # m. 차선 경로가 1.2 m 안에서 이보다 옆으로 휘면(커브·차가 아직 비뚤어짐) 옮기지 않음
     exit_distance: 0.8     # 장애물이 이 거리 동안 안 보이면 종료
     fixed_speed_stages: [6]  # 전진 명령은 slow.yaml의 max_speed를 공통 사용. 안전 정지는 0 유지.

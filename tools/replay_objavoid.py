@@ -57,6 +57,7 @@ def make_core(P):
         settle_lat=p('settle_lat', 0.08), settle_frames=p('settle_frames', 5), lat_x_ref=p('lat_x_ref', 0.55),
         car_rear=p('car_rear', 0.08), lane_frame=p('lane_frame', True), center_confirm=p('center_confirm', 0.3),
         center_max_bend=p('center_max_bend', 0.12),
+        advance_max_bend=p('advance_max_bend', 0.25),
         blocked_approach_speed=p('blocked_approach_speed', 0.20),
         blocked_approach_gap=p('blocked_approach_gap', 0.50), change_clearance=p('change_clearance', 1.0),
         lane_recovery_speed=p('lane_recovery_speed', 0.20),

@@ -75,6 +75,7 @@ class ObjAvoidNode(Node):
             lane_frame=bool(d('lane_frame', True).value),
             center_confirm=float(d('center_confirm', 0.3).value),
             center_max_bend=float(d('center_max_bend', 0.12).value),
+            advance_max_bend=float(d('advance_max_bend', 0.25).value),
             blocked_approach_speed=float(d('blocked_approach_speed', 0.20).value),
             blocked_approach_gap=float(d('blocked_approach_gap', 0.50).value),
             change_clearance=float(d('change_clearance', 1.0).value),

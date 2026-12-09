@@ -229,7 +229,7 @@ class ObjAvoid:
                  require_yolo=True, fork_distance=3.0, stop_gap=0.25, side_near=0.35,
                  boundary_hold=0.8, settle_lat=0.08, settle_frames=5,
                  wheelbase=0.26, obstacle_map=None, car_rear=0.08,
-                 lane_frame=True, center_confirm=0.3, center_max_bend=0.12, center_clear=1.0,
+                 lane_frame=True, center_confirm=0.3, center_max_bend=0.12, advance_max_bend=0.25, center_clear=1.0,
                  blocked_approach_speed=0.20, blocked_approach_gap=0.50,
                  change_clearance=1.0, change_stop_gap=0.18, change_front_stop_gap=0.10,
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
@@ -255,6 +255,7 @@ class ObjAvoid:
         self.lane_ref = None         # 차로 판단 기준선 (lane_reference). None = 차 앞 직선
         self.center_confirm = center_confirm
         self.center_max_bend = center_max_bend
+        self.advance_max_bend = advance_max_bend
         self.center_clear = center_clear
         self.blocked_approach_speed = blocked_approach_speed
         self.blocked_approach_gap = blocked_approach_gap
@@ -497,7 +498,9 @@ class ObjAvoid:
         if self.blocked_approach_speed <= 0 or self.lane_ref is None or blocked_gap <= gap:
             return False
         reach = self.front + gap
-        if abs(self._yref(reach)) >= self.center_max_bend:
+        # 차선 따라 0.2 m/s 로 기는 것뿐이라 차로 옮기기(center_max_bend)보다 넉넉히.
+        # (12-09 bag 192100 40.1 초~: 커브 출구 y(0.76)=-0.15 > 0.12 로 막혀 옆 박스 옆에서 영영 정지)
+        if abs(self._yref(reach)) >= self.advance_max_bend:
             return False
         for side in (-1, 1):
             if not self.can_cross(side, s, use_known_edge=True):
