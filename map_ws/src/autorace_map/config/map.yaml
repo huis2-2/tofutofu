@@ -35,7 +35,7 @@ map_node:
     # lost_follow
     lost_speed: 0.1        # (0.3 → 0.2 → 0.1, 12-08 전체 -0.2) m/s
     lost_max_dist: 0.8     # 차선을 놓친 뒤 이 거리까지만 (넘으면 예전처럼 정지)
-    lost_lookahead: 0.1    # (0.3 → 0.1, 12-09 bag 194316: lane map_corner_gain 이 이 조향을 쓰는데 지도 코너 0.44 m 전부터 −0.39 rad → 일찍 꺾음) m. 이만큼 앞의 지도 곡률로 조향
+    lost_lookahead: 0.0    # (0.1 → 0.0, 12-09 bag 200550 "좀 더 늦게") (0.3 → 0.1, 12-09 bag 194316: lane map_corner_gain 이 이 조향을 쓰는데 지도 코너 0.44 m 전부터 −0.39 rad → 일찍 꺾음) m. 이만큼 앞의 지도 곡률로 조향
     # corner_slow
     corner_a_lat: 1.0      # m/s² 코너 속도 = √(a_lat × 반지름) → R0.625 에서 0.79 m/s
     corner_decel: 0.5      # (1.5 → 0.5: 실제 감속 ~1 m/s² + 명령 지연 0.3 s 를 감안해 일찍) m/s² 코너까지 남은 거리만큼 여유

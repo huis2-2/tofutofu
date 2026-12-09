@@ -75,7 +75,7 @@ class ConeNode(Node):
             roi_x=(float(d('roi_x_min', -0.3).value), float(d('roi_x_max', 2.0).value)),
             roi_y=float(d('roi_y', 1.2).value), lookahead=float(d('lookahead', 0.5).value),
             half_gap=float(d('half_gap', 0.25).value), min_cones=int(d('min_cones', 1).value),
-            exit_distance=float(d('exit_distance', 0.6).value), speed=float(d('speed', 0.5).value),
+            exit_distance=float(d('exit_distance', 0.6).value), seen_x=float(d('seen_x', -0.05).value), speed=float(d('speed', 0.5).value),
             max_steer=float(d('max_steer', 0.349).value),
             steer_filter=float(d('steer_filter', 0.5).value),
             steer_gain=float(d('steer_gain', 1.0).value),

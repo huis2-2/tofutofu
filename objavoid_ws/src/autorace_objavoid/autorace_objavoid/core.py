@@ -355,13 +355,16 @@ class ObjAvoid:
         return np.interp(x, *self.lane_ref)
 
     def _lane_rects(self, obs):
-        """[xmin, xmax, ymin, ymax] (차량 좌표) → y 를 차로 기준선에서 잰 값으로. 앞·뒤 기준선 중 넓게 잡음."""
+        """[xmin, xmax, ymin, ymax] (차량 좌표) → y 를 차로 기준선(박스 가운데 x)에서 잰 값으로."""
         if self.lane_ref is None or not len(obs):
             return obs
-        ya, yb = self._yref(obs[:, 0]), self._yref(obs[:, 1])
+        # (12-09) 박스 앞·뒤 기준선 중 넓게 잡던 것 → 박스 가운데 기준선. 커브 출구처럼 기준선이 급하게 휘면
+        # 깊이 20 cm 사이 기준선 차이(최대 0.12 m)만큼 박스가 넓어져 옆 차로 박스가 내 차로까지 걸침
+        # (bag 200550 46.1 초: 차 옆 2차로 박스로 1·2차로 둘 다 막힘 → 정지, 195702 45.4 초도 같은 자리)
+        yc = self._yref(0.5 * (obs[:, 0] + obs[:, 1]))
         out = obs.copy()
-        out[:, 2] = obs[:, 2] - np.maximum(ya, yb)
-        out[:, 3] = obs[:, 3] - np.minimum(ya, yb)
+        out[:, 2] = obs[:, 2] - yc
+        out[:, 3] = obs[:, 3] - yc
         return out
 
     def cam_gap(self, obs, side, x0=None, x1=None, near_min=None, lane_relative=True):

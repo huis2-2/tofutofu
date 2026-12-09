@@ -376,7 +376,7 @@ def pursue(path, lookahead, wheelbase, max_steer):
 class ConeCourse:
 
     def __init__(self, wheelbase=0.26, roi_x=(-0.3, 2.0), roi_y=1.2, lookahead=0.5,
-                 half_gap=0.25, min_cones=1, exit_distance=0.6, speed=0.5, max_steer=0.349,
+                 half_gap=0.25, min_cones=1, exit_distance=0.6, seen_x=-0.05, speed=0.5, max_steer=0.349,
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
                  steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
@@ -399,6 +399,7 @@ class ConeCourse:
         self.start_max_y = start_max_y
         self.steer_gain = steer_gain
         self.exit_distance = exit_distance
+        self.seen_x = seen_x
         self.speed = speed
         self.max_steer = max_steer
         self.steer_filter = steer_filter
@@ -487,7 +488,9 @@ class ConeCourse:
         if not from_map and len(cones):
             known, sides = cones, None
 
-        if len(known) and bool((known[:, 0] > -0.05).any()):
+        # (12-09) 차 옆에서 지나가는 콘(x ≈ 0)까지 "보인다"로 세면 마지막 쌍 옆에서 직진(blind)으로 0.8 m 더 가다
+        # 종료 → 콘 뒤 우커브를 놓침 (bag 200550 92.8~97.5 초). 앞쪽(seen_x 보다 앞) 콘만 센다
+        if len(known) and bool((known[:, 0] > self.seen_x).any()):
             self.last_seen_s = s
         elif s - self.last_seen_s > self.exit_distance:
             self.active = False
