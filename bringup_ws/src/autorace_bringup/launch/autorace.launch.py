@@ -52,6 +52,7 @@ RECORD_TOPICS = [
     '/camera/image_raw/compressed',
     '/drive/cmd', '/drive/steering_us', '/drive/throttle_us', '/drive/steering',
     '/encoder/speed', '/encoder/distance', '/encoder/count',
+    '/lidar/speed', '/lidar/odom_debug',   # (12-09) 엔코더 비교용 LiDAR 속도
     '/scan',
     '/yolo/detections', '/yolo/timing', '/yolo/signal', '/yolo/LR_sign',
     '/yolo/slow_sign', '/yolo/slow_down', '/yolo/no_speed_limit', '/yolo/parking_sign',
@@ -108,6 +109,8 @@ def generate_launch_description():
              extra={'publish_compressed': ParameterValue(record, value_type=bool)}),
         node('encoder_node', 'encoder_node', sensors),
         node('sllidar_ros2', 'sllidar_node', sensors, IfCondition(lidar)),
+        # LiDAR 스캔 매칭 속도 (엔코더 검증용, 아직 제어에 안 씀)
+        node('autorace_lidar_odom', 'lidar_odom_node', cfg('autorace_lidar_odom', 'lidar_odom.yaml'), IfCondition(lidar)),
 
         # yolo_ws, lane_ws
         node('autorace_yolo', 'yolo_node', cfg('autorace_yolo', 'yolo.yaml'),

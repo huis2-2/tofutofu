@@ -12,6 +12,7 @@
   <exec_depend>sllidar_ros2</exec_depend>
   <exec_depend>camera_node</exec_depend>
   <exec_depend>encoder_node</exec_depend>
+  <exec_depend>autorace_lidar_odom</exec_depend>
   <exec_depend>autorace_yolo</exec_depend>
   <exec_depend>autorace_lane</exec_depend>
   <exec_depend>autorace_course</exec_depend>

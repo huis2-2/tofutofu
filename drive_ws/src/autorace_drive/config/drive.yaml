@@ -31,7 +31,7 @@ drive_node:
     min_forward_us: 1700.0 # 전진 PWM 하한 (기존 1680 + 20 µs)
     max_forward_us: 1780.0 # 기본 전진 스로틀 PWM 상한. 조향 보정 steer_cap_us가 별도로 더해진다.
     search_stages: [6]           # (12-09) 이 구간에서 장애물을 찾는 중(/objavoid/active false)에만 아래 상한 사용
-    search_max_forward_us: 0.0   # (1795 → 0 끔, 12-09 bag 133146: 1 m/s 로 박스에 접근해 충돌) 1780 에서는 objavoid 명령 0.75 에도 실제 0.3~0.45 m/s (bag 131343 36~41 초). 0 = 끔
+    search_max_forward_us: 0.0   # (1795 → 0 끔, 12-09 bag 133146: 1 m/s 로 박스에 접근해 충돌) 1780 에서는 objavoid 명령 0.75 에도 엔코더 0.3~0.45 m/s (bag 131343 36~41 초. LiDAR 실측은 0.75~0.85: 엔코더가 주행 중 절반쯤으로 읽힘, tools/compare_speed.py). 0 = 끔
     brake_us: 1580.0       # TODO(확인) 정지 1680 보다 낮은 값 = 브레이크. 후진이 걸리면 1680 으로
     brake_speed: 0.10
     brake_margin: 0.60     # 측정 속도가 목표보다 0.6 m/s 넘게 빠를 때만 감속용 브레이크 (0.3 은 평소 속도 오차·노이즈에도 걸려 가다 서다 함: 12-04 bag 110301 에서 47% 시간 브레이크). 0 = 끔
