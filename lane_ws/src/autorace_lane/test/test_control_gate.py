@@ -280,6 +280,38 @@ def test_lost_in_curve_searches_toward_curve_then_stops():
     assert v > 0.0                                          # 다시 잡으면 출발
 
 
+def test_lost_search_direction_from_curvature_sum_not_last_blip():
+    """12-09 bag 235735: 우커브 0.6 초 뒤 2차식 오차로 왼쪽 곡률 0.17 초 → 놓치면 오른쪽으로 찾아야 함 (free_lr 구간)."""
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    p = ControlParams(curv_ff=0.8, curv_ff_x=0.3, lost_search_dist=0.8, steer_filter=1.0, accel=100.0,
+                      curve_right_only=0.0)
+    c = LaneController(p)
+    left = _arc_right()
+    left[:, 1] *= -1
+    t, dt, odo = 0.0, 0.033, 10.0
+    for _ in range(18):                                    # 우커브 0.6 초
+        c.step(t, dt, True, _arc_right(), -0.3, 0.5, lat=0.0, odo=odo)
+        t += dt
+        odo += 0.02
+    for _ in range(5):                                     # 왼쪽 곡률 잠깐
+        c.step(t, dt, True, left, 0.0, 0.5, lat=0.0, odo=odo)
+        t += dt
+        odo += 0.02
+    _, steer, info = c.step(t, dt, False, None, 0.0, 0.5, odo=odo)
+    assert info.get('lost_search') == -1 and steer < 0
+    p.lost_search_dir_sec = 0.1                            # 창을 줄이면 예전처럼 마지막 방향(왼쪽)
+    c2 = LaneController(p)
+    for _ in range(18):
+        c2.step(t, dt, True, _arc_right(), -0.3, 0.5, lat=0.0, odo=odo)
+        t += dt
+    for _ in range(5):
+        c2.step(t, dt, True, left, 0.0, 0.5, lat=0.0, odo=odo)
+        t += dt
+    _, _, info = c2.step(t, dt, False, None, 0.0, 0.5, odo=odo)
+    assert info.get('lost_search') == 1
+
+
 def test_lost_on_straight_stops_as_before():
     from autorace_lane.control_core import ControlParams, LaneController
     p = ControlParams(lost_search_dist=0.8, accel=100.0)

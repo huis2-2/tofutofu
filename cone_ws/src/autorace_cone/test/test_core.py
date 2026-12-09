@@ -331,3 +331,39 @@ def test_body_cone_not_in_chain():
     allc = np.vstack([core.left, core.right])
     assert not ((np.abs(allc[:, 0] - 0.15) < 0.05) & (np.abs(allc[:, 1]) < 0.05)).any()
     assert abs(out[1]) < 0.05   # 가운데로 직진
+
+
+def test_map_cone_drifting_into_body_is_kept():
+    """12-09 bag 235735: 앞에서 본 진짜 콘이 차가 다가가며 몸통 사각형 모서리 (0.33, −0.12) 에 들어오면
+    지도에서 빠지지 않아야 한다 (빠지면 어느 줄에도 없어 경로가 그 콘 쪽으로 감)."""
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    core = ConeCourse(body=(-0.10, 0.34, 0.12), require_yolo=False, min_target_x=0.0)
+    cones = np.array([[0.6, 0.22], [0.9, 0.22], [0.6, -0.20], [0.9, -0.20]])
+    core.step(0.0, cones, 0.0, True, course_known=True, cam_count=4)
+    core.step(0.01, cones, 0.0, True, course_known=True, cam_count=4)
+    # 차가 다가가 (0.6, −0.20) 콘이 몸통 모서리 (0.33, −0.12) 에 온 상황 (지도 좌표를 직접 옮김)
+    for c in core.map.cones:
+        v = core.map.to_vehicle(np.array(c[:2]))
+        if abs(v[0] - 0.6) < 0.05 and abs(v[1] + 0.20) < 0.05:
+            c[0], c[1] = core.map.to_world(np.array([0.33, -0.12]))
+    known = core.map.vehicle_cones()
+    assert ((np.abs(known[:, 0] - 0.33) < 0.02) & (np.abs(known[:, 1] + 0.12) < 0.02)).any()
+    core.step(0.02, np.zeros((0, 2)), 0.0, True, course_known=True, cam_count=0)
+    allc = np.vstack([core.left, core.right])
+    assert ((np.abs(allc[:, 0] - 0.33) < 0.02) & (np.abs(allc[:, 1] + 0.12) < 0.02)).any()
+
+
+def test_near_target_counts_as_no_path():
+    """12-09 bag 235735 89.1~90.2 초: 목표점이 차 바로 앞(x 0.07)이면 그쪽으로 꺾지 않고 직진 쪽으로 푼다."""
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    for mtx, expect_turn in ((0.0, True), (0.2, False)):
+        core = ConeCourse(require_yolo=False, min_target_x=mtx, max_steer_step=0.0, steer_filter=1.0,
+                          seen_x=0.15, exit_distance=0.25)
+        cones = np.array([[0.25, 0.20], [-0.05, -0.15]])
+        out = core.step(0.0, cones, 0.0, True, course_known=True, cam_count=2)
+        assert out is not None
+        assert (abs(out[1]) > 0.05) == expect_turn

@@ -380,13 +380,16 @@ class ConeCourse:
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
                  steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
-                 lock_sides=False, entry_left_dist=0.0, body=None):
+                 lock_sides=False, entry_left_dist=0.0, body=None, min_target_x=0.0):
         self.L = wheelbase
         self.body = body   # (x_min, x_max, half_w) 차 몸통. 그 안의 콘은 무시 (drop_body)
         # 시작 뒤 이 거리(m) 안에서 한 줄만 보이면 그 줄을 '왼쪽 줄'로 본다 (0 = 끔).
         # 코스: 통로 첫 줄은 왼쪽 줄이 먼저 보이고 오른쪽 줄은 가려지거나 멀다. 그 줄이 차 오른쪽에 있으면
         # 예전엔 오른쪽 줄로 보고 그 왼쪽(통로 바깥)으로 갔다 (12-08 bag 184830 90 초)
         self.entry_left_dist = entry_left_dist
+        # 경로 목표점이 이보다 가까우면(차 바로 앞) 경로 없음으로 본다. 12-09 bag 235735 89.1~90.2 초: 마지막 콘 옆에서
+        # 목표가 (0.07, +0.03) 까지 줄어 조향이 −0.43 → +0.34 로 튐 (우회전해야 할 곳에서 왼쪽)
+        self.min_target_x = min_target_x
         self.start_s = -1e9
         self.max_steer_step = max_steer_step   # 한 틱 조향 변화 상한 (rad). 0 = 제한 없음
         self.lock_sides = lock_sides
@@ -482,7 +485,10 @@ class ConeCourse:
         if len(extra):
             self.map.add(extra, create=False)
 
-        known = drop_body(self.map.vehicle_cones(), self.body)
+        # 지도 콘에는 몸통 필터를 쓰지 않는다 (입력 콘·LiDAR 점은 이미 걸렀음 → 차체 오검출은 지도에 안 들어감).
+        # 12-09 bag 235735 86.6~88 초: 차 오른쪽 앞 모서리에 붙은 진짜 콘 (0.33, −0.12) 이 몸통 안이라 빠져
+        # 어느 줄에도 없음 → 먼 콘 (0.92, −0.23) 이 왼쪽 줄로 붙어 경로가 오른쪽 → 그 콘을 그대로 밀고 감
+        known = self.map.vehicle_cones()
         sides = self.map.sides() if self.lock_sides else None
         from_map = len(known) > 0
         if not from_map and len(cones):
@@ -499,6 +505,7 @@ class ConeCourse:
 
         self.left, self.right, li, ri = build_chains(known, self.link_max, self.max_turn_deg,
                                                      sides=sides, return_idx=True)
+        self.reason = 'follow'
         if s - self.start_s < self.entry_left_dist and not len(li) and len(ri):
             # 시작 직후 오른쪽 줄만 잡힘 = 사실은 통로 왼쪽 줄 → 그 줄을 왼쪽으로 고정하고,
             # 그 오른쪽에 있는 나머지 콘으로 오른쪽 줄을 다시 찾는다
@@ -520,6 +527,8 @@ class ConeCourse:
             delta, tgt = pursue(self.path, self.lookahead, self.L, math.inf)
             if delta is not None:
                 self.target = tgt
+                if float(tgt[0]) < self.min_target_x:
+                    delta = None
 
         speed = self.speed
         if delta is None:

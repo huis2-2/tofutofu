@@ -85,6 +85,7 @@ class ControlParams:
     lost_search_dist: float = 0.0  # m. 놓친 뒤 이 거리까지만 찾고 그래도 없으면 정지. 0 = 끔
     lost_search_speed: float = 0.3  # m/s
     lost_search_curve_sec: float = 1.0  # s. 놓치기 전 이 시간 안에 커브가 보였어야 그쪽으로 찾음
+    lost_search_dir_sec: float = 2.0    # s. 찾는 방향 = 이 시간 동안 본 커브 곡률 합의 부호 (마지막 한 프레임 X)
     lost_creep_dist: float = 0.0   # m. 놓치고 찾기·유지까지 끝나도 못 찾으면 서지 않고 조향 0 으로 이 거리까지 천천히 직진하며
                                    #   다시 찾기 (선이 1 m 앞에만 보이면 서 있어서는 영영 못 잡음). 0 = 끔
     lost_creep_speed: float = 0.3  # m/s
@@ -308,6 +309,7 @@ class LaneController:
         self.last_heading = 0.0      # 마지막 유효 프레임의 경로 방향
         self.curve_sign = 0          # 최근에 본 커브 방향 (+1 왼쪽 / -1 오른쪽)
         self.curve_t = None
+        self.curve_hist = []         # (시각, 곡률) 최근 커브 기록 → 찾기 방향은 lost_search_curve_sec 동안의 합
         self.search_dir = 0          # 차선 다시 찾기: 꺾는 방향 (0 = 안 함)
         self.search_odo = None       # 찾기 시작한 엔코더 거리
         self.search_done = False     # 이번 놓침에서 찾기를 끝냈거나 안 하기로 함
@@ -376,6 +378,8 @@ class LaneController:
             kc_now = curve_ahead(path, p)
             if kc_now != 0.0:
                 self.curve_sign, self.curve_t = (1 if kc_now > 0 else -1), t
+                self.curve_hist.append((t, kc_now))
+            self.curve_hist = [h for h in self.curve_hist if t - h[0] < p.lost_search_dir_sec]
             self.last_heading = heading
             self.search_odo, self.search_done, self.search_dir = None, False, 0
             self.creep_odo = None
@@ -516,8 +520,12 @@ class LaneController:
         if p.lost_search_dist <= 0 or odo is None or self.search_done:
             return False
         if self.search_odo is None:
-            d = self.curve_sign if (self.curve_t is not None
-                                    and t - self.curve_t < p.lost_search_curve_sec) else 0
+            # 마지막 한 프레임 방향이 아니라 최근 lost_search_curve_sec 동안 곡률 합의 부호.
+            # 12-09 bag 235735 63.1~63.3 초: 갈림길 뒤 우커브(k −1~−3, 0.6 초) 끝에 2차식 오차로 왼쪽 +0.5~0.8 이
+            # 0.17 초 → 63.76 초 놓치자 왼쪽으로 끝까지 꺾음 (콘 입구에서 왼쪽으로 감)
+            recent = self.curve_t is not None and t - self.curve_t < p.lost_search_curve_sec
+            ksum = sum(k for tt, k in self.curve_hist if t - tt < p.lost_search_dir_sec)
+            d = (1 if ksum > 0 else -1) if (recent and ksum != 0.0) else 0
             if p.curve_right_only > 0:
                 # 커브는 전부 우회전 → 찾는 방향은 오른쪽뿐. 바깥 선만 멀리 가로질러 보이다 놓치면 마지막 경로 방향이
                 # 왼쪽 +49° 같은 착시라 방향 검사는 건너뜀 (12-04 bag 212715 48.8 초: 검사에 걸려 안 찾고 정지)

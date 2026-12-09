@@ -84,6 +84,7 @@ class ConeNode(Node):
             start_dist=float(d('start_dist', 0.8).value),
             start_max_y=float(d('start_max_y', 0.6).value),
             entry_left_dist=float(d('entry_left_dist', 0.0).value),
+            min_target_x=float(d('min_target_x', 0.0).value),
             arm_distance=float(d('arm_distance', 3.0).value),
             require_yolo=bool(d('require_yolo', True).value),
             link_max=float(d('link_max', 0.7).value),

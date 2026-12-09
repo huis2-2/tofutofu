@@ -50,6 +50,8 @@ def run(args):
         max_steer_step=g('max_steer_step', 0.0), lock_sides=g('lock_sides', False),
         blind_speed=g('blind_speed', 0.25), start_max_y=g('start_max_y', 0.6), require_yolo=False, link_max=g('link_max', 0.7),
         max_turn_deg=g('max_turn_deg', 75.0),
+        seen_x=g('seen_x', -0.05), min_target_x=g('min_target_x', 0.0),
+        body=(g('body_x_min', -0.10), g('body_x_max', 0.34), g('body_half_width', 0.0)),
         cone_map=ConeMap(wb, assoc_dist=g('assoc_dist', 0.12), min_hits=g('min_hits', 2),
                          side_lock_votes=g('side_lock_votes', 3)))
     left, right, f = s_course(args.n, args.spacing, args.half, args.amp, args.period)
@@ -82,7 +84,8 @@ def run(args):
             min_clear = min(min_clear, float(np.min(np.hypot(world[:, 0] - px, world[:, 1] - py))))
         if 0.8 < x < left[-1, 0] - 0.3:
             worst_off = max(worst_off, abs(y - f(x)))
-    passed = ran and x > left[-1, 0] - 0.2
+    # 통과 = 차 앞 끝이 마지막 콘을 지난 뒤 종료 (12-09 seen_x 0.4: 마지막 콘 옆에서 일찍 끝내 차선이 우커브를 바로 잡게)
+    passed = ran and x + args.car_front * math.cos(yaw) > max(left[-1, 0], right[-1, 0])
     body_clear = min_clear - args.car_half_width - args.cone_radius
     kappa = args.amp * (2 * np.pi / args.period) ** 2
     print(f'S자: 진폭 {args.amp} m, 주기 {args.period} m, 통로 폭 {2 * args.half:.2f} m, 콘 간격 {args.spacing} m')
