@@ -662,6 +662,27 @@ def test_entry_lane_prior_overridden_by_observed_boundaries():
     assert oa.lane_idx == 2
 
 
+def test_lane_idx_confirmed_by_frames_while_stopped():
+    """서 있으면 거리가 안 늘어 center_confirm 으로는 못 고침 (bag 201411 42 초: 3차로인데 2차로로 믿고 정지)."""
+    for frames, want in ((0, 2), (30, 3)):
+        oa = ObjAvoid(entry_lane_idx=2, idx_confirm_frames=frames)
+        for _ in range(40):                # 같은 자리에서 L 점선 + R 실선 = 3차로
+            oa.step(1.0, True, False, 1.0, cam_obs=cam(), center=True)
+        assert oa.lane_idx == want
+
+
+def test_wait_for_observed_lane_idx_before_first_change():
+    """차로 번호가 사전값뿐이면 첫 변경 전에 현재 차로로 기어가며 경계로 확인 (bag 193115·201411)."""
+    oa = ObjAvoid(entry_lane_idx=1, wait_lane_idx=True)
+    v, change = run(oa, 0.0, cam((1.2, 0.0)), center=True, course_known=True)
+    assert change == 0 and oa.reason == 'idx_creep' and v > 0
+    for k in range(1, 12):                 # 양쪽 점선 = 2차로를 0.3 m 넘게 보면 확정 → 그다음 판단
+        v, change = run(oa, 0.04 * k, cam((1.2 - 0.04 * k, 0.0)), center=True, course_known=True)
+        if change:
+            break
+    assert oa.idx_observed and oa.lane_idx == 2
+
+
 def test_filter_far_drops_distant_boxes_while_turning():
     fp = cam((1.0, 0.0), (2.2, -0.6))
     assert len(filter_far(fp, 1.5, 0.2, steer=-0.35)) == 1     # 커브 중: 먼 박스 버림

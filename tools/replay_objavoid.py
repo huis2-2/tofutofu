@@ -66,7 +66,7 @@ def make_core(P):
         lane_recovery_timeout=p('lane_recovery_timeout', 2.5), stale_clear_sec=p('stale_clear_sec', 2.0),
         side_box_margin=p('side_box_margin', 0.5), two_lane_gap=p('two_lane_gap', 1.0),
         two_lane_side_gap=p('two_lane_side_gap', 1.6), solid_confirm=p('solid_confirm', 3),
-        entry_lane_idx=p('entry_lane_idx', 0), stuck_sec=p('stuck_sec', 0.0), wheelbase=wb,
+        entry_lane_idx=p('entry_lane_idx', 0), stuck_sec=p('stuck_sec', 0.0), idx_confirm_frames=p('idx_confirm_frames', 0), wait_lane_idx=p('wait_lane_idx', False), wheelbase=wb,
         obstacle_map=ObstacleMap(wb, assoc_dist=p('assoc_dist', 0.2), min_hits=p('min_hits', 2),
                                  box_depth=p('box_depth', 0.40), far_x=p('cam_near_range', 0.0)))
 

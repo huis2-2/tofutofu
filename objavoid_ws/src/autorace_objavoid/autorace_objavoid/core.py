@@ -243,7 +243,8 @@ class ObjAvoid:
                  change_clearance=1.0, change_stop_gap=0.18, change_front_stop_gap=0.10,
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
                  lane_recovery_timeout=2.5, stale_clear_sec=2.0, side_box_margin=0.5, two_lane_gap=1.0,
-                 two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0):
+                 two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
+                 wait_lane_idx=False):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -263,6 +264,11 @@ class ObjAvoid:
         self.lane_frame = lane_frame
         self.lane_ref = None         # 차로 판단 기준선 (lane_reference). None = 차 앞 직선
         self.center_confirm = center_confirm
+        self.idx_confirm_frames = idx_confirm_frames
+        self.idx_cand_n = 0
+        self.wait_lane_idx = wait_lane_idx
+        self.requested = False       # 이 구간에서 차선 변경을 한 번이라도 요청함
+        self.idx_observed = False    # 차로 번호를 경계 관측으로 확정한 적 있음 (사전값 entry_lane_idx 만이 아니라)
         self.center_max_bend = center_max_bend
         self.advance_max_bend = advance_max_bend
         self.align_bend = align_bend
@@ -426,9 +432,14 @@ class ObjAvoid:
             self.idx_cand = None
             return
         if idx != self.idx_cand:
-            self.idx_cand, self.idx_cand_s = idx, s
-        if s - self.idx_cand_s >= self.center_confirm:
+            self.idx_cand, self.idx_cand_s, self.idx_cand_n = idx, s, 0
+        self.idx_cand_n += 1
+        # 거리로만 확정하면 서 있는 동안(no_path) 틀린 번호가 안 고쳐짐 (12-09 bag 201411 42.1 초~: 3차로인데
+        # 경계 L=dashed R=solid 를 계속 보면서도 2차로로 믿고 10 초 정지). 같은 조합이 idx_confirm_frames 동안 이어져도 확정
+        if s - self.idx_cand_s >= self.center_confirm or (
+                self.idx_confirm_frames > 0 and self.idx_cand_n >= self.idx_confirm_frames):
             self.lane_idx = idx
+            self.idx_observed = True
 
     # ----- 경로 선택 -----
     def lane_obstacles(self, obs):
@@ -551,6 +562,7 @@ class ObjAvoid:
         self.recovery_start = None
         self.last_straight_path_t = float('-inf')
         self.changes += 1
+        self.requested = True
         self.left.reset()
         self.right.reset()
         return side
@@ -677,6 +689,7 @@ class ObjAvoid:
                 self.lane_bend = float(np.abs(p[:, 1]).max())
         if not allowed or cone_active:
             self.lane_idx = self.idx_cand = None
+            self.idx_observed = self.requested = False
             self.was_allowed = False
             self.state = self.IDLE
             self.reason = 'cone' if cone_active else 'stage'
@@ -761,8 +774,14 @@ class ObjAvoid:
         aligning = (self.align_bend > 0 and self.state == self.ACTIVE and not finished_change and not danger
                     and blocked_gap is not None and self.lane_bend is not None and self.lane_bend > self.align_bend
                     and blocked_gap > max(self.blocked_approach_gap, self.stop_gap) and self.blocked_approach_speed > 0)
-        if aligning:
-            self.reason = 'align_creep'
+        # 가운데 차로 구간 첫 판단: 차로 번호가 사전값뿐이면(경계로 확정 전) 방향을 정하지 않고 현재 차로로 기어가며 확인
+        # (12-09 bag 201411 37.66 초: 커브 출구 27° 비스듬히 2차로, 갈림 노란선을 왼쪽 실선으로 읽고 차선 경로도 곧다고 나옴
+        #  → 1차로로 믿고 오른쪽 = 박스 있는 3차로로 변경 → 갇힘)
+        idx_wait = (self.wait_lane_idx and center and not self.idx_observed and not self.requested
+                    and self.state == self.ACTIVE and not finished_change and not danger and blocked_gap is not None
+                    and blocked_gap > max(self.blocked_approach_gap, self.stop_gap) and self.blocked_approach_speed > 0)
+        if aligning or idx_wait:
+            self.reason = 'align_creep' if aligning else 'idx_creep'
         elif self.state == self.ACTIVE and not finished_change and (cooldown_done or blocked_gap is not None):
             relax = self.stuck_sec > 0 and self.no_path_t is not None and now - self.no_path_t >= self.stuck_sec
             side = self.choose(s, obs, blocked_gap, center, relax=relax)
@@ -823,7 +842,7 @@ class ObjAvoid:
             return 0.0, change
         if blocked_gap is not None:
             if self.state == self.ACTIVE and not change:
-                if self.reason == 'align_creep':
+                if self.reason in ('align_creep', 'idx_creep'):
                     self.info['creep'] = True
                     return min(v_lane, self.avoid_speed, self.blocked_approach_speed), change
                 if (center and lat is not None and

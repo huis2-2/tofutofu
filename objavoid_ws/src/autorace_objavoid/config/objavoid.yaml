@@ -51,6 +51,8 @@ objavoid_node:
     # (12-07 bag 141204/142915: 3차선 들어서면 오른쪽 선을 못 봐서 노란선만 따라 1차선에 붙음)
     center_stages: [6]     # 이 구간에서만 ([] = 끔). 7번 갈림길은 가운데 차로가 막다른 길이라 빼 둠
     center_confirm: 0.3    # m. 경계 종류(실선/점선)로 차로 번호를 정할 때 이 거리 동안 같아야 확정
+    idx_confirm_frames: 30 # (12-09 bag 201411: 서 있으면 거리가 안 늘어 틀린 차로 번호가 안 고쳐짐) 같은 경계 조합이 이만큼 틱(30 Hz, ≈1 초) 이어져도 차로 번호 확정. 달릴 땐 center_confirm 이 먼저. 0 = 끔
+    wait_lane_idx: true    # (12-09 bag 201411) 가운데 차로 구간 첫 회피 전 차로 번호가 사전값(entry_lane_idx)뿐이면 방향 안 정하고 blocked_approach_gap 까지 현재 차로로 기어가며 경계로 확정
     entry_lane_idx: 1      # (12-09) center_stages 에 들어설 때 차로 번호 사전값 (횡단보도 뒤 우커브 → 1차로). 경계로 다른 번호가
                            #   center_confirm 동안 보이면 바뀜. 0 = 끔
     align_bend: 0.15       # (12-09) m. 막혔는데 차선 경로가 1.2 m 안에서 이만큼 넘게 휨(차가 비스듬) + 아직 blocked_approach_gap 보다 멀면 차로를 정하지 않고 0.2 m/s 로 따라가며 똑바로 선 뒤 판단. bag 195702 45.4 초. 0 = 끔
