@@ -7,6 +7,7 @@ drive_node 와 동시에 쓰지 말 것. --no-pwm: PWM 건드리지 않음.
 
 조향 맞추기 (바퀴가 한쪽으로 꺾여 있을 때): 실행 중 입력 후 Enter
   l = 왼쪽으로 5 µs, r = 오른쪽으로 5 µs, 숫자(예: 1680) = 그 값으로. 끝날 때 맞춘 값을 알려줌.
+  조향 끝값 찾기: 숫자로 1400 → 1350 → 1300 … (1200~2150 µs 까지 허용). 서보가 '지잉' 하며 버티면 그 전 값이 끝.
   --steer 1680 으로 시작 값을 줄 수도 있음.
 
   (터미널 1) ros2 run encoder_node encoder_node --ros-args --params-file \
@@ -124,7 +125,7 @@ def main():
                     v = float(c)
                 except ValueError:
                     v = st['v'] + (5.0 if c == 'l' else -5.0 if c == 'r' else 0.0)
-                st['v'] = max(1400.0, min(2000.0, v))
+                st['v'] = max(1200.0, min(2150.0, v))   # 조향 끝값 찾기용으로 drive.yaml 범위(1400~2000)보다 넓게
                 out.write(st['v'], neutral)
                 print('\n조향 %.0f µs' % st['v'])
         threading.Thread(target=keys, daemon=True).start()
