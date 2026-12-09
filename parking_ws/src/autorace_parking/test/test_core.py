@@ -91,3 +91,15 @@ def test_ignores_crosswalk_end_line_right_after_arming():
     assert p.line_s is None
     p.observe_stop(29.84, 1.17)          # 31.27: 사용
     assert abs(p.line_s - 31.27) < 0.01
+
+
+def test_first_line_after_arm_is_kept_when_replace_off():
+    """bag 003359: 27.67 m 선을 잡은 뒤 28.18, 30.22 m 선으로 바뀌어 라인 지나쳐 주차."""
+    p = Parking(ref_to_slot=1.15, line_min_after_arm=1.2, line_replace=False)
+    p.arm(24.92)
+    p.observe_stop(26.48, 0.93)
+    first = p.line_s
+    assert first is not None
+    p.observe_stop(27.35, 0.57)
+    p.observe_stop(28.97, 0.99)
+    assert abs(p.line_s - first) < 0.01

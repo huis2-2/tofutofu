@@ -230,7 +230,7 @@ class ConeMap:
 
 
 def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, sides=None,
-                 return_idx=False, merge_split=True):
+                 return_idx=False, merge_split=True, single_merge_dy=0.25):
     """콘을 왼쪽 줄과 오른쪽 줄로 연결.
 
     sides: 콘마다 이미 고정된 줄 (+1 왼쪽, -1 오른쪽, 0 모름). 줄 잇기는 예전처럼 거리·꺾임으로 하되
@@ -294,14 +294,21 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, sides
     if merge_split:
         for a_, b_ in ((0, 1), (1, 0)):
             ca, cb = chains[a_], chains[b_]
-            if len(ca) < 2 or not cb:
+            if not ca or not cb:
                 continue
-            tip, prev = cones[ca[-1]], cones[ca[-2]]
-            dvec = tip - prev
-            dvec = dvec / max(1e-6, np.linalg.norm(dvec))
+            tip = cones[ca[-1]]
             v = cones[cb[0]] - tip
             dd = float(np.hypot(*v))
-            if 0.03 < dd < link_max and float(v @ dvec) / dd > cos_max and cones[cb[0], 0] > tip[0]:
+            if len(ca) >= 2:
+                dvec = tip - cones[ca[-2]]
+                dvec = dvec / max(1e-6, np.linalg.norm(dvec))
+                ok = 0.03 < dd < link_max and float(v @ dvec) / dd > cos_max
+            else:
+                # 콘 1 개짜리 줄: 반대 줄 첫 콘이 바로 앞으로(좌우 차이 single_merge_dy 미만, 45° 안) 이어지면 같은 줄.
+                # 12-10 bag 003359 88.9~91.5 초: 대각선 한 줄 (0.48,+0.01)→(0.78,−0.11)→(1.06,−0.23) 의 첫 콘만 왼쪽,
+                # 나머지 오른쪽 → 가운데 경로 = 줄 위 → 콘 충돌. 엇갈린 진짜 통로는 좌우 약 0.5 m 라 안 합쳐짐
+                ok = 0.03 < dd < link_max and v[0] > 0 and abs(v[1]) < single_merge_dy and v[0] / dd > math.cos(math.radians(45))
+            if ok and cones[cb[0], 0] > tip[0]:
                 chains[a_] = ca + cb
                 chains[b_] = []
     if return_idx:

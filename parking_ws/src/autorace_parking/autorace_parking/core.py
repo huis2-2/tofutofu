@@ -38,7 +38,7 @@ class Parking:
                  maneuver_speed=0.25, max_steer=0.401, side=-1, min_measure=0.05, max_measure=1.2,
                  arm_timeout_dist=6.0, pre_shift=0.12, lane_to_slot=0.27, slot_depth=0.58,
                  car_front=0.33, car_rear=0.08, depth_margin=0.02,
-                 ref_to_slot=0.0, slot_lateral=0.0, line_min_after_arm=0.0):
+                 ref_to_slot=0.0, slot_lateral=0.0, line_min_after_arm=0.0, line_replace=True):
         self.L = wheelbase
         self.slot_width = slot_width
         self.slot_index = slot_index
@@ -64,6 +64,7 @@ class Parking:
         # 시작(ARMED) 지점에서 이 거리 안의 가로선은 무시: 신호등 횡단보도 끝 선 (12-09 bag 234818: 시작 0.66 m 뒤 선을
         # 주차 옆 가로선으로 잡아 2 m 일찍 회전. 진짜 선은 시작 2.7 m 뒤)
         self.line_min_after_arm = line_min_after_arm
+        self.line_replace = line_replace
         self.geo = self.geometry()
         self.enter_distance = self.geo['enter_auto'] if enter_distance < 0 else enter_distance
         self.state = self.IDLE
@@ -125,7 +126,9 @@ class Parking:
         est = s + stop_dist + self.L
         if self.arm_s is not None and est < self.arm_s + self.line_min_after_arm:
             return
-        if self.line_s is None or est > self.line_s + 0.3:
+        if self.line_s is None or (self.line_replace and est > self.line_s + 0.3):
+            # 12-10 bag 003359: 앞의 다른 가로선(주차칸 선 등)으로 두 번 바뀌어 회전점이 2.5 m 밀림 → 라인 지나쳐 주차.
+            # 신호 뒤 line_min_after_arm 안의 선은 이미 버리므로 처음 잡은 선을 고정 (line_replace false)
             self.line_s = est
         elif abs(est - self.line_s) <= 0.3:
             self.line_s += 0.3 * (est - self.line_s)

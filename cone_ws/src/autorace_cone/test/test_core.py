@@ -367,3 +367,14 @@ def test_near_target_counts_as_no_path():
         out = core.step(0.0, cones, 0.0, True, course_known=True, cam_count=2)
         assert out is not None
         assert (abs(out[1]) > 0.05) == expect_turn
+
+
+def test_single_cone_row_split_is_merged():
+    """bag 003359 88.9 초: 대각선 한 줄의 첫 콘만 왼쪽으로 쪼개져 가운데 경로가 줄 위로 감."""
+    import numpy as np
+
+    from autorace_cone.core import build_chains
+    L, R = build_chains(np.array([(0.48, 0.01), (0.78, -0.11), (1.06, -0.23), (1.29, -0.38)]), 0.7, 75)
+    assert len(L) == 4 and len(R) == 0
+    L, R = build_chains(np.array([(0.5, 0.27), (0.5, -0.27), (0.8, 0.27), (0.8, -0.27)]), 0.7, 75)
+    assert len(L) == 2 and len(R) == 2
