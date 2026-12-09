@@ -112,11 +112,11 @@ class Parking:
             self.grid_s = min(self.grid_s, est) if est < self.grid_s + 0.1 else self.grid_s
 
     def observe_stop(self, s, stop_dist):
-        """stop_dist: 앞바퀴 → 가로선 거리 (lane T_STOP, 없으면 음수). 신호등 구간부터 계속 불러도 됨:
+        """stop_dist: 앞바퀴 → 가로선 거리 (lane T_STOP, 없으면 음수). ARMED(신호등 통과 뒤)부터만 씀.
         앞쪽에 새 가로선이 보이면(지금 기억과 0.3 m 넘게 다르고 더 앞) 그것으로 바꾼다 → 마지막으로 본 가로선.
         회전 시작 뒤에는 고정."""
-        if self.ref_to_slot <= 0 or self.state in (self.TURN, self.ENTER, self.PARKED):
-            return
+        if self.ref_to_slot <= 0 or self.state in (self.IDLE, self.TURN, self.ENTER, self.PARKED):
+            return   # ARMED 전(신호등 앞)에 본 선은 안 씀: bag 234303 9번 서행 시작선을 기준으로 잡아 신호등 앞에서 바로 회전
         if stop_dist is None or not (self.min_measure <= stop_dist <= self.max_measure):
             return
         est = s + stop_dist + self.L

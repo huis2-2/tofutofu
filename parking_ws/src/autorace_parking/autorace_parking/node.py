@@ -46,7 +46,7 @@ class ParkingNode(Node):
             ref_to_slot=float(d('ref_to_slot', 0.0).value),
             slot_lateral=float(d('slot_lateral', 0.0).value))
         # 가로선은 신호등 구간(정지 후 출발)에서 이미 지나갈 수 있어 ARMED 전부터 본다
-        self.line_stages = [int(x) for x in d('line_stages', [10, 11]).value]
+        self.line_stages = [int(x) for x in d('line_stages', [11]).value]
         self.arm_stages = [int(x) for x in d('arm_stages', [11]).value]
         self.sign_stages = [int(x) for x in d('sign_stages', [10, 11]).value]
         self.stage = -1

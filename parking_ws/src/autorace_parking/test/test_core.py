@@ -54,7 +54,8 @@ def test_turn_from_horizontal_line_reference():
     p = Parking(turn_radius=0.613, ref_to_slot=1.15, slot_lateral=0.60)
     line = 3.0                       # 뒷바퀴 기준 가로선 위치
     s = 1.5
-    p.observe_stop(s, line - s - 0.26)   # 신호등 구간에서 미리 봄 (ARMED 전)
+    p.observe_stop(0.0, 0.5)             # 신호등 앞(ARMED 전)에 본 선은 무시 (bag 234303)
+    assert p.line_s is None
     p.arm(s)
     turn_at = None
     while p.state != 'PARKED' and s < 10:
@@ -69,6 +70,7 @@ def test_turn_from_horizontal_line_reference():
 
 def test_horizontal_line_newer_one_ahead_replaces():
     p = Parking(ref_to_slot=1.15)
+    p.arm(0.0)
     p.observe_stop(0.0, 0.5)         # 신호등 정지선
     first = p.line_s
     p.observe_stop(2.0, 0.6)         # 더 앞의 새 가로선 (주차 구역 옆)
