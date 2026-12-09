@@ -799,3 +799,16 @@ def test_no_advance_when_side_box_is_farther_than_own_box():
     v, change = run(oa, 0.0, cam((0.26 + 0.9 + 0.1, 0.0), (0.26 + 1.4 + 0.1, -0.62)),
                     left=False, right=True, course_known=True, center=True, lat=0.0, lane_path=STRAIGHT)
     assert v == 0.0 and oa.reason != 'advance_past_side_box'
+
+
+def test_fork_waits_slowly_while_side_box_blocks():
+    """bag 234818: A(왼쪽) 확정 때 왼쪽 옆 박스로 변경 거부 → 0.4 m/s 로 직진하다 표지 섬 앞에서 B 로 감."""
+    oa = ObjAvoid(fork_wait_speed=0.12)
+    run(oa, 0.0, cam((0.5, 0.5)), course_known=True, lat=0.0, heading=0.0)   # 왼쪽 옆 박스 기억
+    oa.on_fork(1, 0.0)
+    v, change = run(oa, 0.0, cam((0.5, 0.5)), course_known=True, lat=0.0, heading=0.0)
+    assert change == 0 and oa.reason == 'fork_wait' and v == 0.12
+    oa2 = ObjAvoid(fork_wait_speed=0.12)
+    oa2.on_fork(1, 0.0)
+    run(oa2, 0.0, cam(), course_known=True, lat=0.0, heading=0.0)
+    assert oa2.state == oa2.CHANGING and oa2.change_side == 1   # 옆이 비면 바로 변경

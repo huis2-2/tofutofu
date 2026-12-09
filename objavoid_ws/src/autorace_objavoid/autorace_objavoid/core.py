@@ -244,7 +244,7 @@ class ObjAvoid:
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
                  lane_recovery_timeout=2.5, stale_clear_sec=2.0, stale_keep_x=0.0, side_box_margin=0.5, two_lane_gap=1.0,
                  two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
-                 wait_lane_idx=False):
+                 wait_lane_idx=False, fork_wait_speed=0.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -267,6 +267,11 @@ class ObjAvoid:
         self.idx_confirm_frames = idx_confirm_frames
         self.idx_cand_n = 0
         self.wait_lane_idx = wait_lane_idx
+        # 갈림길 방향이 정해졌는데 그쪽 차로가 막혀(옆 박스 등) 못 옮기는 동안 이 속도로 (0 = 끔).
+        # 12-09 bag 234818 49.9~51.75 초: A(왼쪽) 확정 때 방금 지난 박스가 왼쪽 옆(0.20 m)에 있어 변경 거부 → 0.4 m/s 로
+        # 직진하다 표지 섬 앞에서야 변경 → 섬 노란 테두리를 차선으로 잡고 B 로 감
+        self.fork_wait_speed = fork_wait_speed
+        self.fork_waiting = False
         self.requested = False       # 이 구간에서 차선 변경을 한 번이라도 요청함
         self.idx_observed = False    # 차로 번호를 경계 관측으로 확정한 적 있음 (사전값 entry_lane_idx 만이 아니라)
         self.center_max_bend = center_max_bend
@@ -623,7 +628,12 @@ class ObjAvoid:
         side = self.fork_side if s < self.fork_until else 0
         if not side or s - self.last_change_s <= self.change_cooldown:
             return 0
-        if self._reject(side, s, obs):
+        reject = self._reject(side, s, obs)
+        if reject:
+            # 옆 박스 때문일 때만 기다림. 실선·차로 밖(이미 바깥 차로)이면 기다릴 이유 없음
+            if reject == 'occupied' or str(reject).startswith('lane_blocked'):
+                self.fork_waiting = True
+                self.info['fork_wait'] = reject
             return 0
         return self._request(s, side, 'fork')
 
@@ -689,6 +699,7 @@ class ObjAvoid:
         반환: (speed or None, lane_change -1/0/+1)."""
         ds = 0.0 if self.last_s is None else s - self.last_s
         self.last_s = s
+        self.fork_waiting = False
         self.map.move(ds, steer)
         self.left.update(s, left_tracked, left)
         self.right.update(s, right_tracked, right)
@@ -745,6 +756,9 @@ class ObjAvoid:
                 if not change and not center:
                     change = self._fork_change(s, obs)
                 if not change:
+                    if self.fork_waiting and self.fork_wait_speed > 0 and lane_ok and v_lane > 0:
+                        self.reason = 'fork_wait'
+                        return min(v_lane, self.fork_wait_speed), 0
                     return None, 0
 
         if self.state == self.CHANGING and not change:
@@ -864,4 +878,7 @@ class ObjAvoid:
                     self.info['creep'] = True
                     return min(v_lane, self.avoid_speed, self.blocked_approach_speed), change
                 return 0.0, change
+        if self.fork_waiting and self.fork_wait_speed > 0 and not change:
+            self.reason = 'fork_wait'
+            return min(v_lane, self.fork_wait_speed), change
         return min(v_lane, self.avoid_speed), change

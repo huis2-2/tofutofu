@@ -93,6 +93,7 @@ class ObjAvoidNode(Node):
             stuck_sec=float(d('stuck_sec', 1.0).value),
             idx_confirm_frames=int(d('idx_confirm_frames', 0).value),
             wait_lane_idx=bool(d('wait_lane_idx', False).value),
+            fork_wait_speed=float(d('fork_wait_speed', 0.0).value),
             wheelbase=wheelbase,
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
                                      min_hits=int(d('min_hits', 2).value),

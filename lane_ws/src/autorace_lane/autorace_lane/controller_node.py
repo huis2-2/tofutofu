@@ -48,6 +48,10 @@ class ControllerNode(Node):
         # 구간별 속도 상한 (12-08): stage_cap_stages 구간에서는 stage_cap_speed 이하로. 0 = 끔
         self.stage_cap_stages = [int(x) for x in self.declare_parameter('stage_cap_stages', [-9]).value]
         self.stage_cap_speed = float(self.declare_parameter('stage_cap_speed', 0.0).value)
+        # 구간마다 다른 상한 (stage_cap_stages 와 같은 순서). 비었거나 길이가 다르면 stage_cap_speed 하나로
+        caps = [float(x) for x in self.declare_parameter('stage_cap_speeds', [0.0]).value]
+        self.stage_caps = (dict(zip(self.stage_cap_stages, caps)) if len(caps) == len(self.stage_cap_stages)
+                           else {st: self.stage_cap_speed for st in self.stage_cap_stages})
         # lost_creep_dist(직진 재탐색)를 쓰는 구간 (12-08: 7번 갈림길 코너 뒤 정지). [-9] = 어디서도 안 씀
         self.lost_creep_stages = [int(x) for x in self.declare_parameter('lost_creep_stages', [-9]).value]
         self.stage = -1
@@ -142,8 +146,9 @@ class ControllerNode(Node):
                                         free_lr=self.stage in self.free_lr_stages,
                                         head_floor=self.stage in self.head_floor_stages,
                                         creep=self.stage in self.lost_creep_stages)
-        if self.stage_cap_speed > 0 and self.stage in self.stage_cap_stages and v > self.stage_cap_speed:
-            v = self.stage_cap_speed
+        cap = self.stage_caps.get(self.stage, 0.0)
+        if cap > 0 and v > cap:
+            v = cap
         search = info.get('lost_search', 0)
         if search != self.search_mode:
             if search:

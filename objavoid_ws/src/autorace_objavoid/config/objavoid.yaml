@@ -83,6 +83,7 @@ objavoid_node:
     course_known_stages: [6]  # 이 구간에서는 YOLO 이벤트 없이 카메라 장애물로 바로 회피
     fork_stages: [5, 6, 7]
     fork_distance: 3.0     # A/B 표지 후 이 거리 동안 그쪽 바깥 차선으로 이동
+    fork_wait_speed: 0.12  # (12-09 bag 234818: A 확정 때 왼쪽 옆 박스로 변경 거부 → 0.4 m/s 로 표지 섬 앞까지 가서 B 로 감) 갈림길 쪽 변경이 막혀 기다리는 동안 속도. 0 = 끔
     lane_timeout: 0.5
     rate: 30.0
     odom_from_cmd: true    # 거리를 엔코더 대신 명령 속도 × 시간으로. false = /encoder/distance

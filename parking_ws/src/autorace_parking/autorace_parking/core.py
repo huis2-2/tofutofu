@@ -38,7 +38,7 @@ class Parking:
                  maneuver_speed=0.25, max_steer=0.401, side=-1, min_measure=0.05, max_measure=1.2,
                  arm_timeout_dist=6.0, pre_shift=0.12, lane_to_slot=0.27, slot_depth=0.58,
                  car_front=0.33, car_rear=0.08, depth_margin=0.02,
-                 ref_to_slot=0.0, slot_lateral=0.0):
+                 ref_to_slot=0.0, slot_lateral=0.0, line_min_after_arm=0.0):
         self.L = wheelbase
         self.slot_width = slot_width
         self.slot_index = slot_index
@@ -61,6 +61,9 @@ class Parking:
         self.ref_to_slot = ref_to_slot     # 가로선 → 칸 중심 (앞으로, m). 0 = 안 씀
         self.slot_lateral = slot_lateral   # 차로 중앙 → 칸 중심 (오른쪽으로, m). 0 = lane_to_slot + slot_depth/2
         self.line_s = None                 # 가로선 위치 s (뒷바퀴 기준)
+        # 시작(ARMED) 지점에서 이 거리 안의 가로선은 무시: 신호등 횡단보도 끝 선 (12-09 bag 234818: 시작 0.66 m 뒤 선을
+        # 주차 옆 가로선으로 잡아 2 m 일찍 회전. 진짜 선은 시작 2.7 m 뒤)
+        self.line_min_after_arm = line_min_after_arm
         self.geo = self.geometry()
         self.enter_distance = self.geo['enter_auto'] if enter_distance < 0 else enter_distance
         self.state = self.IDLE
@@ -120,6 +123,8 @@ class Parking:
         if stop_dist is None or not (self.min_measure <= stop_dist <= self.max_measure):
             return
         est = s + stop_dist + self.L
+        if self.arm_s is not None and est < self.arm_s + self.line_min_after_arm:
+            return
         if self.line_s is None or est > self.line_s + 0.3:
             self.line_s = est
         elif abs(est - self.line_s) <= 0.3:

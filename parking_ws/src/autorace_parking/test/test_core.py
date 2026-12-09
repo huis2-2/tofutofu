@@ -81,3 +81,13 @@ def test_geometry_with_measured_lateral():
     g = Parking(slot_lateral=0.60).geometry()
     assert g['ok'], g
     assert abs(g['slot_near'] - 0.31) < 1e-6 and abs(g['slot_far'] - 0.89) < 1e-6
+
+
+def test_ignores_crosswalk_end_line_right_after_arming():
+    """bag 234818: 시작 0.66 m 뒤 횡단보도 끝 선을 잡아 2 m 일찍 회전. 진짜 주차 옆 선은 2.7 m 뒤."""
+    p = Parking(ref_to_slot=1.15, line_min_after_arm=1.2)
+    p.arm(28.59)
+    p.observe_stop(28.92, 0.07)          # 29.25: 무시
+    assert p.line_s is None
+    p.observe_stop(29.84, 1.17)          # 31.27: 사용
+    assert abs(p.line_s - 31.27) < 0.01
