@@ -65,6 +65,8 @@ class ConeNode(Node):
         self.fork_stages = [int(x) for x in d('fork_stages', [6, 7]).value]
         self.fork_entry_stage = int(d('fork_entry_stage', 7).value)
         self.passed_stages = [int(x) for x in d('fork_passed_stages', [8]).value]
+        # 갈림길 표지를 못 본 채(코스가 6번에 머묾) 콘에 닿으면 이 구간에서도 시작 허용 (12-10 bag 002518)
+        self.sign_fallback_stages = [int(x) for x in d('sign_fallback_stages', [-9]).value]
         wheelbase = float(d('wheelbase', 0.26).value)
         # 차 몸통 (뒷바퀴 원점): 이 안의 LiDAR 점·콘은 무시
         self.body = (float(d('body_x_min', -0.10).value), float(d('body_x_max', 0.34).value),
@@ -151,6 +153,8 @@ class ConeNode(Node):
             return True   # stage -1 = 코스 노드 없이 콘만 단독 시험
         if self.stage in self.passed_stages:
             self.fork_passed = True
+        elif self.stage in self.sign_fallback_stages and self.fork_sign_s is None:
+            return True
         elif self.fork_sign_s is not None and self.s - self.fork_sign_s >= self.fork_pass_distance:
             self.fork_passed = True
             self.get_logger().info(f'갈림길 통과 (표지 뒤 {self.s - self.fork_sign_s:.2f} m) → 콘 시작 허용')

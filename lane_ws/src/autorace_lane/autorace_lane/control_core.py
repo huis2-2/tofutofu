@@ -49,6 +49,7 @@ class ControlParams:
     outer_head_steer: float = 0.35 # rad. 그때 오른쪽 최소 조향
     map_corner_gain: float = 0.0   # 지도상 코너 안(/map/hint lost_steer)인데 바깥 선만 보이면 지도 조향 × 이 값을 최소 조향으로. 0 = 끔
     map_corner_min: float = 0.2    # rad. 지도 조향이 이보다 클 때만 (코너 안)
+    map_corner_min_head: float = 0.0  # rad. 카메라 경로 방향 |heading| 이 이보다 클 때만 (바깥 선이 앞을 가로지름). 0 = 검사 안 함
     head_floor_map_gate: float = 0.0  # 1 = 지도(/map/hint)가 있으면 코너 감속 거리(speed_cap < 99) 안에서만 head_floor. 0 = 지도 무시
     outer_head_frames: float = 3.0 # 연속 프레임 수
     curv_ff_hold: float = 0.0      # s. ff 가 약해지거나 꺼지면 바로 떨어뜨리지 않고 이 시간에 걸쳐 줄임 (0 = 바로).
@@ -448,7 +449,10 @@ class LaneController:
                 # 12-09 bag 193115 3구간 우커브 40.7~41.8 초: 지도는 코너 안(−0.39 rad)인데 바깥(왼쪽) 선만 보여
                 # 경로가 왼쪽(+0.25~+0.8 rad)을 향함 → 1.3 초 직진하다 바깥 선까지 밀림
                 ms = float(hint.get('lost_steer', 0.0))
-                if abs(ms) > p.map_corner_min and only_line * ms < 0:
+                # 12-10 bag 002518 26.7~27.1 초: 지도가 코너를 0.4 초 일찍 잡음. 경로는 거의 직진(+0.12~−0.15)인데
+                # −0.39 로 미리 꺾음 → 양쪽 선 보이자 풀림 → 실제 코너에서 다시 꺾음. 경로가 크게 틀어져 보일 때만
+                head_ok = p.map_corner_min_head <= 0 or (heading is not None and abs(heading) >= p.map_corner_min_head)
+                if abs(ms) > p.map_corner_min and only_line * ms < 0 and head_ok:
                     floor = ms * p.map_corner_gain
                     want = min(want, floor) if floor < 0 else max(want, floor)
                     map_corner = True
