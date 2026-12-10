@@ -21,7 +21,7 @@ import rclpy
 from ackermann_msgs.msg import AckermannDriveStamped
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8, String
 
@@ -135,6 +135,9 @@ class ConeNode(Node):
         # 콘 구간 동안 판단 진단 (JSON): 왼/오 줄, 경로, 목표점, 조향, 입력 콘 (로스백 분석용)
         self.debug_pub = self.create_publisher(String, '/cone/debug', 10)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        # lane_node 가 추정한 카메라 각도 보정 (transient local: 늦게 떠도 마지막 값을 받음)
+        self.create_subscription(Float32, '/camera/pitch_trim', self.on_pitch_trim, QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(Float32MultiArray, '/yolo/detections', self.on_dets, 10)
         self.create_subscription(Bool, '/yolo/cone', self.on_yolo, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
@@ -199,6 +202,13 @@ class ConeNode(Node):
                         self.body)
         self.lidar_cones = clusters(pts, self.cluster_gap, self.max_size)
         self.lidar_t = time.monotonic()
+
+    def on_pitch_trim(self, msg):
+        if self.ground is not None and hasattr(self.ground, 'trimmed_H') and \
+                abs(float(msg.data) - self.ground.pitch_trim_deg) >= 0.01:
+            self.get_logger().info(f'카메라 각도 보정 {self.ground.pitch_trim_deg:+.2f}° → {msg.data:+.2f}°')
+            self.ground.H = self.ground.trimmed_H(float(msg.data))
+            self.ground.pitch_trim_deg = float(msg.data)
 
     def tick(self):
         now = time.monotonic()

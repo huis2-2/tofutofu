@@ -57,6 +57,10 @@ class LaneParams:
     # 한쪽 선만 보일 때 횡오차가 한 프레임에 (차선 폭 × 이 값)보다 크게 튀면 그 프레임은 버림 (valid = 0).
     # 커브에서 안쪽 선을 반대편 선으로 잘못 잡으면 경로가 차선 밖으로 넘어가 탈선한다 (12-04 bag). 0 = 끔
     flip_jump_ratio: float = 0.5
+    # 한쪽 선만 보일 때, 그 선이 가까운 끝(x_near)에서 반대쪽에 이만큼(m) 넘어가 있으면 좌우를 바꿔 붙인다. 0 = 끔
+    # (12-10 bag 153206 23.7 초: 우커브에서 선을 놓친 뒤 차 왼쪽 0.63 m 의 바깥 노란선을 '오른쪽 선'으로 잡아
+    #  경로가 트랙 밖으로 → 탈선. 오른쪽 경계가 차 왼쪽에 있을 수는 없음)
+    side_swap_margin: float = 0.10
     # 우커브 입구 감지: 안쪽(오른쪽) 선은 이미 오른쪽으로 휘는데 바깥(왼쪽) 선은 아직 곧게 보임 (바깥 선이 휘는 곳은 더 멀다).
     # 두 선 평균 경로에는 커브가 거의 안 나타나 (12-08 bag 184830 26.2 초 첫 커브: 안쪽 곡률 −0.45, 바깥 +0.2, 경로 끝 −0.03 m)
     # 1.1 m/s 그대로 들어가 바깥 선까지 감. 감지하면 /lane/target T_INNER = 1 → controller 가 inner_slow_speed 로 미리 감속.
@@ -97,6 +101,7 @@ class LaneResult:
     inner_curve: bool = False    # (inner_curve_k) 우커브 입구: 안쪽 선만 먼저 휨
     width: float = 0.50
     flip_rejected: bool = False  # 한쪽 선 횡오차 급변으로 이번 프레임을 버림
+    side_swapped: bool = False   # 한쪽 선이 반대편에 있어 좌우를 바꿔 붙임 (_fix_side)
 
     def target_array(self, bias):
         t = [0.0] * TARGET_LEN
@@ -321,6 +326,7 @@ class LaneEstimator:
             self.width += 0.05 * (p.lane_width - self.width)
 
         left, right = self._anchor_lines(bpts, bcls, left, right)
+        left, right, res.side_swapped = self._fix_side(left, right)
 
         # 갈림길: 지시 방향 경계만 사용
         if bias > 0 and left.poly is not None:
@@ -415,6 +421,21 @@ class LaneEstimator:
         nl = Side(poly=_shift_poly(a[0], dy), n_bins=src.n_bins, x_far=src.x_far, x_near=src.x_near, virtual=True)
         nr = Side(poly=_shift_poly(a[1], dy), n_bins=src.n_bins, x_far=src.x_far, x_near=src.x_near, virtual=True)
         return nl, nr
+
+    def _fix_side(self, left, right):
+        """한쪽 선만 보일 때 그 선이 차의 반대편에 있으면 (오른쪽 선이 차 왼쪽 / 왼쪽 선이 차 오른쪽) 좌우를 바꾼다."""
+        m = self.p.side_swap_margin
+        if m <= 0 or (left.poly is None) == (right.poly is None):
+            return left, right, False
+        one = right if right.poly is not None else left
+        if one.virtual:
+            return left, right, False
+        y = float(_polyval(one.poly, np.array([max(one.x_near, self.p.x_min)]))[0])
+        if right.poly is not None and y > m:
+            return right, Side(), True
+        if left.poly is not None and y < -m:
+            return Side(), left, True
+        return left, right, False
 
     def _flip_jump(self, path, left, right):
         """한쪽 선만 보이는데 횡오차가 직전보다 차선 폭의 flip_jump_ratio 배 넘게 바뀌었으면 True."""

@@ -21,6 +21,14 @@ lane_node:
                              #   이미 B 차로로 갈라졌는데 6 m 까지 오른쪽 선만 써서 B 뒤 굽은 곳(3.1~4.5 m)에서 조향 0 → 바깥 이탈
     fork_stages: [5, 6, 7]   # 코스 구간 (course_ws) 5~7 에서만 A/B 표지 사용
     use_fork_side: true      # (12-10 bag 141146) bias 는 objavoid 가 확정해 보내는 /fork/side 만 씀 (lane·objavoid 가 A/B 를 따로 정해 엇갈림). false = 예전처럼 /yolo/LR_sign 직접
+    auto_pitch_trim: true    # (12-10) 출발~횡단보도(구간 1~5) 직선 차선으로 카메라 각도(pitch_trim_deg)를 추정해 적용, objavoid·cone 에도 보냄.
+                             #   bag 4 개 재계산: 145040 +2.5 / 145241 −0.7 / 142834 +2.2 / 141146 +2.4 (전체 구간 측정과 ±0.3°)
+                             #   장애물 구간(6)부터 고정. /** 의 pitch_trim_deg 는 추정 전·실패 때 값
+    auto_trim_stages: [1, 2, 3, 4, 5]
+    auto_trim_max_dev: 10.0  # 추정이 pitch_trim_deg 와 이보다 다르면 버림 (4 → 10, 12-10 bag 152342: 실제 +9.3° 인데 버려서 +2° 로 주행
+                             #   → 양쪽 선 5 % 만 잡혀 한쪽으로 치우치고 박스 앞에서 차선 놓쳐 정지. +9.3° 면 양쪽 선 79 %)
+    auto_trim_warn: 3.0      # 이보다 다르면 '거치대 확인' 경고 로그
+    auto_trim_min_samples: 16  # 첫 추정까지 샘플 (0.25 s 간격 → 출발 후 약 4 초). 그 뒤 20 개마다 다시
     offset_timeout: 0.5      # /lane/offset 유효 시간
     # 커브 바깥 붙기 (차 최소 회전 반경 좌 0.71 / 우 0.61 m 이 커브보다 커서). hug_max: 0.0 이면 끔
     hug_kappa0: 0.4          # 이 곡률(1/m)보다 급한 커브부터 (R2.5m)

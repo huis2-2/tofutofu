@@ -21,6 +21,7 @@ from ackermann_msgs.msg import AckermannDriveStamped
 from nav_msgs.msg import Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8, String
 
 from .core import (ForkVote, ObjAvoid, ObstacleMap, boxes_to_footprints, change_steer, filter_far, seen_cap,
@@ -181,6 +182,9 @@ class ObjAvoidNode(Node):
         self.change_pub = self.create_publisher(Int8, '/lane/change', 10)
         self.active_pub = self.create_publisher(Bool, '/objavoid/active', 10)
         self.state_pub = self.create_publisher(String, '/objavoid/state', 10)
+        # lane_node 가 추정한 카메라 각도 보정 (transient local: 늦게 떠도 마지막 값을 받음)
+        self.create_subscription(Float32, '/camera/pitch_trim', self.on_pitch_trim, QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.fork_pub = self.create_publisher(Int8, '/fork/side', 10)
         self.cap_pub = self.create_publisher(Float32, '/mux/speed_cap', 10)
         self.create_subscription(Float32MultiArray, '/yolo/detections', self.on_dets, 10)
@@ -291,6 +295,13 @@ class ObjAvoidNode(Node):
                                    f'최근 {self.fork_vote_obj.votes})')
             self.core.on_fork(side, self.s)
             self.fork_pub.publish(Int8(data=side))
+
+    def on_pitch_trim(self, msg):
+        if self.ground is not None and hasattr(self.ground, 'trimmed_H') and \
+                abs(float(msg.data) - self.ground.pitch_trim_deg) >= 0.01:
+            self.get_logger().info(f'카메라 각도 보정 {self.ground.pitch_trim_deg:+.2f}° → {msg.data:+.2f}°')
+            self.ground.H = self.ground.trimmed_H(float(msg.data))
+            self.ground.pitch_trim_deg = float(msg.data)
 
     def tick(self):
         now = time.monotonic()
