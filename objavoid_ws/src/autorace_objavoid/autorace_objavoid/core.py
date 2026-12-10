@@ -822,9 +822,16 @@ class ObjAvoid:
                     return None, 0
 
         if getattr(self, 'fork_override', False) and self.state == self.CHANGING and not change:
-            self.fork_override = False
-            if self.change_side != self.fork_side and s < self.fork_until:
-                change = self._request(s, self.fork_side, 'fork_override')
+            if self.change_side == self.fork_side or s >= self.fork_until:
+                self.fork_override = False
+            else:
+                # 표지 쪽 차로에 박스가 있으면 바꾸지 않고 지금 회피를 계속, 표지 유효 거리 안에서 매번 다시 확인
+                reject = self._reject(self.fork_side, s, obs)
+                if reject:
+                    self.info['fork_wait'] = reject
+                else:
+                    self.fork_override = False
+                    change = self._request(s, self.fork_side, 'fork_override')
         if self.state == self.CHANGING:
             self._track_heading(s, lat if lane_ok else None, heading if lane_ok else None, steer)
         if self.state == self.CHANGING and not change:

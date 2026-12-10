@@ -880,3 +880,16 @@ def test_fork_sign_overrides_opposite_change():
     oa.on_fork(-1, 1.1)                          # 같은 방향이면 다시 요청 안 함
     _, change = oa.step(1.1, True, True, 0.5, cam_obs=cam(), lat=0.1, heading=0.0, now=5.1)
     assert change == 0
+
+
+def test_fork_override_waits_while_sign_side_lane_has_box():
+    """표지 쪽 차로에 박스가 있으면 바꾸지 않고, 비면 바꾼다."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.state, oa.change_side, oa.last_change_s = oa.CHANGING, 1, 0.0
+    oa.on_fork(-1, 1.0)
+    _, change = oa.step(1.0, True, True, 0.5, cam_obs=cam((1.0, -0.5)), lat=0.2, heading=0.0, now=5.0)
+    assert change == 0 and oa.info.get('fork_wait')
+    oa.map.reset()
+    _, change = oa.step(1.05, True, True, 0.5, cam_obs=cam(), lat=0.2, heading=0.0, now=5.1)
+    assert change == -1 and oa.reason == 'fork_override'
