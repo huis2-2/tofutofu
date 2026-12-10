@@ -463,9 +463,18 @@ class ConeCourse:
                  steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
                  lock_sides=False, entry_left_dist=0.0, body=None, min_target_x=0.0,
                  min_row_sep=0.0, row_tol=0.12, pair_max=0.0, lidar_create=False,
-                 lidar_create_max_x=1.2, seen_max_y=0.0, blind_exit_distance=0.0):
+                 lidar_create_max_x=1.2, seen_max_y=0.0, blind_exit_distance=0.0,
+                 collision_horizon=0.0, cone_clearance=0.06, require_entry_target=False,
+                 collision_stop_horizon=0.0, collision_crawl_speed=0.10, max_steer_left=None):
         self.L = wheelbase
         self.body = body   # (x_min, x_max, half_w) 차 몸통. 그 안의 콘은 무시 (drop_body)
+        self.collision_horizon = collision_horizon
+        self.collision_stop_horizon = collision_stop_horizon
+        self.collision_crawl_speed = collision_crawl_speed
+        self.cone_clearance = cone_clearance
+        self.require_entry_target = require_entry_target
+        self.entry_target_acquired = False
+        self.entry_blocked = False
         # 시작 뒤 이 거리(m) 안에서 한 줄만 보이면 그 줄을 '왼쪽 줄'로 본다 (0 = 끔).
         # 코스: 통로 첫 줄은 왼쪽 줄이 먼저 보이고 오른쪽 줄은 가려지거나 멀다. 그 줄이 차 오른쪽에 있으면
         # 예전엔 오른쪽 줄로 보고 그 왼쪽(통로 바깥)으로 갔다 (12-08 bag 184830 90 초)
@@ -506,6 +515,7 @@ class ConeCourse:
         self.seen_x = seen_x
         self.speed = speed
         self.max_steer = max_steer
+        self.max_steer_left = max_steer if max_steer_left is None else max_steer_left
         self.steer_filter = steer_filter
         self.arm_distance = arm_distance
         self.require_yolo = require_yolo
@@ -535,12 +545,37 @@ class ConeCourse:
             pts = pts[m]
         return pts
 
+    def _sweeps_cone(self, steer, cones, horizon=None):
+        horizon = self.collision_horizon if horizon is None else horizon
+        if horizon <= 0 or self.body is None or not len(cones):
+            return False
+        rear, front, half_width = self.body
+        margin = self.cone_clearance
+        x, y = cones.T
+        near = (x >= rear - margin) & (x <= front + horizon + margin)
+        x, y = x[near], y[near]
+        if not len(x):
+            return False
+        distance = np.linspace(0.0, horizon, 16)[:, None]
+        curvature = math.tan(steer) / self.L
+        yaw = distance * curvature
+        if abs(curvature) < 1e-6:
+            dx, dy = distance, 0.0
+        else:
+            dx, dy = np.sin(yaw) / curvature, (1.0 - np.cos(yaw)) / curvature
+        c, s = np.cos(yaw), np.sin(yaw)
+        local_x = c * (x - dx) + s * (y - dy)
+        local_y = -s * (x - dx) + c * (y - dy)
+        return bool(np.any((local_x >= rear - margin) & (local_x <= front + margin)
+                           & (np.abs(local_y) <= half_width + margin)))
+
     def step(self, s, cones, steer_cmd=None, allowed=True, course_known=False, cam_count=None,
              lidar_only=None, fork_ok=True):
         """YOLO 확인 콘 신규 등록, LiDAR 단독 군집은 기존 콘 갱신.
         cam_count: 이번 프레임 카메라 콘 수 (None = 검사 안 함, 단독 시험용).
         fork_ok: 갈림길을 지났는지. False 면 시작하지 않는다 (이미 주행 중이면 영향 없음)."""
         ds = 0.0 if self.last_s is None else s - self.last_s
+        self.entry_blocked = False
         self.last_s = s
         self.map.move(ds, self.steer if steer_cmd is None else steer_cmd)
         cones = drop_body(self._roi(cones), self.body)
@@ -565,12 +600,13 @@ class ConeCourse:
 
             if armed and cam_ok and ahead >= self.min_cones and (course_known or near):
                 self.active = True
+                self.entry_target_acquired = False
                 self.map.reset()
                 self.last_seen_s = s
                 # 시작할 때 조향을 0 으로 두면, 갈림길 코너에서 꺾던 차(−0.35)가 한 번에 직진으로 바뀌고
                 # 한 틱 0.03 rad 씩만 돌아와 대각선으로 놓인 첫 콘 줄로 들어감 (12-08 bag 180552 71.2 초 → 73 초 콘 밀고 감)
                 # → 지금 조향에서 이어서 시작
-                self.steer = 0.0 if steer_cmd is None else max(-self.max_steer, min(self.max_steer, float(steer_cmd)))
+                self.steer = 0.0 if steer_cmd is None else max(-self.max_steer, min(self.max_steer_left, float(steer_cmd)))
                 self.start_s = s
                 self.blind_s = None
                 self.reason = 'start'
@@ -600,6 +636,7 @@ class ConeCourse:
         from_map = len(known) > 0
         if not from_map and len(cones):
             known, sides = cones, None
+        nearby_cones = np.vstack((known, cones, extra))
         seen_pts = known[self.map.cam_flags()] if from_map else known
 
         # (12-09) 차 옆에서 지나가는 콘(x ≈ 0)까지 "보인다"로 세면 마지막 쌍 옆에서 직진(blind)으로 0.8 m 더 가다
@@ -634,6 +671,7 @@ class ConeCourse:
             vote[ri] = -1
             self.map.vote_sides(vote)
         self.path = center_path(self.left, self.right, self.half_gap, self.pair_max)
+        self.target = None
         delta = None
 
         if self.path is not None:
@@ -644,7 +682,12 @@ class ConeCourse:
                     delta = None
 
         speed = self.speed
-        if delta is None:
+        valid_target = delta is not None
+        if not valid_target:
+            if self.require_entry_target and not self.entry_target_acquired:
+                self.reason = 'waiting_entry_target'
+                self.entry_blocked = self._sweeps_cone(steer_cmd if steer_cmd is not None else 0.0, nearby_cones)
+                return None
             # 앞에 갈 점이 없음 (콘이 차 옆·뒤로 지나감, 잠깐 놓침) → 서지 말고 직진 쪽으로 풀며 서행.
             # speed 0 이면 거리가 안 늘어 exit 판정을 못 해서 그 자리에 계속 서 있게 된다.
             if self.blind_s is None:
@@ -653,6 +696,9 @@ class ConeCourse:
             far_left = len(seen_pts) and bool((seen_pts[:, 0] > 0.6).any())
             if (self.blind_exit_distance > 0 and s - self.blind_s >= self.blind_exit_distance
                     and s - self.start_s > 0.5 and not far_left):
+                if self._sweeps_cone(self.steer, nearby_cones) or self._sweeps_cone(0.0, nearby_cones):
+                    self.reason = 'cone_stop'
+                    return 0.0, self.steer
                 self.active = False
                 self.reason = 'blind_exit'
                 self.blind_s = None
@@ -660,12 +706,47 @@ class ConeCourse:
             delta = 0.0
             speed = min(speed, self.blind_speed)
         else:
+            if self.require_entry_target and not self.entry_target_acquired and steer_cmd is not None:
+                self.steer = float(np.clip(steer_cmd, -self.max_steer, self.max_steer_left))
+            self.entry_target_acquired = True
             self.blind_s = None
             # S 가 완만해서 PP 그대로면 과하게 꺾음 → gain 으로 줄이고 max_steer 로 자름
-            delta = max(-self.max_steer, min(self.max_steer, delta * self.steer_gain))
+            delta = max(-self.max_steer, min(self.max_steer_left, delta * self.steer_gain))
 
         step = self.steer_filter * (delta - self.steer)
         if self.max_steer_step > 0:
             step = max(-self.max_steer_step, min(self.max_steer_step, step))
-        self.steer += step
+        next_steer = self.steer + step
+        stop_horizon = self.collision_horizon
+        if self._sweeps_cone(next_steer, nearby_cones):
+            # 계획한 쪽을 줄여도 막히면 반대 방향의 짧은 전진도 검사한다.
+            # 경로를 잃은 상태에서는 반대쪽으로 새로 꺾지 않는다.
+            candidates = (next_steer * 0.5, 0.0)
+            if valid_target:
+                away = self.max_steer_left if delta < 0 else -self.max_steer
+                candidates += (away * 0.25, away * 0.5, away * 0.75, away)
+            safe_steer = next((angle for angle in candidates
+                               if not self._sweeps_cone(angle, nearby_cones)), None)
+            if safe_steer is None:
+                if valid_target and 0 < self.collision_stop_horizon < stop_horizon:
+                    self.reason = 'cone_crawl'
+                    speed = min(speed, self.collision_crawl_speed)
+                    stop_horizon = self.collision_stop_horizon
+                else:
+                    self.reason = 'cone_stop'
+                    return 0.0, self.steer
+            else:
+                self.reason = 'cone_clearance'
+                correction = self.steer_filter * (safe_steer - self.steer)
+                if self.max_steer_step > 0:
+                    correction = float(np.clip(correction, -self.max_steer_step, self.max_steer_step))
+                next_steer = self.steer + correction
+                if safe_steer * delta < 0 and 0 < self.collision_stop_horizon < stop_horizon:
+                    speed = min(speed, self.collision_crawl_speed)
+                    stop_horizon = self.collision_stop_horizon
+        if self._sweeps_cone(next_steer, nearby_cones, stop_horizon) or (
+                steer_cmd is not None and self._sweeps_cone(steer_cmd, nearby_cones, stop_horizon)):
+            self.reason = 'cone_stop'
+            speed = 0.0
+        self.steer = next_steer
         return speed, self.steer

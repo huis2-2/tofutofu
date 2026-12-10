@@ -55,6 +55,7 @@ class ControllerNode(Node):
         # lost_creep_dist(직진 재탐색)를 쓰는 구간 (12-08: 7번 갈림길 코너 뒤 정지). [-9] = 어디서도 안 씀
         self.lost_creep_stages = [int(x) for x in self.declare_parameter('lost_creep_stages', [-9]).value]
         self.stage = -1
+        self.fork_side = 0
         self.trusted = None
         self.map_hint_timeout = float(self.declare_parameter('map_hint_timeout', 0.5).value)
         self.map_hint = None
@@ -82,11 +83,15 @@ class ControllerNode(Node):
         self.create_subscription(Float64, '/encoder/distance', self.on_distance, 10)
         self.create_subscription(Bool, '/yolo/no_speed_limit', self.on_boost, 10)
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
+        self.create_subscription(Int8, '/fork/side', self.on_fork_side, 10)
         self.create_subscription(Float32MultiArray, '/map/hint', self.on_map_hint, 10)
         self.create_timer(0.05, self.watchdog)
 
     def on_speed(self, msg):
         self.speed = msg.data
+
+    def on_fork_side(self, msg):
+        self.fork_side = msg.data
 
     def on_distance(self, msg):
         self.distance = msg.data
@@ -145,7 +150,9 @@ class ControllerNode(Node):
                                         only_line=only_line, bias=bias, inner=inner,
                                         free_lr=self.stage in self.free_lr_stages,
                                         head_floor=self.stage in self.head_floor_stages,
-                                        creep=self.stage in self.lost_creep_stages)
+                                        creep=self.stage in self.lost_creep_stages,
+                                        fork_a=self.stage == 7 and self.fork_side == 1,
+                                        fork_b=self.stage == 7 and self.fork_side == -1)
         cap = self.stage_caps.get(self.stage, 0.0)
         if cap > 0 and v > cap:
             v = cap

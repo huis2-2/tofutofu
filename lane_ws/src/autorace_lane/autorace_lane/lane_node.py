@@ -66,6 +66,8 @@ class LaneNode(Node):
         # 카메라 각도 자동 보정: 출발~횡단보도(auto_trim_stages) 직선 구간 마스크로 pitch_trim_deg 를 추정해 적용하고
         # /camera/pitch_trim 으로 objavoid·cone 에도 보냄. 12-10: 주행 사이에 3° 바뀜 (bag 145040 +2.5°, 145241 −0.7°)
         self.auto_trim = bool(d('auto_pitch_trim', False).value)
+        # 좌우 바꿈(LaneParams.side_swap_margin)을 끄는 구간: 장애물·갈림길·라바콘은 차가 일부러 선을 넘는다
+        self.side_swap_skip_stages = [int(x) for x in d('side_swap_skip_stages', [6, 7, 8]).value]
         self.auto_trim_stages = [int(x) for x in d('auto_trim_stages', [1, 2, 3, 4, 5]).value]
         self.auto_trim_period = float(d('auto_trim_period', 0.25).value)      # s, 샘플 간격
         self.auto_trim_every = int(d('auto_trim_every', 20).value)            # 새 샘플 이만큼마다 다시 추정
@@ -231,6 +233,7 @@ class LaneNode(Node):
         xy, cls = xy[ok].astype(np.float64), cls[ok]
 
         offset = self.offset if time.monotonic() - self.offset_t < self.offset_timeout else 0.0
+        self.est.side_swap_enabled = self.stage not in self.side_swap_skip_stages
         res = self.est.update(xy, cls, self.bias, offset)
         if res.side_swapped:
             self.get_logger().warn('한쪽 선이 차 반대편에 있음 → 좌우를 바꿔 붙임 (커브에서 선 놓친 뒤 오인식)',

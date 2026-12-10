@@ -61,6 +61,9 @@ class LaneParams:
     # (12-10 bag 153206 23.7 초: 우커브에서 선을 놓친 뒤 차 왼쪽 0.63 m 의 바깥 노란선을 '오른쪽 선'으로 잡아
     #  경로가 트랙 밖으로 → 탈선. 오른쪽 경계가 차 왼쪽에 있을 수는 없음)
     side_swap_margin: float = 0.10
+    # 차선 모드 커브는 전부 우커브라 실제로 생기는 오인식은 '바깥(왼쪽) 선을 오른쪽 선으로' 뿐.
+    # True 면 그 방향(오른쪽→왼쪽)만 바꾼다. 장애물·갈림길에서 차가 선을 넘을 때 왼쪽 선을 잘못 옮기지 않게
+    side_swap_right_only: bool = True
     # 우커브 입구 감지: 안쪽(오른쪽) 선은 이미 오른쪽으로 휘는데 바깥(왼쪽) 선은 아직 곧게 보임 (바깥 선이 휘는 곳은 더 멀다).
     # 두 선 평균 경로에는 커브가 거의 안 나타나 (12-08 bag 184830 26.2 초 첫 커브: 안쪽 곡률 −0.45, 바깥 +0.2, 경로 끝 −0.03 m)
     # 1.1 m/s 그대로 들어가 바깥 선까지 감. 감지하면 /lane/target T_INNER = 1 → controller 가 inner_slow_speed 로 미리 감속.
@@ -161,6 +164,7 @@ class LaneEstimator:
 
     def __init__(self, params=None):
         self.p = params or LaneParams()
+        self.side_swap_enabled = True  # 노드가 장애물·갈림길·라바콘 구간에서 끈다 (side_swap_skip_stages)
         self.ever_valid = False      # 켠 뒤 한 번이라도 차선을 잡았는지 (start_window_initial). reset() 에서도 유지
         self.prev_left = None
         self.prev_right = None
@@ -325,8 +329,12 @@ class LaneEstimator:
         elif left.poly is not None or right.poly is not None:
             self.width += 0.05 * (p.lane_width - self.width)
 
+        # 변경 직후에는 목표 차로의 오른쪽 경계가 아직 차의 왼쪽에 있을 수 있다.
+        # 경계가 보인 첫 프레임에서 _anchor_lines가 anchor를 지우기 전에 확인한다.
+        changing_lane = self.anchor is not None
         left, right = self._anchor_lines(bpts, bcls, left, right)
-        left, right, res.side_swapped = self._fix_side(left, right)
+        if not changing_lane:
+            left, right, res.side_swapped = self._fix_side(left, right)
 
         # 갈림길: 지시 방향 경계만 사용
         if bias > 0 and left.poly is not None:
@@ -425,7 +433,7 @@ class LaneEstimator:
     def _fix_side(self, left, right):
         """한쪽 선만 보일 때 그 선이 차의 반대편에 있으면 (오른쪽 선이 차 왼쪽 / 왼쪽 선이 차 오른쪽) 좌우를 바꾼다."""
         m = self.p.side_swap_margin
-        if m <= 0 or (left.poly is None) == (right.poly is None):
+        if m <= 0 or not self.side_swap_enabled or (left.poly is None) == (right.poly is None):
             return left, right, False
         one = right if right.poly is not None else left
         if one.virtual:
@@ -433,7 +441,7 @@ class LaneEstimator:
         y = float(_polyval(one.poly, np.array([max(one.x_near, self.p.x_min)]))[0])
         if right.poly is not None and y > m:
             return right, Side(), True
-        if left.poly is not None and y < -m:
+        if left.poly is not None and y < -m and not self.p.side_swap_right_only:
             return Side(), left, True
         return left, right, False
 

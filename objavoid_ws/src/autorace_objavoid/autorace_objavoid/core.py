@@ -286,7 +286,8 @@ class ObjAvoid:
                  heading_recovery_distance=0.6, max_left=0.349, max_right=0.447, stale_clear_sec=2.0, stale_keep_x=0.0, side_box_margin=0.5, two_lane_gap=1.0,
                  two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
                  wait_lane_idx=False, fork_wait_speed=0.0, prior_fix_frames=0,
-                 change_block_sec=0.0, fork_block_sec=0.0):
+                 change_block_sec=0.0, fork_block_sec=0.0, change_review_sec=0.0,
+                 side_occupancy_hold_sec=0.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -359,11 +360,20 @@ class ObjAvoid:
         # 차선 변경 중 목표 차로 앞도 막혀 이 시간(s) 넘게 서 있으면 변경을 끝내고(ACTIVE) 다시 판단. 0 = 끔
         # (12-10 bag 142834 58.3~74 초: 오른쪽 변경한 차로에 세 번째 박스 → CHANGING 이라 다시 판단을 안 해 16 초 정지)
         self.change_block_sec = change_block_sec
+        self.change_review_sec = change_review_sec
+        self.change_review_until = -math.inf
+        self.side_occupancy_hold_sec = side_occupancy_hold_sec
+        self.side_occupancy = {}
         self.change_block_t = None
         # 갈림길 방향이 정해진 뒤(fork_distance 안) 회피가 반대쪽을 고르면 이 시간(s)까지 멈춰 기다리고 그 뒤에만 허용. 0 = 끔
         # (12-10 bag 142834 74.27 초: B 확정인데 오른쪽 차로 박스 때문에 왼쪽으로 회피 → A 로 감)
         self.fork_block_sec = fork_block_sec
         self.fork_block_t = None
+        self.fork_clear_frames = 0
+        self.fork_clear_frame_t = None
+        self.fork_visible_boxes = set()
+        self.clear_side = None
+        self.clear_side_since = None
         self.no_path_t = None
         self.stopped_since = None    # 이 클래스가 정지(0) 명령을 내기 시작한 시각
         self.cam_seen_t = None       # 카메라에 fixed_obstacle 이 마지막으로 보인 시각
@@ -412,6 +422,9 @@ class ObjAvoid:
         """side +1 A(왼쪽) / -1 B(오른쪽)."""
         self.fork_side = 1 if side > 0 else -1
         self.fork_until = s + self.fork_distance
+        self.fork_clear_frames = 0
+        self.fork_clear_frame_t = None
+        self.fork_visible_boxes.clear()
         # 장애물 회피로 반대쪽 변경 중이면 표지 방향으로 바꾼다 (12-10 bag 003359: B 표지인데 6번에서 시작한
         # 왼쪽 변경이 안 끝난 채 갈림길에 들어가 A 로 감)
         self.fork_override = self.state == self.CHANGING and self.change_side != self.fork_side
@@ -542,22 +555,43 @@ class ObjAvoid:
             return n if 1 <= n <= 3 else None
         return f'{side:+d}' if side else '0'
 
-    def choose(self, s, obs, blocked_gap, center=False, relax=False):
+    def choose(self, s, obs, blocked_gap, center=False, relax=False, fork_direction=0, now=None):
         """인접 차로의 진입 공간을 확인하고, 먼 장애물은 방향의 우선순위에만 쓴다.
         옆 차로 박스가 내 차로 박스보다 side_box_margin 이상 멀지 않으면 그 차로는 뺀다 (12-09 bag 133146 61.79 초:
         2차로 박스 1.00 m < 내 차로 1.20 m 인데 2차로로 꺾어 충돌). 가장자리 차로에서 옆 차로가 박스로 막혔으면 두 칸."""
         lanes = self.lane_obstacles(obs)
+        if center and now is not None and self.side_occupancy_hold_sec > 0 and self.lane_idx is not None:
+            for side in (-1, 1):
+                key = (self.lane_idx, side)
+                if lanes[side] is not None:
+                    self.side_occupancy[key] = (now, s, lanes[side])
+                elif key in self.side_occupancy:
+                    seen_t, seen_s, gap = self.side_occupancy[key]
+                    gap -= s - seen_s
+                    if now - seen_t < self.side_occupancy_hold_sec and gap >= -self.car_rear:
+                        lanes[side] = gap
         self.info['lane_obs'] = {self._lane_name(sd): g for sd, g in lanes.items() if self._lane_name(sd) is not None}
         rejected = self.info['rejected'] = {}
         if blocked_gap is None:
             return 0
         rejected[0] = f'blocked {blocked_gap:.2f}'
         candidates = {}
-        clearance = max(self.change_clearance, self.side_near + self.stop_gap)
+        minimum_clearance = self.side_near + self.stop_gap
+        clearance = max(self.change_clearance, minimum_clearance)
+        if center and self.side_box_margin > 0:
+            # 눈앞의 박스를 먼저 피할 공간이 있으면 다음 박스는 진입한 뒤 다시 판단한다.
+            clearance = max(minimum_clearance, min(clearance, blocked_gap + self.side_box_margin))
+        review_middle = center and self.change_review_sec > 0 and self.lane_idx == 2
+        margin = self.side_box_margin if not center or (review_middle and blocked_gap > self.creep_decide_gap) else 0.0
         for side in (1, -1):
+            if fork_direction and side != fork_direction:
+                rejected[side] = 'fork_direction'
+                continue
             reason = self._reject(side, s, obs, clearance, use_known_edge=True, relax=relax)
-            if not reason and self.side_box_margin > 0 and lanes[side] is not None and \
-                    lanes[side] < blocked_gap + self.side_box_margin:
+            required_gap = max(clearance, blocked_gap + margin) if self.side_box_margin > 0 else clearance
+            # 가운데에서 오른쪽 끝으로 들어가면 다음 회피는 다시 가운데를 건너야 한다.
+            right_edge_occupied = review_middle and side == -1 and lanes[side] is not None
+            if not reason and lanes[side] is not None and (right_edge_occupied or lanes[side] < required_gap):
                 reason = f'lane_blocked {lanes[side]:.2f}'
             if reason:
                 rejected[side] = reason
@@ -713,7 +747,8 @@ class ObjAvoid:
 
     def _replan_toward_center(self, s, obs, blocked_gap, lat):
         """바깥 차로 진입 중 앞이 막히면 확인된 점선 너머 가운데 차로를 다시 본다."""
-        if (self.change_replanned or blocked_gap is None or blocked_gap > self.blocked_approach_gap
+        if (self.change_replanned or blocked_gap is None
+                or blocked_gap > max(self.blocked_approach_gap, self.change_clearance)
                 or self.lane_ref is None or lat is None or abs(lat) >= self.w * 0.4):
             return 0
         outer = self.left if self.change_side > 0 else self.right
@@ -721,7 +756,7 @@ class ObjAvoid:
         if outer.get(s) != SOLID or inner.get(s) != DASHED:
             return 0
         side = -self.change_side
-        clearance = self.side_near + self.stop_gap
+        clearance = max(self.side_near + self.stop_gap, blocked_gap)
         reject = self._reject(side, s, obs, clearance)
         if reject:
             self.info['rejected'] = {side: reject}
@@ -744,11 +779,60 @@ class ObjAvoid:
             return 0
         return self._request(s, side, 'fork')
 
+    def _clear_visible_fork_boxes(self, now, frame, visible):
+        """B 쪽 진입 띠가 연속 검출 프레임에서 비어 있으면 그 안의 오래된 박스만 지운다."""
+        if frame is None or visible is None or self.lane_ref is None:
+            self.fork_clear_frames = 0
+            return False
+        frame_t, footprints = frame
+        if frame_t == self.fork_clear_frame_t:
+            return False
+        if self.fork_clear_frame_t is not None and frame_t - self.fork_clear_frame_t > 0.20:
+            self.fork_clear_frames = 0
+        self.fork_clear_frame_t = frame_t
+        near, far = self.front + 0.20, self.front + self.change_clearance
+        if near >= far:
+            return False
+        y0, y1 = self._corridor(-1)
+        if self.cam_gap(footprints, -1, x0=near, x1=far) is not None:
+            self.fork_clear_frames = 0
+            return False
+
+        def verified_stale(o):
+            if o[6] is None or now - o[6] < 0.45:
+                return False
+            x, y = self.map._to_vehicle(o[0], o[1], self.map.yaw)
+            if not (near <= x and x + self.map.box_depth <= far
+                    and y0 - o[2] <= y - self._yref(x) <= y1 + o[2]):
+                return False
+            # 기억된 박스 자리와 같은 거리의 진입 띠를 모두 확인한다.
+            xs = np.linspace(x, x + self.map.box_depth, 3)
+            ref = self._yref(xs)
+            return visible(np.column_stack([np.tile(xs, 2),
+                                            np.r_[np.minimum(ref + y0, y - o[2]),
+                                                  np.maximum(ref + y1, y + o[2])]]))
+
+        visible_boxes = {id(o) for o in self.map.obs if verified_stale(o)}
+        if self.fork_clear_frames:
+            common = self.fork_visible_boxes & visible_boxes
+            if common:
+                visible_boxes = common
+            else:
+                self.fork_clear_frames = 0
+        self.fork_visible_boxes = visible_boxes
+        self.fork_clear_frames = self.fork_clear_frames + 1 if visible_boxes else 0
+        if self.fork_clear_frames < 3:
+            return False
+        self.map.obs = [o for o in self.map.obs if id(o) not in visible_boxes]
+        self.fork_clear_frames = 0
+        return True
+
     # ----- 메인 -----
     def step(self, s, left, right, v_lane, allowed=True, course_known=False, cam_obs=None,
              lat=None, lane_ok=True, steer=0.0, cone_active=False, left_tracked=True,
              right_tracked=True, lane_path=None, center=False, heading=None,
-             camera_fresh=True, target_new=True, allow_lane_recovery=False, now=None):
+             camera_fresh=True, target_new=True, allow_lane_recovery=False, now=None,
+             change_confirm_sec=0.0, fork_zone=False, fork_frame=None, fork_visible=None):
         if now is None:
             now = time.monotonic()
         if camera_fresh and cam_obs is not None and len(cam_obs):
@@ -756,7 +840,10 @@ class ObjAvoid:
         self._clear_stale_memory(now, camera_fresh, cam_obs, lane_ok, lat)
         v, change = self._step(s, left, right, v_lane, allowed, course_known, cam_obs, lat, lane_ok, steer,
                                cone_active, left_tracked, right_tracked, lane_path, center, heading,
-                               camera_fresh, target_new, allow_lane_recovery, now)
+                               camera_fresh, target_new, allow_lane_recovery, now,
+                               change_confirm_sec, fork_zone, fork_frame, fork_visible)
+        if not self.info.get('confirming_change'):
+            self.clear_side = self.clear_side_since = None
         if v is not None and v <= 0.0:
             if self.stopped_since is None:
                 self.stopped_since = now
@@ -815,7 +902,8 @@ class ObjAvoid:
 
     def _step(self, s, left, right, v_lane, allowed, course_known, cam_obs, lat, lane_ok, steer,
               cone_active, left_tracked, right_tracked, lane_path, center, heading,
-              camera_fresh, target_new, allow_lane_recovery, now):
+              camera_fresh, target_new, allow_lane_recovery, now, change_confirm_sec, fork_zone,
+              fork_frame, fork_visible):
         """cam_obs: 카메라 fixed_obstacle 바닥 자국 (M,3) [x, y_right, y_left].
         left/right: 경계가 점선인지 (bool). *_tracked: 그 경계를 이번 프레임에 추적했는지.
         lat: 횡오차 (차선 변경 완료 확인, 가장자리 보호). heading: 차선 경로 방향 (lat 와 같은 x_ref, rad). cone_active: 라바콘 미션 활성 → 양보.
@@ -841,6 +929,8 @@ class ObjAvoid:
             self.idx_observed = self.requested = False
             self.was_allowed = False
             self.state = self.IDLE
+            self.change_review_until = -math.inf
+            self.side_occupancy.clear()
             self.reason = 'cone' if cone_active else 'stage'
             return None, 0
 
@@ -854,6 +944,10 @@ class ObjAvoid:
             return 0.0, 0
 
         self.map.add(cam_obs, now)
+        if fork_zone and lane_ok and self.stale_clear_sec > 0:
+            # 갈림길에서는 이전 구간 좌표보다 최근 카메라 관측을 우선한다.
+            self.map.obs = [o for o in self.map.obs
+                            if o[6] is not None and now - o[6] < self.stale_clear_sec]
         obs = self.map.bounds()
         self.info['obs'] = len(obs)
         armed = s < self.armed_until or not self.require_yolo or course_known
@@ -887,16 +981,38 @@ class ObjAvoid:
                     return None, 0
 
         if getattr(self, 'fork_override', False) and self.state == self.CHANGING and not change:
-            if self.change_side == self.fork_side or s >= self.fork_until:
+            if self.change_side * self.fork_side > 0 or s >= self.fork_until:
                 self.fork_override = False
             else:
                 # 표지 쪽 차로에 박스가 있으면 바꾸지 않고 지금 회피를 계속, 표지 유효 거리 안에서 매번 다시 확인
                 reject = self._reject(self.fork_side, s, obs)
+                edge_idx = 2 - self.fork_side
+                edge_tracked = left_tracked if self.fork_side > 0 else right_tracked
+                if (fork_zone and reject == SOLID and lane_ok and edge_tracked
+                        and self._observed_lane_idx(s) == edge_idx
+                        and self.lane_ref is not None and lat is not None and abs(lat) < self.settle_lat
+                        and heading is not None and abs(heading) < 0.15
+                        and blocked_gap is None and front_gap is None):
+                    self.fork_override = False
+                    self.state = self.ACTIVE
+                    self.lane_idx = edge_idx
+                    self.last_seen_s = s
+                    self.reason = 'fork_reacquire'
+                    self.info['reset_lane'] = True
+                    return 0.0, 0
+                if (reject == 'occupied' and fork_zone and self.fork_side == -1 and lane_ok
+                        and self._clear_visible_fork_boxes(now, fork_frame, fork_visible)):
+                    obs = self.map.bounds()
+                    reject = self._reject(self.fork_side, s, obs)
                 if reject:
                     self.info['fork_wait'] = reject
                 else:
                     self.fork_override = False
                     change = self._request(s, self.fork_side, 'fork_override')
+        if (fork_zone and self.state == self.CHANGING and s < self.fork_until
+                and self.change_side * self.fork_side < 0):
+            self.reason = 'fork_block'
+            return 0.0, 0
         if self.state == self.CHANGING:
             self._track_heading(s, lat if lane_ok else None, heading if lane_ok else None, steer)
         if self.state == self.CHANGING and not change:
@@ -927,8 +1043,13 @@ class ObjAvoid:
                 self.last_change_s = s
                 self.reason = 'change_done'
                 finished_change = True
+                if center and self.change_review_sec > 0:
+                    self.change_review_until = now + self.change_review_sec
             elif center:
                 change = self._replan_toward_center(s, obs, blocked_gap, lat)
+
+        if center and self.state == self.ACTIVE and now < self.change_review_until:
+            return self._review_speed(v_lane, lane_ok, lat, blocked_gap, danger, 'change_review'), 0
 
         cooldown_done = s - self.last_change_s > self.change_cooldown
         if self.state != self.ACTIVE:
@@ -949,9 +1070,10 @@ class ObjAvoid:
             self.reason = 'align_creep' if aligning else 'idx_creep'
         elif self.state == self.ACTIVE and not finished_change and (cooldown_done or blocked_gap is not None):
             relax = self.stuck_sec > 0 and self.no_path_t is not None and now - self.no_path_t >= self.stuck_sec
-            side = self.choose(s, obs, blocked_gap, center, relax=relax)
-            self.info['stuck_relax'] = relax
             fork_now = self.fork_side if s < self.fork_until else 0
+            side = self.choose(s, obs, blocked_gap, center, relax=relax,
+                               fork_direction=fork_now if fork_zone else 0, now=now)
+            self.info['stuck_relax'] = relax
             if side and self.fork_block_sec > 0 and fork_now and side * fork_now < 0:
                 if self.fork_block_t is None:
                     self.fork_block_t = now
@@ -968,6 +1090,13 @@ class ObjAvoid:
             visible_exit = side and self.lane_ref is not None and lat is not None and (
                 self.left if side > 0 else self.right).get(s) == DASHED
             if side and lane_ok and (not danger or visible_exit):
+                if change_confirm_sec > 0:
+                    if side != self.clear_side:
+                        self.clear_side, self.clear_side_since = side, now
+                    if now - self.clear_side_since < change_confirm_sec:
+                        self.reason = 'change_confirm'
+                        self.info['confirming_change'] = True
+                        return 0.0, 0
                 change = self._request(s, side, ('change left' if side > 0 else 'change right') +
                                        (' x2' if abs(side) == 2 else ''))
                 self.change_replanned = danger
@@ -976,6 +1105,8 @@ class ObjAvoid:
             elif side is None:
                 self.reason = 'no_path'
             elif side == 0 and not danger:
+                if self.reason == 'change_confirm':
+                    self.reason = 'clear'
                 change = self._center_change(s, obs, center)
                 if not change and not center:
                     change = self._fork_change(s, obs)
@@ -1023,7 +1154,9 @@ class ObjAvoid:
             if self.reason in ('obstacle_close', 'camera_stale', 'lane_recovery',
                                'lane_recovery_wait', 'lane_recovery_limit'):
                 self.reason = 'change_resumed'
-            if self.change_replanned or (blocked_gap is not None and blocked_gap <= self.blocked_approach_gap):
+            slow_gap = max(self.blocked_approach_gap, self.change_clearance) if center else self.blocked_approach_gap
+            if (self.change_replanned or (center and self.change_review_sec > 0)
+                    or (blocked_gap is not None and blocked_gap <= slow_gap)):
                 self.info['creep'] = True
                 return min(v_lane, self.avoid_speed, self.blocked_approach_speed), change
             return min(v_lane, self.avoid_speed), change
@@ -1036,6 +1169,11 @@ class ObjAvoid:
                 if self.reason in ('align_creep', 'idx_creep'):
                     self.info['creep'] = True
                     return min(v_lane, self.avoid_speed, self.blocked_approach_speed), change
+                if (center and self.change_review_sec > 0 and self.lane_idx == 2
+                        and blocked_gap > self.creep_decide_gap
+                        and any(str(reason).startswith('lane_blocked')
+                                for reason in self.info.get('rejected', {}).values())):
+                    return self._review_speed(v_lane, lane_ok, lat, blocked_gap, danger, 'lane_gap_review'), change
                 if (center and lat is not None and
                         self._can_advance_past_side_box(s, obs, blocked_gap)):
                     self.reason = 'advance_past_side_box'
@@ -1046,3 +1184,11 @@ class ObjAvoid:
             self.reason = 'fork_wait'
             return min(v_lane, self.fork_wait_speed), change
         return min(v_lane, self.avoid_speed), change
+
+    def _review_speed(self, v_lane, lane_ok, lat, blocked_gap, danger, reason):
+        self.reason = reason
+        if (danger or not lane_ok or lat is None or self.lane_ref is None
+                or (blocked_gap is not None and blocked_gap <= max(self.blocked_approach_gap, self.stop_gap))):
+            return 0.0
+        self.info['creep'] = True
+        return min(v_lane, self.avoid_speed, self.blocked_approach_speed)

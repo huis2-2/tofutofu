@@ -79,6 +79,7 @@ class ConeNode(Node):
             half_gap=float(d('half_gap', 0.25).value), min_cones=int(d('min_cones', 1).value),
             exit_distance=float(d('exit_distance', 0.6).value), seen_x=float(d('seen_x', -0.05).value), speed=float(d('speed', 0.5).value),
             max_steer=float(d('max_steer', 0.349).value),
+            max_steer_left=float(d('max_steer_left', 0.349).value),
             steer_filter=float(d('steer_filter', 0.5).value),
             steer_gain=float(d('steer_gain', 1.0).value),
             max_steer_step=float(d('max_steer_step', 0.0).value),
@@ -94,6 +95,11 @@ class ConeNode(Node):
             lidar_create_max_x=float(d('lidar_create_max_x', 1.2).value),
             seen_max_y=float(d('seen_max_y', 0.0).value),
             blind_exit_distance=float(d('blind_exit_distance', 0.0).value),
+            collision_horizon=float(d('collision_horizon', 0.0).value),
+            collision_stop_horizon=float(d('collision_stop_horizon', 0.0).value),
+            collision_crawl_speed=float(d('collision_crawl_speed', 0.10).value),
+            cone_clearance=float(d('cone_clearance', 0.06).value),
+            require_entry_target=bool(d('require_entry_target', False).value),
             arm_distance=float(d('arm_distance', 3.0).value),
             require_yolo=bool(d('require_yolo', True).value),
             link_max=float(d('link_max', 0.7).value),
@@ -234,8 +240,10 @@ class ConeNode(Node):
         just_ended = self.was_active and not active
         if just_ended:
             self.cone_done = True
-        if self.approach_speed > 0 and allowed and not self.cone_done and (
-                active or (self.s < self.core.armed_until and self.fork_ok())):
+        if allowed and self.core.entry_blocked:
+            self.cap_pub.publish(Float32(data=0.0))
+        elif self.approach_speed > 0 and allowed and not self.cone_done and (
+                self.core.active or (self.s < self.core.armed_until and self.fork_ok())):
             self.cap_pub.publish(Float32(data=self.approach_speed))
         if active != self.was_active:
             self.get_logger().info(
@@ -250,7 +258,7 @@ class ConeNode(Node):
                 f'cone 대기: {self.core.reason} (구간 {self.stage}, 갈림길 {fork}, 카메라 콘 {n_cam}, '
                 f'LiDAR 군집 {len(lid)}, YOLO cone {"봄" if self.yolo_seen else "못 봄"})')
         self.active_pub.publish(Bool(data=active))
-        if active or just_ended:
+        if self.core.active or just_ended:
             self.debug_pub.publish(String(data=json.dumps(
                 debug_dict(self.core, self.s, out[0] if active else None, cam, lid), ensure_ascii=False)))
         if not active:

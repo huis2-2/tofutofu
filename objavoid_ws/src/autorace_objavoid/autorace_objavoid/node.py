@@ -15,6 +15,7 @@
 
 import time
 
+import cv2
 import numpy as np
 import rclpy
 from ackermann_msgs.msg import AckermannDriveStamped
@@ -106,6 +107,8 @@ class ObjAvoidNode(Node):
             fork_wait_speed=float(d('fork_wait_speed', 0.0).value),
             change_block_sec=float(d('change_block_sec', 0.0).value),
             fork_block_sec=float(d('fork_block_sec', 0.0).value),
+            change_review_sec=float(d('change_review_sec', 0.0).value),
+            side_occupancy_hold_sec=float(d('side_occupancy_hold_sec', 0.0).value),
             wheelbase=wheelbase,
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
                                      min_hits=int(d('min_hits', 2).value),
@@ -136,6 +139,8 @@ class ObjAvoidNode(Node):
         self.full_lock = False
         self.known_stages = [int(x) for x in d('course_known_stages', [6]).value]
         self.center_stages = [int(x) for x in d('center_stages', [6]).value]   # 가운데 차로 기본 구간 ([] = 끔)
+        self.change_confirm_sec = float(d('change_confirm_sec', 0.0).value)
+        self.fork_commit_stages = [int(x) for x in d('fork_commit_stages', [7]).value]
         self.lane_recovery_stages = [int(x) for x in d('lane_recovery_stages', [7]).value]
         self.dashed_threshold = float(d('dashed_threshold', 0.3).value)
         self.lane_timeout = float(d('lane_timeout', 0.3).value)
@@ -175,6 +180,7 @@ class ObjAvoidNode(Node):
         self.awaiting_lane = False
         self.cam_obs = np.zeros((0, 3))
         self.cam_t = -1e9
+        self.fork_frame = None
         self.cone_active = False
         self.path = None
         self.path_t = -1e9
@@ -276,6 +282,32 @@ class ObjAvoidNode(Node):
                                  merge_ratio=self.merge_ratio)
         self.cam_obs = filter_far(fp, self.cam_near_range, self.far_max_steer, self.steer)
         self.cam_t = time.monotonic()
+        self.fork_frame = None
+        if self.stage in self.fork_commit_stages and self.core.fork_side == -1 and self.core.fork_override:
+            # 확인용 프레임은 거리·조향 필터에 가려진 검출도 점유 검사에 사용한다.
+            raw = np.asarray(msg.data).reshape(-1, 6)
+            obstacle_count = np.count_nonzero((np.round(raw[:, 0]) == self.obstacle_idx)
+                                              & (raw[:, 1] >= self.cam_conf))
+            all_boxes = boxes_to_footprints(raw, self.obstacle_idx, self.ground.width, self.ground.height,
+                                            self.ground, self.cam_conf, np.inf, box_width=self.box_width)
+            if len(all_boxes) == obstacle_count:
+                self.fork_frame = self.cam_t, all_boxes
+
+    def fork_corridor_visible(self, points):
+        ground = self.ground
+        uv = ground.ground_to_image(points)
+        if not np.isfinite(uv).all():
+            return False
+        if ground.K is not None:
+            normalized = cv2.undistortPoints(uv.reshape(-1, 1, 2), ground.K, None)
+            if ground.fisheye:
+                uv = cv2.fisheye.distortPoints(normalized, ground.K, ground.D[:4]).reshape(-1, 2)
+            else:
+                rays = np.column_stack([normalized.reshape(-1, 2), np.ones(len(uv))])
+                uv = cv2.projectPoints(rays, np.zeros(3), np.zeros(3), ground.K, ground.D)[0].reshape(-1, 2)
+        edge = 12
+        return bool(np.all((uv > edge) & (uv < np.array([ground.width, ground.height]) - edge))
+                    and np.allclose(ground.image_to_ground(uv), points, atol=0.03, rtol=0))
 
     def fork_vote(self, data):
         if not (self.stage < 0 or self.stage in self.fork_stages) or self.fork_vote_obj.side:
@@ -309,7 +341,7 @@ class ObjAvoidNode(Node):
         if (self.fork_undecided_speed > 0 and not self.fork_vote_obj.side and now - self.fork_seen_t < 1.0
                 and (self.stage < 0 or self.stage in self.fork_stages)):
             self.cap_pub.publish(Float32(data=self.fork_undecided_speed))
-        lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
+        lane_ok = not self.awaiting_lane and self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
         camera_fresh = now - self.cam_t < self.cam_timeout
         if self.ground is None:
@@ -332,8 +364,17 @@ class ObjAvoidNode(Node):
             right_tracked=target_fresh and self.right_tracked,
             center=self.stage in self.center_stages,
             lane_path=self.path if path_fresh else None, camera_fresh=camera_fresh, target_new=target_new,
-            allow_lane_recovery=self.stage in self.lane_recovery_stages, now=now)
-        if change:
+            allow_lane_recovery=self.stage in self.lane_recovery_stages, now=now,
+            change_confirm_sec=self.change_confirm_sec if self.stage in self.center_stages else 0.0,
+            fork_zone=self.stage in self.fork_commit_stages,
+            fork_frame=self.fork_frame if camera_fresh and path_fresh else None,
+            fork_visible=self.fork_corridor_visible)
+        if self.core.info.get('reset_lane'):
+            self.change_t = now
+            self.awaiting_lane = True
+            self.get_logger().info('갈림길 바깥 차로 확인 → 이전 차선 변경 취소, 현재 차선 재획득')
+            self.change_pub.publish(Int8(data=0))
+        elif change:
             self.change_t = now
             self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"} {abs(change)}칸 ({self.core.reason})')
             self.change_pub.publish(Int8(data=change))

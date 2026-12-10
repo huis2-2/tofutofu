@@ -644,3 +644,40 @@ def test_straight_lookahead_softens_offset_correction():
     s_slow = run(0.3)
     p.straight_lookahead = 0.0
     assert s_slow == run(0.3)                              # 느리면 예전 그대로
+
+
+def test_fork_b_turn_starts_earlier_only_with_right_turn_evidence():
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    path = _straight(0.05)
+    hint = {'speed_cap': 99.0, 'lost_steer': -0.39}
+    params = ControlParams(fork_b_turn_gain=1.1)
+    _, _, early = LaneController(params).step(
+        0.0, 0.03, True, path, -0.43, 0.25, hint=hint, only_line=1, fork_b=True, free_lr=True)
+    assert early['want'] <= -0.30
+    for heading, is_b, map_hint in [(-0.43, False, hint), (0.43, True, hint), (-0.43, True, None)]:
+        _, _, usual = LaneController(params).step(
+            0.0, 0.03, True, path, heading, 0.25, hint=map_hint, only_line=1, fork_b=is_b, free_lr=True)
+        assert usual['want'] > 0.0
+
+
+def test_fork_a_single_left_line_needs_confirmation_for_sharp_right_turn():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    xs = np.linspace(0.25, 1.0, 12)
+    path = np.column_stack((xs, -0.8 * xs**2))
+    params = ControlParams(fork_a_right_limit=0.08, steer_filter=1.0, curv_ff=1.0,
+                           lost_search_dist=0.8, lost_hold_sec=0.4)
+    opts = dict(fork_a=True, free_lr=True)
+    controller = LaneController(params)
+    _, steer, info = controller.step(0.0, 0.03, True, path, -0.5, 0.25,
+                                     single=True, only_line=1, **opts)
+    assert steer == -0.08 and info['ff'] == 0.0
+    speed, steer, info = controller.step(0.5, 0.03, False, None, 0.0, 0.25, odo=0.0, **opts)
+    assert speed == 0.0 and steer >= -0.08 and 'lost_search' not in info
+
+    for lines, hint in ((False, None), (True, {'speed_cap': 99.0, 'lost_steer': -0.39})):
+        _, steer, _ = LaneController(params).step(0.0, 0.03, True, path, -0.5, 0.25,
+                                                  single=lines, only_line=int(lines), hint=hint, **opts)
+        assert steer < -0.08

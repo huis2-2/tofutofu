@@ -29,7 +29,8 @@ from rosidl_runtime_py.utilities import get_message
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OBJAVOID_YAML = os.path.join(ROOT, 'objavoid_ws/src/autorace_objavoid/config/objavoid.yaml')
 LANE_YAML = os.path.join(ROOT, 'lane_ws/src/autorace_lane/config/lane.yaml')
-TOPICS = ['/yolo/detections', '/lane/target', '/lane/path', '/mission/lane', '/drive/cmd', '/course/stage']
+TOPICS = ['/yolo/detections', '/lane/target', '/lane/path', '/mission/lane', '/drive/cmd', '/course/stage',
+          '/camera/pitch_trim', '/fork/side', '/yolo/fixed_obstacle']
 OBSTACLE_IDX = 8   # yolo classes.SIGN_NAMES 의 fixed_obstacle
 RATE = 30.0
 
@@ -62,6 +63,8 @@ def make_core(P):
         blocked_approach_speed=p('blocked_approach_speed', 0.20),
         blocked_approach_gap=p('blocked_approach_gap', 0.50), creep_decide_gap=p('creep_decide_gap', 0.50), prior_fix_frames=p('prior_fix_frames', 0),
         change_clearance=p('change_clearance', 1.0),
+        change_review_sec=p('change_review_sec', 0.0),
+        side_occupancy_hold_sec=p('side_occupancy_hold_sec', 0.0),
         lane_recovery_speed=p('lane_recovery_speed', 0.20),
         lane_recovery_distance=p('lane_recovery_distance', 0.35),
         lane_recovery_timeout=p('lane_recovery_timeout', 2.5), stale_clear_sec=p('stale_clear_sec', 2.0), stale_keep_x=p('stale_keep_x', 0.0),
@@ -90,6 +93,13 @@ class Replay:
         P = self.P
         if topic == '/course/stage':
             self.stage = m.data
+        elif topic == '/camera/pitch_trim':
+            self.g.H = self.g.trimmed_H(m.data)
+            self.g.pitch_trim_deg = m.data
+        elif topic == '/fork/side' and m.data:
+            self.core.on_fork(m.data, self.s)
+        elif topic == '/yolo/fixed_obstacle' and m.data:
+            self.core.on_yolo(self.s)
         elif topic == '/mission/lane':
             self.lane, self.lane_t = (m.drive.speed, m.drive.steering_angle), now
         elif topic == '/drive/cmd':
@@ -134,7 +144,10 @@ class Replay:
             lane_ok=lane_ok, steer=self.steer,
             left_tracked=t_fresh and valid and T[T_LEFT] > 0.5, right_tracked=t_fresh and valid and T[T_RIGHT] > 0.5,
             center=self.stage in P.get('center_stages', [6]), lane_path=self.path if p_fresh else None,
-            camera_fresh=cam_fresh, target_new=t_new, now=now)
+            camera_fresh=cam_fresh, target_new=t_new, now=now,
+            change_confirm_sec=(P.get('change_confirm_sec', 0.0)
+                                if self.stage in P.get('center_stages', [6]) else 0.0),
+            fork_zone=self.stage in P.get('fork_commit_stages', [7]))
         i = core.info
         line = (core.state, core.reason, i.get('lane_idx'), i.get('left'), i.get('right'), str(i.get('rejected')))
         if show and (line != self.last_line or change):
@@ -163,7 +176,8 @@ def main():
     L = yaml.safe_load(open(LANE_YAML))['/**']['ros__parameters']
     ground = GroundModel(int(L.get('image_width', 640)), int(L.get('image_height', 480)), L.get('calib_file', ''),
                          float(L.get('cam_x', 0.33)), 0.0, float(L.get('cam_h', 0.115)),
-                         float(L.get('pitch_deg', 40.0)), float(L.get('hfov_deg', 100.0)))
+                         float(L.get('pitch_deg', 40.0)), float(L.get('hfov_deg', 100.0)),
+                         float(L.get('pitch_trim_deg', 0.0)))
     rp = Replay(P, ground, debug=os.environ.get('DEBUG') == '1')
     reader = rosbag2_py.SequentialReader()
     reader.open(rosbag2_py.StorageOptions(uri=bag, storage_id='mcap'), rosbag2_py.ConverterOptions('', ''))

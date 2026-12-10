@@ -21,6 +21,12 @@ cone_node:
     body_x_min: -0.10      # (12-09) 차 몸통 (뒷바퀴 원점). 이 안의 LiDAR 점·콘은 무시.
     body_x_max: 0.34       #   bag 175505: LiDAR 가 차체를 (0.13~0.17, 0) 콘으로 봐서 왼쪽 줄 첫 콘이 됨 → 경로가 오른쪽으로 → 충돌
     body_half_width: 0.12  #   0 = 끔
+    collision_horizon: 0.30 # 앞으로 이 거리 동안 차체가 지나는 범위를 확인
+    collision_stop_horizon: 0.15 # 경로가 있으면 먼 겹침은 서행으로 재판단, 가까운 겹침은 정지
+    collision_crawl_speed: 0.10 # 먼 겹침을 재판단하는 동안 속도 (m/s)
+    max_steer_left: 0.349 # 구동 노드의 실제 좌조향 한계 (rad)
+    require_entry_target: true # 유효한 앞쪽 목표점을 확보한 뒤 조향권을 넘겨받는다
+    cone_clearance: 0.06   # 차체와 콘 중심 사이의 추가 여유 (m)
     range_max: 2.0
     cluster_gap: 0.08      # 이보다 떨어진 점은 다른 물체
     max_cone_size: 0.18    # 이보다 큰 군집(박스, 벽)은 콘 아님

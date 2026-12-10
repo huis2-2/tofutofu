@@ -439,3 +439,72 @@ def test_blind_exit_after_last_cones():
             if out is None:
                 break
         assert (out is None and core.reason == 'blind_exit') == want_exit, core.reason
+
+
+def test_cone_clearance_reduces_unsafe_turn_and_pauses_for_steering(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.24, np.array([0.55, -0.17])))
+    course = core.ConeCourse(body=(-0.10, 0.34, 0.12), collision_horizon=0.30, steer_filter=1.0)
+    cones = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    obstacle = np.array([[0.28, -0.22]])
+    speed, steer = course.step(0.0, cones, steer_cmd=-0.24, course_known=True, lidar_only=obstacle)
+    assert speed == 0.0 and steer == -0.12
+    speed, steer = course.step(0.0, cones, steer_cmd=steer, course_known=True, lidar_only=obstacle)
+    assert speed > 0.0 and steer == -0.12
+
+
+def test_cone_clearance_stops_when_straight_is_also_blocked(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.24, np.array([0.55, -0.17])))
+    course = core.ConeCourse(body=(-0.10, 0.34, 0.12), collision_horizon=0.30, steer_filter=1.0)
+    cones = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    speed, _ = course.step(0.0, cones, course_known=True, lidar_only=np.array([[0.40, 0.0]]))
+    assert speed == 0.0 and course.reason == 'cone_stop'
+
+
+def test_cone_waits_for_ahead_target_before_taking_steering(monkeypatch):
+    import autorace_cone.core as core
+
+    target = np.array([0.27, -0.48])
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.24, target))
+    course = core.ConeCourse(min_target_x=0.35, require_entry_target=True)
+    cones = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    assert course.step(0.0, cones, steer_cmd=-0.20, course_known=True) is None
+    assert course.reason == 'waiting_entry_target'
+    assert not course.entry_target_acquired
+
+    target[0] = 0.55
+    speed, steer = course.step(0.05, cones, steer_cmd=-0.20, course_known=True)
+    assert course.entry_target_acquired and speed > 0.0 and steer < 0.0
+
+
+def test_far_cone_conflict_crawls_but_near_conflict_stops(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.224, np.array([0.53, -0.14])))
+    course = core.ConeCourse(body=(-0.10, 0.34, 0.12), collision_horizon=0.30,
+                             collision_stop_horizon=0.15, collision_crawl_speed=0.10,
+                             steer_filter=1.0)
+    rows = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    speed, steer = course.step(0.0, rows, steer_cmd=-0.224, course_known=True,
+                                lidar_only=np.array([[0.61, 0.09]]))
+    assert (speed, steer) == (0.10, -0.224) and course.reason == 'cone_crawl'
+    speed, _ = course.step(0.0, rows, steer_cmd=steer, course_known=True,
+                           lidar_only=np.array([[0.43, 0.06]]))
+    assert speed == 0.0 and course.reason == 'cone_stop'
+
+
+def test_cone_tries_clear_opposite_steering_before_creeping_toward_cone(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.4, np.array([0.46, -0.30])))
+    course = core.ConeCourse(body=(-0.10, 0.34, 0.12), collision_horizon=0.30,
+                             collision_stop_horizon=0.15, steer_filter=1.0,
+                             max_steer=0.447, max_steer_left=0.349)
+    rows = np.array([[0.55, -0.4], [0.90, -0.4], [0.55, 0.4], [0.90, 0.4]])
+    speed, steer = course.step(0.0, rows, steer_cmd=-0.40, course_known=True,
+                                lidar_only=np.array([[0.58, -0.12]]))
+    assert speed == course.collision_crawl_speed and 0.0 < steer <= 0.349
+    assert course.reason == 'cone_clearance'

@@ -378,6 +378,29 @@ def test_blocked_lane_rechecks_adjacent_lane_without_distance_cooldown():
     assert oa.state == oa.CHANGING
 
 
+def test_uses_room_before_farther_box_to_avoid_nearest_box():
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    boxes = cam((oa.front + 0.32, 0.0), (oa.front + 0.88, -oa.w))
+
+    _, change = oa.step(0.0, False, True, 0.45, cam_obs=boxes,
+                        course_known=True, center=True, lat=0.0, lane_path=STRAIGHT)
+    assert change == -1
+
+
+def test_replans_again_before_reaching_next_box_stop_gap():
+    oa = _known_lane(2)
+    oa.map.min_hits = 1
+    _, change = oa.step(0.0, True, True, 0.45, cam_obs=cam((1.20, 0.0)),
+                        course_known=True, center=True)
+    assert change == 1
+    oa.map.reset()
+
+    v, change = oa.step(0.8, False, True, 0.45, cam_obs=cam((oa.front + 0.70, 0.0)),
+                        course_known=True, center=True, lat=0.12, lane_path=STRAIGHT)
+    assert (v, change) == (0.0, -1)
+
+
 def test_advances_in_same_lane_to_clear_nearby_side_box():
     oa = _known_lane(1)
     oa.map.min_hits = 1
@@ -794,12 +817,13 @@ def test_advances_when_side_box_is_nearer_than_own_box():
     assert oa.reason == 'advance_past_side_box'
 
 
-def test_no_advance_when_side_box_is_farther_than_own_box():
+def test_changes_lane_when_side_box_is_farther_and_has_clearance():
     oa = _known_lane(1)
     oa.map.min_hits = 1
-    v, change = run(oa, 0.0, cam((0.26 + 0.9 + 0.1, 0.0), (0.26 + 1.4 + 0.1, -0.62)),
-                    left=False, right=True, course_known=True, center=True, lat=0.0, lane_path=STRAIGHT)
-    assert v == 0.0 and oa.reason != 'advance_past_side_box'
+    boxes = cam((0.26 + 0.9 + 0.1, 0.0), (0.26 + 1.4 + 0.1, -0.62))
+    v, change = oa.step(0.0, False, True, 1.0, cam_obs=boxes,
+                        course_known=True, center=True, lat=0.0, lane_path=STRAIGHT)
+    assert v > 0.0 and change == -1
 
 
 def test_fork_waits_slowly_while_side_box_blocks():
@@ -979,3 +1003,137 @@ def test_fork_side_blocks_opposite_avoidance_for_a_while():
     assert change == 0 and oa.reason == 'fork_block' and oa.info['fork_block'] == 1
     v, change = oa.step(0.0, True, True, 1.0, cam_obs=boxes, course_known=True, now=2.5)
     assert change == 1   # 기다려도 안 비면 허용
+
+
+def test_obstacle_change_waits_through_brief_clear_side():
+    oa = ObjAvoid()
+    oa.map.min_hits = 1
+    options = dict(course_known=True, change_confirm_sec=0.35)
+    front = cam((0.90, 0.0))
+    blocked = cam((0.90, 0.0), (0.85, -0.5))
+
+    assert oa.step(0.0, False, True, 0.5, cam_obs=front, now=0.0, **options) == (0.0, 0)
+    assert oa.reason == 'change_confirm'
+    assert oa.step(0.0, False, True, 0.5, cam_obs=blocked, now=0.15, **options) == (0.0, 0)
+    assert oa.reason == 'no_path'
+    oa.map.reset()
+    assert oa.step(0.0, False, True, 0.5, cam_obs=front, now=0.4, **options) == (0.0, 0)
+    _, change = oa.step(0.0, False, True, 0.5, cam_obs=front, now=0.8, **options)
+    assert change == -1
+
+
+def test_fork_zone_expires_old_boxes_and_respects_fresh_boxes():
+    oa = ObjAvoid(fork_block_sec=1.0, stale_clear_sec=2.0, require_yolo=False)
+    oa.map.min_hits = 1
+    oa.on_fork(1, 0.0)
+    boxes = cam((0.8, 0.0), (0.75, 0.5))
+
+    for now in (0.0, 1.5, 3.0):
+        assert oa.step(0.0, True, True, 0.5, cam_obs=boxes, fork_zone=True, now=now) == (0.0, 0)
+        assert oa.reason == 'no_path'
+    _, change = oa.step(0.0, True, True, 0.5, cam_obs=cam(), fork_zone=True, now=5.1)
+    assert not len(oa.map.bounds())
+    assert change == 1
+
+
+def test_fork_b_clears_only_visible_stale_boxes_after_distinct_frames():
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.state, oa.change_side = oa.CHANGING, 1
+    oa.on_fork(-1, 0.0)
+    box = cam((0.74, -oa.w))
+    oa.map.add(box, now=0.0)
+
+    def tick(now, frame_t, footprints, visible=True):
+        return oa.step(0.0, False, True, 0.5, cam_obs=cam(), lane_path=STRAIGHT, now=now,
+                       fork_zone=True, fork_frame=(frame_t, footprints),
+                       fork_visible=lambda points: visible)
+
+    assert tick(0.60, 0.60, cam()) == (0.0, 0)
+    assert tick(0.61, 0.60, cam()) == (0.0, 0)
+    assert tick(0.63, 0.63, cam(), visible=False) == (0.0, 0)
+    assert tick(0.67, 0.67, cam()) == (0.0, 0)
+    assert tick(0.70, 0.70, box) == (0.0, 0)
+    assert tick(0.73, 0.73, cam()) == (0.0, 0)
+    assert tick(0.76, 0.76, cam()) == (0.0, 0)
+    _, change = tick(0.79, 0.79, cam())
+    assert change == -1 and oa.reason == 'fork_override'
+    assert not len(oa.map.bounds())
+
+
+def test_fork_b_keeps_box_in_camera_blind_area():
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.state, oa.change_side = oa.CHANGING, 1
+    oa.on_fork(-1, 0.0)
+    oa.map.add(cam((0.30, -oa.w)), now=0.0)
+    for now in (0.6, 0.65, 0.70):
+        result = oa.step(0.0, False, True, 0.5, cam_obs=cam(), lane_path=STRAIGHT, now=now,
+                         fork_zone=True, fork_frame=(now, cam()), fork_visible=lambda points: True)
+        assert result == (0.0, 0)
+    assert len(oa.map.bounds()) == 1
+
+
+def test_fork_cancels_opposite_change_when_already_in_confirmed_edge_lane():
+    oa = _known_lane(3)
+    oa.state, oa.change_side = oa.CHANGING, 1
+    oa.on_fork(-1, 0.0)
+    options = dict(fork_zone=True, lat=0.01, heading=0.08, lane_path=STRAIGHT)
+    v, change = oa.step(0.0, True, False, 0.5, cam_obs=cam(), now=0.0, **options)
+    assert (v, change) == (0.0, 0)
+    assert oa.reason == 'fork_reacquire' and oa.info['reset_lane']
+    assert oa.state == oa.ACTIVE and oa.lane_idx == 3
+
+    v, change = oa.step(0.0, True, False, 0.5, cam_obs=cam(), now=0.1, lane_ok=False, **options)
+    assert (v, change) == (0.0, 0)
+    v, change = oa.step(0.0, True, False, 0.5, cam_obs=cam(), now=0.2, **options)
+    assert v > 0.0 and change == 0
+
+
+def test_sequential_avoidance_rechecks_center_before_changing_again():
+    oa = _known_lane(1)
+    oa.change_review_sec = 0.65
+    oa.map.min_hits = 1
+    oa.settle_frames = 1
+    options = dict(course_known=True, center=True, lat=0.0, heading=0.0, lane_path=STRAIGHT)
+    _, change = oa.step(0.0, False, True, 0.5, cam_obs=cam((1.0, 0.0)), now=0.0, **options)
+    assert change == -1
+    oa.map.reset()
+    # 주행 로그처럼 2차로는 1.20 m, 3차로는 1.42 m 앞으로 둘 다 막힘.
+    boxes = cam((oa.front + 1.20, 0.0), (oa.front + 1.42, -oa.w))
+    speed, change = oa.step(0.4, True, True, 0.5, cam_obs=boxes, now=1.0, **options)
+    assert (speed, change) == (oa.blocked_approach_speed, 0)
+    assert oa.lane_idx == 2 and oa.reason == 'change_review'
+    speed, change = oa.step(0.45, True, True, 0.5, cam_obs=boxes, now=1.35, **options)
+    assert (speed, change) == (oa.blocked_approach_speed, 0)
+
+    # 왼쪽 차로는 아직 옆 박스로 인해 진입할 수 없다.
+    left_box = cam((oa.front + 0.4, oa.w))
+    speed, change = oa.step(0.45, True, True, 0.5, cam_obs=np.vstack((boxes, left_box)), now=1.7, **options)
+    assert (speed, change) == (oa.blocked_approach_speed, 0)
+    assert oa.reason == 'lane_gap_review'
+
+
+def test_side_occupancy_survives_short_camera_dropout():
+    oa = _known_lane(2)
+    oa.change_review_sec = 0.65
+    oa.side_occupancy_hold_sec = 1.0
+    oa.map.min_hits = 1
+    options = dict(course_known=True, center=True, lat=0.0, heading=0.0, lane_path=STRAIGHT)
+    boxes = cam((oa.front + 1.0, 0.0), (oa.front + 0.9, oa.w), (oa.front + 1.22, -oa.w))
+    assert oa.step(0.0, True, True, 0.5, cam_obs=boxes, now=0.0, **options)[1] == 0
+    oa.map.reset()
+    assert oa.step(0.0, True, True, 0.5, cam_obs=boxes[:2], now=0.4, **options)[1] == 0
+    assert oa.info['rejected'][-1] == 'lane_blocked 1.22'
+    assert oa.step(0.0, True, True, 0.5, cam_obs=boxes[:2], now=1.1, **options)[1] == -1
+
+
+def test_occupied_right_edge_is_not_selected_from_middle_on_close_approach():
+    oa = _known_lane(2)
+    oa.change_review_sec = 0.65
+    oa.map.min_hits = 1
+    boxes = cam((oa.front + 0.76, 0.0), (oa.front + 0.76, oa.w), (oa.front + 1.08, -oa.w))
+    v, change = oa.step(0.0, True, True, 0.5, cam_obs=boxes, center=True,
+                        course_known=True, lane_path=STRAIGHT, lat=0.0)
+    assert (v, change) == (oa.blocked_approach_speed, 0)
+    assert oa.info['rejected'][-1] == 'lane_blocked 1.08'

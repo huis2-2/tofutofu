@@ -39,6 +39,8 @@ class ControlParams:
     head_floor_gain: float = 0.0   # 오른쪽(안쪽) 선만 보이고 경로 방향(heading)이 오른쪽으로 head_floor_dead 보다 크면
                                    #   최소 이만큼 × (|heading| − dead) 오른쪽 조향 (PP 는 가까운 점만 봐서 0 일 때). 0 = 끔
     head_floor_dead: float = 0.10  # rad. 이보다 작은 heading 은 무시 (직선 흔들림)
+    fork_a_right_limit: float = 0.0  # A 구간 단일 왼쪽 선에서 허용하는 우조향 (0 = 보호 끔)
+    fork_b_turn_gain: float = 0.0  # B 출구에서 우커브가 확인될 때 경로 방향에 비례하는 최소 우조향
     outer_far_x: float = 0.0       # m. 왼쪽(우커브 바깥) 선만 보이고 경로가 이보다 멀리서 시작하면 = 우커브 한가운데서
                                    #   바깥을 향함 → 오른쪽으로 최소 outer_far_steer. 0 = 끔 (curve_right_only 일 때만)
     outer_far_steer: float = 0.25  # rad. 그때 오른쪽 최소 조향
@@ -335,6 +337,7 @@ class LaneController:
         self.head_n = 0              # outer_head 연속 프레임 수
         self.ff_mem, self.ff_t = 0.0, None   # curv_ff_hold: 최근 가장 센 ff 와 그 시각
         self.inner_t = None          # inner_slow: 마지막으로 우커브 입구(T_INNER)를 본 시각
+        self.fork_a_guard = False
 
     def _trust(self, lat, heading):
         """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
@@ -368,7 +371,7 @@ class LaneController:
             self.p = base
 
     def _step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
-              hint=None, odo=None, single=False, only_line=0, bias=0, inner=False):
+              hint=None, odo=None, single=False, only_line=0, bias=0, inner=False, fork_a=False, fork_b=False):
         """lat: 횡오차 (m, /lane/target).
         hint: 지도 보조 (map_node /map/hint 를 dict 로, 없으면 None → 예전과 완전히 같음)
               {'speed_cap': m/s, 'lost_steer': rad, 'lost_speed': m/s (0 = 끔), 'lost_dist': m}
@@ -377,7 +380,13 @@ class LaneController:
         p = self.p
         info = {}
         steer_prev = self.steer
-        if valid and path is not None and len(path) >= 2:
+        mapped_right = hint is not None and hint.get('lost_steer', 0.0) < -p.map_corner_min
+        path_valid = valid and path is not None and len(path) >= 2
+        if not fork_a or p.fork_a_right_limit <= 0 or mapped_right:
+            self.fork_a_guard = False
+        elif path_valid:
+            self.fork_a_guard = single and only_line > 0
+        if path_valid:
             self.last_valid_t = t
             trusted = self._trust(lat, heading)
             # 12-10 bag 001327 19.5·27.1·28.7 초: 직선 0.85 m/s 에서 Ld 0.46 m → 오른쪽으로 15 cm 밀린 걸 왼쪽 끝까지(+0.34)
@@ -390,6 +399,10 @@ class LaneController:
             want, target, ld = pure_pursuit(path, measured_speed, p, ld_floor)
             pp = want
             want, ff = curvature_floor(want, path, p, single, heading, only_line)
+            if self.fork_a_guard and ff < 0.0:
+                want, ff = pp, 0.0
+            if self.fork_a_guard and self.ff_mem < 0.0:
+                self.ff_mem, self.ff_t = 0.0, None
             if p.curv_ff_hold > 0:
                 held = 0.0
                 if self.ff_t is not None and t - self.ff_t < p.curv_ff_hold:
@@ -400,6 +413,11 @@ class LaneController:
                     ff = held                               # 약해짐/꺼짐 → 서서히
                     want = min(want, ff) if ff < 0 else max(want, ff)
             kc_now = curve_ahead(path, p)
+            if self.fork_a_guard:
+                kc_now = max(0.0, kc_now)
+                self.curve_hist = [(tt, k) for tt, k in self.curve_hist if k >= 0.0]
+                if self.curve_sign < 0:
+                    self.curve_sign, self.curve_t = 0, None
             if kc_now != 0.0:
                 self.curve_sign, self.curve_t = (1 if kc_now > 0 else -1), t
                 self.curve_hist.append((t, kc_now))
@@ -462,6 +480,13 @@ class LaneController:
                 kc = curve_ahead(path, p)
                 if want * kc < 0 and (p.curv_block_max <= 0 or abs(want) < p.curv_block_max):
                     want = 0.0
+            # B 출구는 왼쪽 굽이 뒤에 우커브가 온다. 경로 방향과 곡률 또는 지도 코너가 맞을 때만 먼저 꺾는다.
+            if (fork_b and p.fork_b_turn_gain > 0 and heading < -p.head_floor_dead
+                    and (kc_now < 0.0 or (mapped_right and only_line > 0))):
+                turn = min(0.30, p.fork_b_turn_gain * (-heading - p.head_floor_dead))
+                want = min(want, -turn)
+            if self.fork_a_guard:
+                want = max(want, -p.fork_a_right_limit)
             lo, hi = steer_limits(p)
             delta = float(np.clip(want, lo, hi))
             self.steer += p.steer_filter * (delta - self.steer)
@@ -522,6 +547,10 @@ class LaneController:
             self.prev_valid = False
             self.lat_i = 0.0
             v = 0.0
+        if self.fork_a_guard:
+            self.steer = max(self.steer, -p.fork_a_right_limit)
+            if not path_valid and (self.last_valid_t is None or t - self.last_valid_t >= p.lost_hold_sec):
+                v = 0.0
         # 가속만 제한 (감속은 즉시). 출발할 때는 start_speed 까지 바로 (바퀴가 겨우 도는 느린 구간 건너뛰기)
         if v > self.speed_cmd:
             floor = min(v, p.start_speed) if p.start_speed > 0 else 0.0

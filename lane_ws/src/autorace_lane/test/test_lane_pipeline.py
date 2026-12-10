@@ -247,3 +247,22 @@ def test_lane_change_keeps_old_line_when_new_lane_unseen():
             assert res.target_array(0)[8] == 0.0 and res.target_array(0)[9] == 0.0   # 가상 선 = 종류 모름
         else:
             assert not res.valid or res.lateral_error > -0.2
+
+
+def test_fix_side_moves_right_line_on_car_left_only():
+    """우커브에서 선을 놓친 뒤 바깥 선(차 왼쪽)을 '오른쪽 선'으로 잡으면 왼쪽으로 옮긴다 (bag 153206)."""
+    import numpy as np
+    from autorace_lane.lane_core import LaneEstimator, LaneParams, Side
+    est = LaneEstimator(LaneParams())
+    line = Side(poly=np.array([0.0, -0.3, 0.6]), x_near=0.4, x_far=1.0)   # y(0.4) = 0.48 > 0
+    l, r, sw = est._fix_side(Side(), line)
+    assert sw and l is line and r.poly is None
+    # 반대 방향(왼쪽 선이 차 오른쪽)은 side_swap_right_only 기본값이면 그대로
+    l, r, sw = est._fix_side(Side(poly=np.array([0.0, 0.0, -0.4]), x_near=0.4), Side())
+    assert not sw and l.poly is not None
+    # 장애물·갈림길 구간에서는 노드가 끈다
+    est.side_swap_enabled = False
+    assert not est._fix_side(Side(), line)[2]
+    # 정상 오른쪽 선은 그대로
+    est.side_swap_enabled = True
+    assert not est._fix_side(Side(), Side(poly=np.array([0.0, 0.0, -0.26]), x_near=0.4))[2]

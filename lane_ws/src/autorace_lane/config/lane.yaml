@@ -21,7 +21,7 @@ lane_node:
                              #   이미 B 차로로 갈라졌는데 6 m 까지 오른쪽 선만 써서 B 뒤 굽은 곳(3.1~4.5 m)에서 조향 0 → 바깥 이탈
     fork_stages: [5, 6, 7]   # 코스 구간 (course_ws) 5~7 에서만 A/B 표지 사용
     use_fork_side: true      # (12-10 bag 141146) bias 는 objavoid 가 확정해 보내는 /fork/side 만 씀 (lane·objavoid 가 A/B 를 따로 정해 엇갈림). false = 예전처럼 /yolo/LR_sign 직접
-    auto_pitch_trim: true    # (12-10) 출발~횡단보도(구간 1~5) 직선 차선으로 카메라 각도(pitch_trim_deg)를 추정해 적용, objavoid·cone 에도 보냄.
+    auto_pitch_trim: false   # 주행 중 카메라 보정값이 바뀌지 않게 고정. true 면 출발~횡단보도 직선 차선으로 추정.
                              #   bag 4 개 재계산: 145040 +2.5 / 145241 −0.7 / 142834 +2.2 / 141146 +2.4 (전체 구간 측정과 ±0.3°)
                              #   장애물 구간(6)부터 고정. /** 의 pitch_trim_deg 는 추정 전·실패 때 값
     auto_trim_stages: [1, 2, 3, 4, 5]
@@ -142,6 +142,8 @@ controller_node:
     sign_boost_need_course: true  # 코스 구간을 모르면(missions:=false) 표지 무시 → 오검출로 튀는 것 방지
     boost_stages: [3]      # 3번 자유 속도 구간에서 v_boost (곡선은 a_lat_max 가 알아서 감속)
     free_lr_stages: [7]     # 갈림길: 왼쪽 굽이가 있어 우커브 전용 처리(curve_right_only, curv_block_counter) 끔. 12-07 bag 134403 갈림길 B 왼쪽 조향 0 으로 묶여 이탈
+    fork_b_turn_gain: 1.1  # B 출구에서 우커브가 확인되면 최소 우조향을 앞당김
+    fork_a_right_limit: 0.08 # A에서 왼쪽 선 하나만 보이고 지도 우커브가 없을 때 최대 우조향 (rad)
     head_floor_stages: [3, 6]   # 3번 자유 속도 끝 우커브 + 6번 시작(횡단보도 출발 직후 우커브, bag 171930 39~40초 차선 놓침)
     head_floor_gain: 1.0   # 오른쪽(안쪽) 선만 보이고 경로 방향이 오른쪽으로 head_floor_dead 보다 크면 최소 gain × (|heading| − dead)
                            #   오른쪽 조향. bag 170521 17.6~18.8 초: 1.3 m/s, 경로 방향 −0.15~−0.31 인데 PP −0.02 로 1.2 초 직진 →
@@ -198,7 +200,6 @@ controller_node:
     cam_h: 0.115           # 실측: 바닥 → 렌즈 아래 끝 (렌즈 중심은 조금 더 높음)
     pitch_deg: 40.0        # 수평에서 아래로 40도로 고정 (표지판·신호등도 보임)
     hfov_deg: 100.0        # 어안 렌즈라 핀홀 근사는 부정확 → 캘리브레이션(calib_file) 필수
-    # (12-10) 캘리브레이션(12-02) 뒤 카메라가 더 숙여진 각 (도, + 아래). 직선 구간 좌우 선이 평행하고 폭 0.52 m 가 되게 맞춤.
-    #   bag 142834·141146: +2.0 (보정 없이는 1 m 당 0.15~0.17 벌어지고 폭 0.59 m). 12-09 201411 은 0, 174638·190331 은 약 +3
-    #   → 거치대 각도가 주행마다 바뀜. 각도를 고정하고, 주행 뒤 tools/check_camera_pitch.py <bag> 로 확인
-    pitch_trim_deg: 2.0
+    # 캘리브레이션 대비 카메라 각도 보정 (도, + 아래).
+    # 12-10 bag 163500의 직선 차선 영상에서 약 0.0°.
+    pitch_trim_deg: 0.0
