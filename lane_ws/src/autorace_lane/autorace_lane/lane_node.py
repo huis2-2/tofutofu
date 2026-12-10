@@ -2,7 +2,8 @@
 
 입력
   /yolo/lane_mask    sensor_msgs/Image mono8 (값 = 클래스, yolo_ws 참고)
-  /yolo/LR_sign      std_msgs/Int8   +1 A(왼쪽) / -1 B(오른쪽) → fork_hold_distance 동안 bias
+  /yolo/LR_sign      std_msgs/Int8   +1 A(왼쪽) / -1 B(오른쪽) → fork_hold_distance 동안 bias (use_fork_side: false 일 때)
+  /fork/side         std_msgs/Int8   objavoid 가 확정한 A/B (use_fork_side: true 일 때 이것만 bias 로 씀)
   /lane/change       std_msgs/Int8   +1 왼쪽 / -1 오른쪽 차선 변경 (±2 = 두 차로), 0 현재 차로 재획득 (objavoid)
   /lane/offset       std_msgs/Float32 경로를 옆으로 옮김 (m, + 왼쪽, offset_timeout 동안 유효. parking)
   /course/stage      std_msgs/Int8   갈림길 표지는 fork_stages 에서만 사용
@@ -52,13 +53,20 @@ class LaneNode(Node):
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
         self.offset_timeout = float(d('offset_timeout', 0.5).value)
         self.lr_confirm = int(d('lr_confirm', 3).value)
+        # 이 시간(s)보다 떨어진 표지 메시지는 연속으로 안 셈. 12-10 bag 135651 58.55·59.56·59.73 초: 1 초씩 떨어진 B 오검출 3 번을
+        # 연속으로 세 B 확정 → 그 뒤 계속 나온 A 무시하고 B 로 감 (objavoid 는 A). 0 = 간격 무시
+        self.lr_max_gap = float(d('lr_max_gap', 0.5).value)
+        self.lr_t = -1e9
+        # objavoid 의 /fork/side 확정만 bias 로 씀 (12-10 bag 141146: lane 은 A, objavoid 는 B 로 따로 확정 → 가운데 차로로 표지판 충돌)
+        self.use_fork_side = bool(d('use_fork_side', False).value)
         self.lr_run = 0
         self.lr_last = 0
         self.publish_debug = bool(d('publish_debug', False).value)
         self.frame_id = d('frame_id', 'base_link').value
 
         self.ground = GroundModel(self.image_width, self.image_height, self.calib_file,
-                                  self.cam_x, 0.0, self.cam_h, self.pitch_deg, self.hfov_deg)
+                                  self.cam_x, 0.0, self.cam_h, self.pitch_deg, self.hfov_deg,
+                                  float(d('pitch_trim_deg', 0.0).value))
         self.lut = None
         self.lut_shape = None
         self.est = LaneEstimator(lp)
@@ -74,6 +82,7 @@ class LaneNode(Node):
                          history=HistoryPolicy.KEEP_LAST, depth=1)
         self.create_subscription(Image, '/yolo/lane_mask', self.on_mask, qos)
         self.create_subscription(Int8, '/yolo/LR_sign', self.on_lr, 10)
+        self.create_subscription(Int8, '/fork/side', self.on_fork_side, 10)
         self.create_subscription(Int8, '/lane/change', self.on_change, 10)
         self.create_subscription(Float32, '/lane/offset', self.on_offset, 10)
         self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
@@ -99,7 +108,18 @@ class LaneNode(Node):
         self.offset = float(msg.data)
         self.offset_t = time.monotonic()
 
+    def on_fork_side(self, msg):
+        if not self.use_fork_side or msg.data == 0:
+            return
+        b = 1 if msg.data > 0 else -1
+        if b != self.bias:
+            self.get_logger().info(f'갈림길 확정 (objavoid): {"A(왼쪽)" if b > 0 else "B(오른쪽)"}')
+        self.bias = b
+        self.bias_until = self.distance + self.fork_hold_distance
+
     def on_lr(self, msg):
+        if self.use_fork_side:
+            return
         if self.stage >= 0 and self.stage not in self.fork_stages:
             return  # 갈림길 구간 밖의 A/B 오검출 무시
         b = 1 if msg.data > 0 else -1
@@ -107,8 +127,11 @@ class LaneNode(Node):
             return   # 확정 뒤에는 bias 가 풀릴 때까지 반대 표지 무시 (12-08 3-C: bag 134415 A/B 깜빡임 → 이탈)
         if not self.bias:
             # 처음 확정은 같은 표지 lr_confirm 프레임 연속일 때만 (잠그므로 한 프레임 오검출로 정하지 않게)
-            self.lr_run = self.lr_run + 1 if b == getattr(self, 'lr_last', 0) else 1
+            now = time.monotonic()
+            fresh = self.lr_max_gap <= 0 or now - self.lr_t <= self.lr_max_gap
+            self.lr_run = self.lr_run + 1 if (b == getattr(self, 'lr_last', 0) and fresh) else 1
             self.lr_last = b
+            self.lr_t = now
             if self.lr_run < self.lr_confirm:
                 return
         if b != self.bias:

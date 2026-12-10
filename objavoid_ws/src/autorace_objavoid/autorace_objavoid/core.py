@@ -84,6 +84,44 @@ def seen_cap(v, now, seen_t, hold, cap):
     return min(v, cap)
 
 
+def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.15, max_yaw=0.6):
+    """차선 변경 중 조향: 목표 차로가 아직 min_lat 넘게 남았고 차가 그쪽으로 max_yaw 보다 덜 틀어졌으면
+    그 방향 최대 조향, 아니면 차선 추종 조향(lane_steer) 그대로. 회피는 빨리 옆으로 빠질수록 유리
+    (12-10 bag 141146 40.9~41.6 초: Pure Pursuit 가 최대의 50~70 % 만 써서 0.66 m 앞 박스를 못 비킴).
+    lat: 목표 경로 횡오차 (+ 왼쪽), heading: 차로 방향 (+ = 차로가 차 기준 왼쪽 → 차는 오른쪽으로 틀어짐).
+    lat/heading 을 모르면 lane_steer. 반환: (조향, 최대 조향을 썼는지)."""
+    if not side or lat is None or heading is None or max_yaw <= 0:
+        return lane_steer, False
+    sgn = 1.0 if side > 0 else -1.0
+    remaining = lat * sgn          # 목표가 변경 방향으로 남은 거리
+    yaw = -heading * sgn           # 차가 변경 방향으로 틀어진 각
+    if remaining > min_lat and yaw < max_yaw:
+        return (max_left if sgn > 0 else -max_right), True
+    return lane_steer, False
+
+
+class ForkVote:
+    """갈림길 A/B 표지 투표. 표지가 min_h px 이상으로 보인 프레임만 최근 window 개 중 need 개가 같으면 확정 (잠금).
+    멀리서(≈20 px)는 YOLO 가 A/B 를 번갈아 냄 (12-10 bag 141146: 실제 A 인데 55~58 초 22 px 에서 B 다수 →
+    objavoid 는 B, lane 은 A 로 따로 잠가 가운데 차로로 표지판 충돌)."""
+
+    def __init__(self, min_h=20.0, window=8, need=7):
+        self.min_h, self.window, self.need = min_h, window, need
+        self.votes = []
+        self.side = 0
+
+    def add(self, side, h):
+        """side +1 A / -1 B, h: 박스 높이 px. 이번에 확정되면 그 방향, 아니면 0."""
+        if self.side or not side or h < self.min_h:
+            return 0
+        self.votes = (self.votes + [1 if side > 0 else -1])[-self.window:]
+        for s in (1, -1):
+            if self.votes.count(s) >= self.need:
+                self.side = s
+                return s
+        return 0
+
+
 def lane_reference(path, max_shift=0.6, x_far=3.0):
     """차선 경로 (N,2, 차량 좌표) → 차로 판단용 기준선 (xs, ys). 없거나 쓸 수 없으면 None.
 
@@ -241,13 +279,14 @@ class ObjAvoid:
                  boundary_hold=0.8, settle_lat=0.08, settle_frames=5,
                  wheelbase=0.26, obstacle_map=None, car_rear=0.08,
                  lane_frame=True, center_confirm=0.3, center_max_bend=0.12, advance_max_bend=0.25, align_bend=0.0, center_clear=1.0,
-                 blocked_approach_speed=0.20, blocked_approach_gap=0.50,
+                 blocked_approach_speed=0.20, blocked_approach_gap=0.50, creep_decide_gap=None,
                  change_clearance=1.0, change_stop_gap=0.18, change_front_stop_gap=0.10,
                  lat_x_ref=0.55, lane_recovery_speed=0.20, lane_recovery_distance=0.35,
                  lane_recovery_timeout=2.5, heading_recovery_min=0.0, heading_recovery_gain=1.5,
                  heading_recovery_distance=0.6, max_left=0.349, max_right=0.447, stale_clear_sec=2.0, stale_keep_x=0.0, side_box_margin=0.5, two_lane_gap=1.0,
                  two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
-                 wait_lane_idx=False, fork_wait_speed=0.0):
+                 wait_lane_idx=False, fork_wait_speed=0.0, prior_fix_frames=0,
+                 change_block_sec=0.0, fork_block_sec=0.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -270,6 +309,8 @@ class ObjAvoid:
         self.idx_confirm_frames = idx_confirm_frames
         self.idx_cand_n = 0
         self.wait_lane_idx = wait_lane_idx
+        self.prior_fix_frames = prior_fix_frames   # 사전 차로 번호와 모순되는 점선이 이 틱 이어지면 2차로로 (0 = 끔)
+        self.prior_fix_n = 0
         # 갈림길 방향이 정해졌는데 그쪽 차로가 막혀(옆 박스 등) 못 옮기는 동안 이 속도로 (0 = 끔).
         # 12-09 bag 234818 49.9~51.75 초: A(왼쪽) 확정 때 방금 지난 박스가 왼쪽 옆(0.20 m)에 있어 변경 거부 → 0.4 m/s 로
         # 직진하다 표지 섬 앞에서야 변경 → 섬 노란 테두리를 차선으로 잡고 B 로 감
@@ -283,6 +324,10 @@ class ObjAvoid:
         self.center_clear = center_clear
         self.blocked_approach_speed = blocked_approach_speed
         self.blocked_approach_gap = blocked_approach_gap
+        # align_creep / idx_creep 로 기어가다 방향을 정하는 앞 박스 거리 (None = blocked_approach_gap).
+        # 12-10 bag 132325 41.0~45.4 초: 0.86 m 에서 본 박스를 0.50 m 까지 기어가 정함 → 오른쪽 변경 조향 −0.16 으로
+        # 못 비키고 박스 앞 0.18 m 에 정지 (그 뒤 사람이 박스 치움). 변경엔 박스까지 0.5 m 로는 모자람
+        self.creep_decide_gap = blocked_approach_gap if creep_decide_gap is None else creep_decide_gap
         self.change_clearance = change_clearance
         self.change_stop_gap = change_stop_gap
         self.change_front_stop_gap = change_front_stop_gap
@@ -311,6 +356,14 @@ class ObjAvoid:
         # 앞이 막혔는데 갈 곳이 없어(no_path) 이 시간(s) 넘게 서 있으면 '모름(unknown)' 경계도 넘는다 (실선은 여전히 X).
         # 12-09 bag 180944 60.7~68.5 초: 2차로에서 0.53 m 앞 박스, 오른쪽 경계가 unknown 이라 8 초 정지 (0 = 끔)
         self.stuck_sec = stuck_sec
+        # 차선 변경 중 목표 차로 앞도 막혀 이 시간(s) 넘게 서 있으면 변경을 끝내고(ACTIVE) 다시 판단. 0 = 끔
+        # (12-10 bag 142834 58.3~74 초: 오른쪽 변경한 차로에 세 번째 박스 → CHANGING 이라 다시 판단을 안 해 16 초 정지)
+        self.change_block_sec = change_block_sec
+        self.change_block_t = None
+        # 갈림길 방향이 정해진 뒤(fork_distance 안) 회피가 반대쪽을 고르면 이 시간(s)까지 멈춰 기다리고 그 뒤에만 허용. 0 = 끔
+        # (12-10 bag 142834 74.27 초: B 확정인데 오른쪽 차로 박스 때문에 왼쪽으로 회피 → A 로 감)
+        self.fork_block_sec = fork_block_sec
+        self.fork_block_t = None
         self.no_path_t = None
         self.stopped_since = None    # 이 클래스가 정지(0) 명령을 내기 시작한 시각
         self.cam_seen_t = None       # 카메라에 fixed_obstacle 이 마지막으로 보인 시각
@@ -450,6 +503,17 @@ class ObjAvoid:
         """경계 조합이 center_confirm 거리 동안 유지될 때 차로 번호를 확정한다."""
         if self.state == self.CHANGING or s - self.last_change_s < self.change_cooldown:
             return
+        # 사전값(entry_lane_idx)뿐인데 그와 모순되는 점선이 보이면 (1차로인데 왼쪽 점선 = 최소 2차로) 고친다.
+        # 12-10 bag 134340 41.9 초 · bag 132325 41.0 초: 사전값 1차로, 왼쪽 경계 점선 (실제 2차로) → 왼쪽을 off_track 로 빼고
+        # 경계 모르는 오른쪽으로 0.66 m 앞 박스를 가로질러 변경 → 차선 놓치고 6 초 정지 / 박스 앞 갇힘
+        if not self.idx_observed and self.lane_idx in (1, 3) and self.prior_fix_frames > 0:
+            l, r = self.left.get(s), self.right.get(s)
+            hit = (self.lane_idx == 1 and l == DASHED) or (self.lane_idx == 3 and r == DASHED)
+            self.prior_fix_n = self.prior_fix_n + 1 if hit else 0
+            if self.prior_fix_n >= self.prior_fix_frames:
+                self.info['idx_prior_fix'] = f'{self.lane_idx}->2'
+                self.lane_idx = 2
+                self.prior_fix_n = 0
         idx = self._observed_lane_idx(s)
         if idx is None:
             self.idx_cand = None
@@ -587,6 +651,7 @@ class ObjAvoid:
         self.lane_hd = None
         self.changes += 1
         self.requested = True
+        self.change_block_t = None
         self.left.reset()
         self.right.reset()
         return side
@@ -873,19 +938,28 @@ class ObjAvoid:
         # 아직 멀면 차로를 정하지 않고 현재 차로를 따라 천천히 가며 똑바로 선 뒤 판단
         aligning = (self.align_bend > 0 and self.state == self.ACTIVE and not finished_change and not danger
                     and blocked_gap is not None and self.lane_bend is not None and self.lane_bend > self.align_bend
-                    and blocked_gap > max(self.blocked_approach_gap, self.stop_gap) and self.blocked_approach_speed > 0)
+                    and blocked_gap > max(self.creep_decide_gap, self.stop_gap) and self.blocked_approach_speed > 0)
         # 가운데 차로 구간 첫 판단: 차로 번호가 사전값뿐이면(경계로 확정 전) 방향을 정하지 않고 현재 차로로 기어가며 확인
         # (12-09 bag 201411 37.66 초: 커브 출구 27° 비스듬히 2차로, 갈림 노란선을 왼쪽 실선으로 읽고 차선 경로도 곧다고 나옴
         #  → 1차로로 믿고 오른쪽 = 박스 있는 3차로로 변경 → 갇힘)
         idx_wait = (self.wait_lane_idx and center and not self.idx_observed and not self.requested
                     and self.state == self.ACTIVE and not finished_change and not danger and blocked_gap is not None
-                    and blocked_gap > max(self.blocked_approach_gap, self.stop_gap) and self.blocked_approach_speed > 0)
+                    and blocked_gap > max(self.creep_decide_gap, self.stop_gap) and self.blocked_approach_speed > 0)
         if aligning or idx_wait:
             self.reason = 'align_creep' if aligning else 'idx_creep'
         elif self.state == self.ACTIVE and not finished_change and (cooldown_done or blocked_gap is not None):
             relax = self.stuck_sec > 0 and self.no_path_t is not None and now - self.no_path_t >= self.stuck_sec
             side = self.choose(s, obs, blocked_gap, center, relax=relax)
             self.info['stuck_relax'] = relax
+            fork_now = self.fork_side if s < self.fork_until else 0
+            if side and self.fork_block_sec > 0 and fork_now and side * fork_now < 0:
+                if self.fork_block_t is None:
+                    self.fork_block_t = now
+                if now - self.fork_block_t < self.fork_block_sec:
+                    self.info['fork_block'] = side
+                    side = 0
+            else:
+                self.fork_block_t = None
             if side is None:
                 if self.no_path_t is None:
                     self.no_path_t = now
@@ -905,6 +979,8 @@ class ObjAvoid:
                 change = self._center_change(s, obs, center)
                 if not change and not center:
                     change = self._fork_change(s, obs)
+            if 'fork_block' in self.info and not change:
+                self.reason = 'fork_block'
 
         if self.state == self.ACTIVE and s - self.last_seen_s > self.exit_distance and \
                 s - self.last_change_s > self.change_cooldown:
@@ -930,7 +1006,18 @@ class ObjAvoid:
             front_close = front_gap is not None and front_gap < self.change_front_stop_gap
             if target_close or front_close:
                 self.reason = 'obstacle_close'
+                if self.change_block_sec > 0 and not change:
+                    if self.change_block_t is None:
+                        self.change_block_t = now
+                    elif now - self.change_block_t >= self.change_block_sec:
+                        self.change_block_t = None
+                        self.state = self.ACTIVE
+                        idx = self._observed_lane_idx(s)
+                        self.lane_idx = idx or self.change_target_idx or self.lane_idx
+                        self.info['lane_idx'] = self.lane_idx
+                        self.reason = 'change_blocked'
                 return 0.0, change
+            self.change_block_t = None
             if allow_lane_recovery and not change and (self.lane_ref is None or lat is None):
                 return self._recover_lane(s, now, obs, v_lane), change
             if self.reason in ('obstacle_close', 'camera_stale', 'lane_recovery',

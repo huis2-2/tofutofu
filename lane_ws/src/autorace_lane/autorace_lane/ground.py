@@ -40,7 +40,9 @@ class GroundModel:
     """원본 이미지 픽셀 (u, v) → 지면 (x, y)."""
 
     def __init__(self, image_width=640, image_height=480, calib_file='',
-                 cam_x=0.25, cam_y=0.0, cam_h=0.20, pitch_deg=25.0, hfov_deg=100.0):
+                 cam_x=0.25, cam_y=0.0, cam_h=0.20, pitch_deg=25.0, hfov_deg=100.0, pitch_trim_deg=0.0):
+        """pitch_trim_deg: 캘리브레이션(H) 뒤 카메라가 더 아래로 숙여진 각 (+ 아래). calib_file 이 있을 때만 적용.
+        (12-10 bag 141146·142834: 직선 구간 좌우 선이 1 m 당 0.15~0.17 벌어지고 폭 0.59 m → +2.0 이면 평행·폭 0.524 m(실제 0.52))"""
         self.width = image_width
         self.height = image_height
         self.K = None
@@ -56,6 +58,11 @@ class GroundModel:
                 self.D = np.array(c.get('D', [0, 0, 0, 0, 0]), np.float64).ravel()
                 self.fisheye = bool(c.get('fisheye', False))
             self.H = np.array(c['H'], np.float64).reshape(3, 3)  # 보정 픽셀 → 지면
+            if pitch_trim_deg and self.K is not None:
+                # 실제 카메라(trim 만큼 더 숙임)의 보정 픽셀 → 캘리브레이션 때 카메라의 보정 픽셀: K Rx K^-1
+                a = -np.radians(pitch_trim_deg)
+                rx = np.array([[1.0, 0.0, 0.0], [0.0, np.cos(a), -np.sin(a)], [0.0, np.sin(a), np.cos(a)]])
+                self.H = self.H @ self.K @ rx @ np.linalg.inv(self.K)
             if self.K is not None:
                 # 첫 왜곡 보정 때 cv2 import + 초기화가 Jetson 에서 0.3~0.45 초 걸린다 → 시작할 때 미리.
                 # (12-07 bag 141204: objavoid 가 장애물을 처음 본 60.21 초에 0.45 초 멈춰 회피가 늦게 켜짐)

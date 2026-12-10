@@ -7,6 +7,7 @@
       /drive/cmd (실제 조향 → 물체 지도 자기 위치), /yolo/LR_sign (갈림길 방향), /course/stage,
       /cone/active (라바콘 미션이 시작되면 양보)
 출력: /mission/objavoid/command_05 (활성일 때. 차선 조향 및 주행 속도), /lane/change (Int8), /objavoid/active,
+      /fork/side (Int8, 갈림길 A/B 확정 → lane_node bias), /mux/speed_cap (표지 확정 전 감속),
       center_stages 에서는 3차선 가장자리 차로면 가운데로 옮김 (/lane/change, core.py 참고)
       /objavoid/state (String, 진단: 판단 이유·경계 상태·후보 탈락 이유, 바뀔 때)
 카메라 설정은 lane.yaml 의 /** 블록을 같이 읽는다 (launch 에서 lane.yaml + objavoid.yaml).
@@ -20,9 +21,10 @@ from ackermann_msgs.msg import AckermannDriveStamped
 from nav_msgs.msg import Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8, String
+from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8, String
 
-from .core import ObjAvoid, ObstacleMap, boxes_to_footprints, filter_far, seen_cap, sees_obstacle
+from .core import (ForkVote, ObjAvoid, ObstacleMap, boxes_to_footprints, change_steer, filter_far, seen_cap,
+                   sees_obstacle)
 
 try:
     from autorace_yolo.classes import SIGN_NAMES
@@ -79,6 +81,8 @@ class ObjAvoidNode(Node):
             align_bend=float(d('align_bend', 0.0).value),
             blocked_approach_speed=float(d('blocked_approach_speed', 0.20).value),
             blocked_approach_gap=float(d('blocked_approach_gap', 0.50).value),
+            creep_decide_gap=float(d('creep_decide_gap', 0.50).value),
+            prior_fix_frames=int(d('prior_fix_frames', 0).value),
             change_clearance=float(d('change_clearance', 1.0).value),
             lane_recovery_speed=float(d('lane_recovery_speed', 0.20).value),
             lane_recovery_distance=float(d('lane_recovery_distance', 0.35).value),
@@ -99,6 +103,8 @@ class ObjAvoidNode(Node):
             idx_confirm_frames=int(d('idx_confirm_frames', 0).value),
             wait_lane_idx=bool(d('wait_lane_idx', False).value),
             fork_wait_speed=float(d('fork_wait_speed', 0.0).value),
+            change_block_sec=float(d('change_block_sec', 0.0).value),
+            fork_block_sec=float(d('fork_block_sec', 0.0).value),
             wheelbase=wheelbase,
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
                                      min_hits=int(d('min_hits', 2).value),
@@ -115,6 +121,18 @@ class ObjAvoidNode(Node):
         self.fixed_speed_stages = [int(x) for x in d('fixed_speed_stages', [6]).value]
         self.watch_speed = float(d('watch_speed', 0.4).value)   # 회피 전 내 구간 주행 상한 (장애물 찾는 중)
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
+        # 갈림길 A/B 확정 (core.ForkVote). 확정 방향은 /fork/side 로 내보내 lane_node bias 도 같은 판단을 씀
+        self.fork_vote_obj = ForkVote(float(d('fork_min_h', 20.0).value), int(d('fork_vote_window', 8).value),
+                                      int(d('fork_vote_need', 7).value))
+        # 표지는 봤는데 아직 확정 전이면 이 속도 상한 (/mux/speed_cap). 가까이서 확정할 시간을 범. 0 = 끔
+        self.fork_undecided_speed = float(d('fork_undecided_speed', 0.0).value)
+        self.fork_seen_t = float('-inf')
+        # 차선 변경(회피·갈림길) 중 목표 쪽 최대 조향 (core.change_steer). max_yaw 0 = 끔 (Pure Pursuit 그대로)
+        self.change_max_yaw = float(d('change_max_yaw', 0.0).value)
+        self.change_min_lat = float(d('change_min_lat', 0.15).value)
+        self.steer_max_left = float(self.get_parameter('recovery_max_left').value)    # core 생성 때 선언됨
+        self.steer_max_right = float(self.get_parameter('recovery_max_right').value)
+        self.full_lock = False
         self.known_stages = [int(x) for x in d('course_known_stages', [6]).value]
         self.center_stages = [int(x) for x in d('center_stages', [6]).value]   # 가운데 차로 기본 구간 ([] = 끔)
         self.lane_recovery_stages = [int(x) for x in d('lane_recovery_stages', [7]).value]
@@ -137,7 +155,7 @@ class ObjAvoidNode(Node):
                     int(d('image_width', 640).value), int(d('image_height', 480).value),
                     d('calib_file', '').value, float(d('cam_x', 0.33).value), 0.0,
                     float(d('cam_h', 0.115).value), float(d('pitch_deg', 40.0).value),
-                    float(d('hfov_deg', 100.0).value))
+                    float(d('hfov_deg', 100.0).value), float(d('pitch_trim_deg', 0.0).value))
             except ImportError:
                 self.get_logger().error('autorace_lane 없음 (lane_ws source) → 장애물 구간 카메라 위치를 계산할 수 없음')
 
@@ -163,6 +181,8 @@ class ObjAvoidNode(Node):
         self.change_pub = self.create_publisher(Int8, '/lane/change', 10)
         self.active_pub = self.create_publisher(Bool, '/objavoid/active', 10)
         self.state_pub = self.create_publisher(String, '/objavoid/state', 10)
+        self.fork_pub = self.create_publisher(Int8, '/fork/side', 10)
+        self.cap_pub = self.create_publisher(Float32, '/mux/speed_cap', 10)
         self.create_subscription(Float32MultiArray, '/yolo/detections', self.on_dets, 10)
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Bool, '/yolo/fixed_obstacle', self.on_yolo, 10)
@@ -254,27 +274,30 @@ class ObjAvoidNode(Node):
         self.cam_t = time.monotonic()
 
     def fork_vote(self, data):
-        if not (self.stage < 0 or self.stage in self.fork_stages) or getattr(self, 'fork_locked', False):
+        if not (self.stage < 0 or self.stage in self.fork_stages) or self.fork_vote_obj.side:
             return
         best, best_h = 0, 0.0
         for c, conf, x1, y1, x2, y2 in np.asarray(data, np.float64).reshape(-1, 6):
             side = 1 if round(c) == 1 else (-1 if round(c) == 2 else 0)
             if side and (y2 - y1) * 480 > best_h:
                 best, best_h = side, (y2 - y1) * 480
-        if not best or best_h < 15:
+        if not best:
             return
-        self.votes = (getattr(self, 'votes', []) + [best])[-5:]
-        for side in (1, -1):
-            if self.votes.count(side) >= 4:
-                if self.core.fork_side != side:
-                    self.get_logger().info(f'갈림길 확정 {"A(왼쪽)" if side > 0 else "B(오른쪽)"} ({best_h:.0f} px)')
-                self.core.on_fork(side, self.s)
-                # 한 번 확정하면 바꾸지 않음 (12-08 3-C: bag 134415 42~44 초 A/B 가 번갈아 깜빡여 46~49 초 이탈)
-                self.fork_locked = True
+        self.fork_seen_t = time.monotonic()
+        side = self.fork_vote_obj.add(best, best_h)
+        if side:
+            # 한 번 확정하면 바꾸지 않음 (12-08 3-C: bag 134415 42~44 초 A/B 가 번갈아 깜빡여 46~49 초 이탈)
+            self.get_logger().info(f'갈림길 확정 {"A(왼쪽)" if side > 0 else "B(오른쪽)"} ({best_h:.0f} px, '
+                                   f'최근 {self.fork_vote_obj.votes})')
+            self.core.on_fork(side, self.s)
+            self.fork_pub.publish(Int8(data=side))
 
     def tick(self):
         now = time.monotonic()
         self.update_odom(now)
+        if (self.fork_undecided_speed > 0 and not self.fork_vote_obj.side and now - self.fork_seen_t < 1.0
+                and (self.stage < 0 or self.stage in self.fork_stages)):
+            self.cap_pub.publish(Float32(data=self.fork_undecided_speed))
         lane_ok = self.lane is not None and now - self.lane_t < self.lane_timeout
         v_lane = self.lane.drive.speed if lane_ok else 0.0
         camera_fresh = now - self.cam_t < self.cam_timeout
@@ -336,6 +359,17 @@ class ObjAvoidNode(Node):
             m.drive.steering_angle = float(self.core.info.get('recover_steer', 0.0))
         else:
             m.drive.steering_angle = float(self.lane.drive.steering_angle) if lane_ok else 0.0
+            full = False
+            if self.change_max_yaw > 0 and active and lane_ok and v > 0.0 and self.core.state == self.core.CHANGING:
+                fresh = now - self.target_t < self.lane_timeout
+                st, full = change_steer(self.core.change_side, self.lat if fresh else None,
+                                        self.heading if fresh else None, m.drive.steering_angle,
+                                        self.steer_max_left, self.steer_max_right,
+                                        self.change_min_lat, self.change_max_yaw)
+                m.drive.steering_angle = float(st)
+            if full != self.full_lock:
+                self.get_logger().info('차선 변경 최대 조향 ' + ('시작' if full else f'끝 (횡오차 {self.lat}, 방향 {self.heading})'))
+                self.full_lock = full
         self.pub.publish(m)
 
     def _diag(self, v, v_lane, lane_ok, now):

@@ -378,3 +378,64 @@ def test_single_cone_row_split_is_merged():
     assert len(L) == 4 and len(R) == 0
     L, R = build_chains(np.array([(0.5, 0.27), (0.5, -0.27), (0.8, 0.27), (0.8, -0.27)]), 0.7, 75)
     assert len(L) == 2 and len(R) == 2
+
+
+def test_curving_row_crossing_center_stays_one_row():
+    """12-10 bag 132325 103.2 초: 오른쪽으로 휘는 왼쪽 줄의 (0.62,−0.01) 이 오른쪽 줄 첫 콘이 되어 뒤 콘까지 오른쪽 줄
+    → 중앙선이 왼쪽 줄 위 → 조향 0 으로 콘 돌진. min_row_sep 이면 한 줄로 묶고, 경로는 줄 오른쪽."""
+    import numpy as np
+
+    from autorace_cone.core import build_chains, center_path
+    m = np.array([[0.291, 0.144], [0.057, 0.179], [0.447, 0.084], [0.617, -0.012], [1.057, 0.027],
+                  [1.095, -0.145], [1.436, -0.268]])
+    L, R = build_chains(m, 0.7, 75)
+    assert len(R) > 0                                   # 예전: 줄이 둘로 쪼개짐
+    L, R = build_chains(m, 0.7, 75, min_row_sep=0.3)
+    assert len(R) == 0 and any(np.allclose(c, (0.617, -0.012)) for c in L)
+    path = center_path(L, R, 0.25, 0.65)
+    near = path[(path[:, 0] > 0.4) & (path[:, 0] < 0.8)]
+    assert len(near) and (near[:, 1] < -0.15).all()
+    # 진짜 두 줄 (통로 0.44 m, 엇갈림) 은 그대로
+    two = np.array([(0.5, 0.22), (0.67, -0.22), (0.85, 0.22), (1.02, -0.22), (1.2, 0.22)])
+    a, b = build_chains(two, 0.7, 75)
+    c, d = build_chains(two, 0.7, 75, min_row_sep=0.3)
+    assert len(a) == len(c) and len(b) == len(d) and len(d) > 0
+
+
+def test_lidar_only_cluster_creates_cone_while_active():
+    """12-10 bag 132325 100~104 초: 오른쪽 줄이 카메라 화각 밖이라 LiDAR 로만 보임 → lidar_create 면 지도에 등록."""
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    for create, want in ((False, 0), (True, 1)):
+        core = ConeCourse(require_yolo=False, lidar_create=create)
+        cam = np.array([[0.6, 0.22], [0.9, 0.22]])
+        lid = np.array([[0.7, -0.40]])
+        for k in range(3):
+            core.step(0.01 * k, cam, 0.0, True, course_known=True, cam_count=2, lidar_only=lid)
+        assert len(core.right) == want
+    # 시작 전에는 LiDAR 만으로 시작 안 함
+    core = ConeCourse(require_yolo=False, lidar_create=True)
+    assert core.step(0.0, np.zeros((0, 2)), 0.0, True, course_known=True, cam_count=0,
+                     lidar_only=np.array([[0.7, -0.4]])) is None
+
+
+def test_blind_exit_after_last_cones():
+    """12-10 bag 135651 87.1 초: 마지막 콘이 차 옆에 남아 목표점이 차 바로 앞 → +0.45 왼쪽 최대로 트랙 밖.
+    목표점이 min_target_x 보다 가까운 상태가 blind_exit_distance 이어지면 종료. 0.6 m 앞에 콘이 남아 있으면 종료 안 함."""
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    side = np.array([[0.15, 0.30], [0.25, 0.42], [0.10, -0.25]])     # 차 옆 콘만
+    for far, want_exit in ((False, True), (True, False)):
+        core = ConeCourse(require_yolo=False, min_target_x=0.35, blind_exit_distance=0.15, seen_x=0.4,
+                          exit_distance=5.0)
+        core.step(0.0, np.array([[0.6, 0.3], [0.6, -0.3]]), 0.0, True, course_known=True, cam_count=2)
+        core.start_s = -1.0
+        out = 1
+        for k in range(1, 30):
+            cones = np.vstack([side, [[1.2, 0.3]]]) if far else side
+            out = core.step(0.02 * k, cones, 0.0, True, course_known=True, cam_count=len(cones))
+            if out is None:
+                break
+        assert (out is None and core.reason == 'blind_exit') == want_exit, core.reason

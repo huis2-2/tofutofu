@@ -23,7 +23,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8, String
+from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8, String
 
 from .core import (ConeCourse, ConeMap, boxes_to_pixels, clusters, debug_dict, drop_body, scan_to_points,
                    split_fuse)
@@ -87,6 +87,13 @@ class ConeNode(Node):
             start_max_y=float(d('start_max_y', 0.6).value),
             entry_left_dist=float(d('entry_left_dist', 0.0).value),
             min_target_x=float(d('min_target_x', 0.0).value),
+            min_row_sep=float(d('min_row_sep', 0.0).value),
+            row_tol=float(d('row_tol', 0.12).value),
+            pair_max=float(d('pair_max', 0.0).value),
+            lidar_create=bool(d('lidar_create', False).value),
+            lidar_create_max_x=float(d('lidar_create_max_x', 1.2).value),
+            seen_max_y=float(d('seen_max_y', 0.0).value),
+            blind_exit_distance=float(d('blind_exit_distance', 0.0).value),
             arm_distance=float(d('arm_distance', 3.0).value),
             require_yolo=bool(d('require_yolo', True).value),
             link_max=float(d('link_max', 0.7).value),
@@ -106,7 +113,7 @@ class ConeNode(Node):
                     int(d('image_width', 640).value), int(d('image_height', 480).value),
                     d('calib_file', '').value, float(d('cam_x', 0.33).value), 0.0,
                     float(d('cam_h', 0.115).value), float(d('pitch_deg', 40.0).value),
-                    float(d('hfov_deg', 100.0).value))
+                    float(d('hfov_deg', 100.0).value), float(d('pitch_trim_deg', 0.0).value))
             except ImportError:
                 self.get_logger().error('autorace_lane 없음 (lane_ws source) → 카메라 콘 사용 안 함')
 
@@ -119,6 +126,12 @@ class ConeNode(Node):
         self.lidar_t = 0.0
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/cone/command_06', 10)
         self.active_pub = self.create_publisher(Bool, '/cone/active', 10)
+        # 콘 입구 전 미리 감속: 갈림길 지난 뒤 YOLO 가 콘을 보면(arm_distance 안) 콘 주행 시작 전부터 mux 최종 속도를 approach_speed 로.
+        # 12-10 bag 135651 70.6~76.1 초: YOLO 는 5.5 초 전부터 콘을 봤는데 바닥 좌표 콘이 없어 대기, 그동안 objavoid watch_speed
+        # 0.5 m/s 로 와서 B 길 입구 첫 콘(오른쪽 35°, 0.82 m)을 최대 조향으로도 못 돌아 충돌. 0 = 끔
+        self.approach_speed = float(self.declare_parameter('approach_speed', 0.0).value)
+        self.cap_pub = self.create_publisher(Float32, '/mux/speed_cap', 10)
+        self.cone_done = False      # 콘 주행을 한 번 마치면 다시 상한 걸지 않음
         # 콘 구간 동안 판단 진단 (JSON): 왼/오 줄, 경로, 목표점, 조향, 입력 콘 (로스백 분석용)
         self.debug_pub = self.create_publisher(String, '/cone/debug', 10)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
@@ -209,6 +222,11 @@ class ConeNode(Node):
                              fork_ok=self.fork_ok())
         active = out is not None
         just_ended = self.was_active and not active
+        if just_ended:
+            self.cone_done = True
+        if self.approach_speed > 0 and allowed and not self.cone_done and (
+                active or (self.s < self.core.armed_until and self.fork_ok())):
+            self.cap_pub.publish(Float32(data=self.approach_speed))
         if active != self.was_active:
             self.get_logger().info(
                 f'cone {"시작" if active else "종료"} ({self.core.reason}, 구간 {self.stage}, '

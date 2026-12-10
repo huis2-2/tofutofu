@@ -21,7 +21,7 @@ objavoid_node:
     merge_ratio: 1.3       # (1.5 → 1.3, bag 201411 37.6 초: 겹친 박스 둘이 0.44 m 로 1.5 배(0.45) 아래라 안 잘림) (12-09) 자국 폭이 box_width × 이 값보다 넓으면 겹친 박스 둘로 보고 화면 가운데 쪽을 잘라 box_width 로 (bag 195702 45.4 초). 0 = 끔.
                            #   카메라 각도가 캘리브레이션과 맞을 때 박스 하나는 0.31 m (중앙값). 각도가 틀어지면 0.52 m 로 나와 전부 잘림 → 카메라부터 확인
     wheelbase: 0.26
-    lane_width: 0.62       # 도면: 3차선 각 500 mm (+ 선 20 mm). TODO 실측
+    lane_width: 0.52       # 도면: 3차선 각 500 mm (+ 선 20 mm). (0.62 → 0.52, 12-10: 0.62 는 카메라 2° 숙임으로 부풀려 보인 폭. lane.yaml pitch_trim_deg 와 같이)
     front: 0.26            # 뒷바퀴 → 차 앞 끝. 범퍼가 앞바퀴보다 튀어나와 있으면 그만큼 더하기
     check_dist: 1.75       # (1.6 → 1.75: 범퍼 기준. cam_max_range 2.0 - front 0.26) 현재 경로에서 앞 박스를 확인하는 거리 (범퍼 기준). cam_max_range 를 늘릴 때 같이 늘려야 의미 있음
     stop_gap: 0.25         # 평상시 앞 범퍼 기준 정지 거리 (m)
@@ -29,6 +29,8 @@ objavoid_node:
     change_front_stop_gap: 0.05  # 차선 변경 중 차량 정면의 카메라 박스 즉시 정지 거리 (m)
     blocked_approach_speed: 0.20  # 옆 박스를 지나갈 공간이 남았을 때 현재 차로에서만 낮은 속도로 접근 (m/s)
     blocked_approach_gap: 0.50    # 접근 중 유지할 전방 장애물 여유 (m)
+    creep_decide_gap: 0.80        # m. (12-10 bag 132325 43.6 초: 0.50 m 에서 정해 오른쪽 변경이 못 비키고 박스 앞 0.18 m 정지)
+                                  #   align_creep / idx_creep 로 기어가다 이 거리에서 방향 결정. blocked_approach_gap 보다 커야 의미 있음
     change_clearance: 1.0        # 인접 차로 진입에 필요한 앞 범퍼 기준 여유 (m)
     side_box_margin: 0.5         # m. (12-09) 옆 차로 박스가 내 차로 박스보다 이만큼 이상 멀어야 그 차로로 변경 (0 = 끔)
                                  #   bag 133146 61.79 초: 2차로 박스 1.00 m < 내 차로 1.20 m 인데 2차로로 꺾어 충돌
@@ -56,6 +58,7 @@ objavoid_node:
     center_stages: [6]     # 이 구간에서만 ([] = 끔). 7번 갈림길은 가운데 차로가 막다른 길이라 빼 둠
     center_confirm: 0.3    # m. 경계 종류(실선/점선)로 차로 번호를 정할 때 이 거리 동안 같아야 확정
     idx_confirm_frames: 30 # (12-09 bag 201411: 서 있으면 거리가 안 늘어 틀린 차로 번호가 안 고쳐짐) 같은 경계 조합이 이만큼 틱(30 Hz, ≈1 초) 이어져도 차로 번호 확정. 달릴 땐 center_confirm 이 먼저. 0 = 끔
+    prior_fix_frames: 5    # (12-10 bag 134340 41.9 초) 차로 번호가 사전값뿐인데 1차로+왼쪽 점선 / 3차로+오른쪽 점선이 이 틱 이어지면 2차로로. 0 = 끔
     wait_lane_idx: true    # (12-09 bag 201411) 가운데 차로 구간 첫 회피 전 차로 번호가 사전값(entry_lane_idx)뿐이면 방향 안 정하고 blocked_approach_gap 까지 현재 차로로 기어가며 경계로 확정
     entry_lane_idx: 1      # (12-09) center_stages 에 들어설 때 차로 번호 사전값 (횡단보도 뒤 우커브 → 1차로). 경계로 다른 번호가
                            #   center_confirm 동안 보이면 바뀜. 0 = 끔
@@ -87,6 +90,14 @@ objavoid_node:
     fork_stages: [5, 6, 7]
     fork_distance: 3.0     # A/B 표지 후 이 거리 동안 그쪽 바깥 차선으로 이동
     fork_wait_speed: 0.12  # (12-09 bag 234818: A 확정 때 왼쪽 옆 박스로 변경 거부 → 0.4 m/s 로 표지 섬 앞까지 가서 B 로 감) 갈림길 쪽 변경이 막혀 기다리는 동안 속도. 0 = 끔
+    fork_min_h: 20.0       # (12-10 bag 141146) A/B 표지 박스가 이 높이(px) 이상일 때만 투표. 멀리(≈20 px)선 A/B 가 번갈아 나옴
+    fork_vote_window: 8    # 최근 이만큼 중 fork_vote_need 개가 같으면 확정 (5 중 4 → 8 중 7: 141146 은 22 px 에서 B 로 잘못 확정).
+    fork_vote_need: 7      #   오늘 bag 4 개(모두 A) 재계산: 132325 83.4 / 134340 70.4 / 135651 64.7 / 141146 58.9 초 모두 A
+    fork_undecided_speed: 0.25  # 표지는 보이는데 아직 확정 전이면 /mux/speed_cap 속도 상한 (가까이서 확정할 시간). 0 = 끔
+    change_max_yaw: 0.6    # rad. 차선 변경 중 목표 쪽으로 최대 조향, 차로 대비 이 각도까지 틀어지면 Pure Pursuit 로 복귀. 0 = 끔
+    change_min_lat: 0.15   # m. 목표 차로까지 횡오차가 이보다 작으면 최대 조향 그만 (Pure Pursuit 로 정렬)
+    change_block_sec: 1.5   # (12-10 bag 142834 58~74 초) 변경 중 목표 차로도 막혀 이만큼 서 있으면 변경 끝내고 다시 판단. 0 = 끔
+    fork_block_sec: 3.0     # (bag 142834 74.27 초) 갈림길 방향 확정 뒤 회피가 반대쪽을 고르면 이만큼 서서 표지 쪽이 비길 기다림. 0 = 끔
     lane_timeout: 0.5
     rate: 30.0
     odom_from_cmd: true    # 거리를 엔코더 대신 명령 속도 × 시간으로. false = /encoder/distance

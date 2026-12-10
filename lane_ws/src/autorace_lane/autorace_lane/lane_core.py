@@ -63,6 +63,10 @@ class LaneParams:
     # 경로는 바꾸지 않는다 (안쪽 선 경로로 바꿔도 PP 는 0.5 m 앞만 봐서 조향이 거의 안 바뀜). 0 = 끔
     inner_curve_k: float = 0.0       # 1/m. 오른쪽 선의 보인 끝 곡률이 이보다 오른쪽으로 급하고
     inner_curve_diff: float = 0.4    # 1/m. 왼쪽 선 곡률보다 이만큼 더 오른쪽일 때
+    # 차선 변경 직후 새 차로 선이 하나도 안 보이면, 변경 전에 따라가던 선을 계속 추적하고 경로만 차로 폭만큼 옮긴다
+    # (12-10 bag 134340 55.94 초: 박스가 흰 점선을 가려 마스크에 노란선만 → 오른쪽 변경 즉시 차선 놓침 → 0.7 초 뒤
+    #  노란선을 다시 왼쪽 선으로 잡아 원래(박스) 차로로 복귀, 42.9 초엔 6 초 정지). 이 프레임 수 동안만. 0 = 끔
+    change_anchor_frames: int = 90
 
 
 @dataclass
@@ -73,6 +77,7 @@ class Side:
     x_near: float = 0.0          # 실제로 점을 찾은 가장 가까운 x
     dashed_ratio: float = 0.0
     zigzag: bool = False
+    virtual: bool = False        # 변경 전 선을 차로 폭만큼 옮긴 가상 선 (종류 모름으로 보냄)
 
 
 @dataclass
@@ -103,8 +108,8 @@ class LaneResult:
         t[T_CROSS] = self.crosswalk
         t[T_PARK] = self.parking
         t[T_DIAMOND] = self.diamond
-        t[T_LEFT] = 1.0 if self.left.poly is not None else 0.0
-        t[T_RIGHT] = 1.0 if self.right.poly is not None else 0.0
+        t[T_LEFT] = 1.0 if self.left.poly is not None and not self.left.virtual else 0.0
+        t[T_RIGHT] = 1.0 if self.right.poly is not None and not self.right.virtual else 0.0
         t[T_LEFT_DASHED] = self.left.dashed_ratio
         t[T_RIGHT_DASHED] = self.right.dashed_ratio
         t[T_ZIGZAG] = float(self.zigzag)
@@ -158,11 +163,17 @@ class LaneEstimator:
         self.lost_frames = 0
         self.hug = 0.0
         self.prev_lat = None         # 마지막으로 받아들인 프레임의 횡오차 (hug·offset 전)
+        self.anchor = None           # 차선 변경 전 추적 선 [왼쪽 poly, 오른쪽 poly, 옮긴 차로 수 (+ 왼쪽), 남은 프레임]
 
     # ----- 상태 조작 -----
     def lane_change(self, direction):
         """direction +1: 왼쪽 차선으로, -1: 오른쪽 차선으로."""
         w = self.width
+        if self.p.change_anchor_frames > 0 and (self.prev_left is not None or self.prev_right is not None):
+            if self.anchor is None:
+                self.anchor = [self.prev_left, self.prev_right, 0, 0]
+            self.anchor[2] += 1 if direction > 0 else -1
+            self.anchor[3] = self.p.change_anchor_frames
         if direction > 0:
             base = self.prev_left if self.prev_left is not None else (
                 _shift_poly(self.prev_right, w))
@@ -176,6 +187,7 @@ class LaneEstimator:
         self.prev_lat = None         # 차선 변경은 횡오차가 차선 폭만큼 바뀌는 게 정상 → 급변 검사 건너뜀
 
     def reset(self):
+        self.anchor = None
         self.prev_left = None
         self.prev_right = None
         self.prev_lat = None
@@ -308,6 +320,8 @@ class LaneEstimator:
         elif left.poly is not None or right.poly is not None:
             self.width += 0.05 * (p.lane_width - self.width)
 
+        left, right = self._anchor_lines(bpts, bcls, left, right)
+
         # 갈림길: 지시 방향 경계만 사용
         if bias > 0 and left.poly is not None:
             right = Side()
@@ -378,6 +392,29 @@ class LaneEstimator:
             res.path = res.path + np.array([0.0, offset])
             res.lateral_error += offset
         return res
+
+    def _anchor_lines(self, bpts, bcls, left, right):
+        """차선 변경 뒤 새 차로 선이 하나라도 보이면 anchor 해제. 하나도 안 보이면 변경 전 선을 추적해 차로 수 × 폭만큼 옮긴 가상 선."""
+        a = self.anchor
+        if a is None:
+            return left, right
+        if left.poly is not None or right.poly is not None or a[3] <= 0 or a[2] == 0:
+            self.anchor = None
+            return left, right
+        a[3] -= 1
+        half = self.width / 2.0
+        al = self._track(bpts, bcls, a[0], half)
+        ar = self._track(bpts, bcls, a[1], -half, other_poly=al.poly)
+        if al.poly is None and ar.poly is None:
+            return left, right
+        w = self.p.lane_width
+        a[0] = al.poly if al.poly is not None else _shift_poly(ar.poly, w)
+        a[1] = ar.poly if ar.poly is not None else _shift_poly(al.poly, -w)
+        dy = a[2] * w                      # 왼쪽(+)으로 k 차로 = 새 차로 선은 옛 선에서 +k 폭
+        src = al if al.poly is not None else ar
+        nl = Side(poly=_shift_poly(a[0], dy), n_bins=src.n_bins, x_far=src.x_far, x_near=src.x_near, virtual=True)
+        nr = Side(poly=_shift_poly(a[1], dy), n_bins=src.n_bins, x_far=src.x_far, x_near=src.x_near, virtual=True)
+        return nl, nr
 
     def _flip_jump(self, path, left, right):
         """한쪽 선만 보이는데 횡오차가 직전보다 차선 폭의 flip_jump_ratio 배 넘게 바뀌었으면 True."""

@@ -51,6 +51,7 @@ def run(args):
         blind_speed=g('blind_speed', 0.25), start_max_y=g('start_max_y', 0.6), require_yolo=False, link_max=g('link_max', 0.7),
         max_turn_deg=g('max_turn_deg', 75.0),
         seen_x=g('seen_x', -0.05), min_target_x=g('min_target_x', 0.0),
+        min_row_sep=g('min_row_sep', 0.0), row_tol=g('row_tol', 0.12), pair_max=g('pair_max', 0.0), lidar_create=g('lidar_create', False), lidar_create_max_x=g('lidar_create_max_x', 1.2), seen_max_y=g('seen_max_y', 0.0), blind_exit_distance=g('blind_exit_distance', 0.0),
         body=(g('body_x_min', -0.10), g('body_x_max', 0.34), g('body_half_width', 0.0)),
         cone_map=ConeMap(wb, assoc_dist=g('assoc_dist', 0.12), min_hits=g('min_hits', 2),
                          side_lock_votes=g('side_lock_votes', 3)))
@@ -85,6 +86,7 @@ def run(args):
         if 0.8 < x < left[-1, 0] - 0.3:
             worst_off = max(worst_off, abs(y - f(x)))
     # 통과 = 차 앞 끝이 마지막 콘을 지난 뒤 종료 (12-09 seen_x 0.4: 마지막 콘 옆에서 일찍 끝내 차선이 우커브를 바로 잡게)
+    print("앞끝-마지막콘", round(x + args.car_front * math.cos(yaw) - max(left[-1, 0], right[-1, 0]), 3), "최종 reason", cc.reason)
     passed = ran and x + args.car_front * math.cos(yaw) > max(left[-1, 0], right[-1, 0])
     body_clear = min_clear - args.car_half_width - args.cone_radius
     kappa = args.amp * (2 * np.pi / args.period) ** 2

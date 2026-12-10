@@ -228,3 +228,22 @@ def test_adjacent_dashed_boundary_replaces_outer_solid_track():
     assert res.valid
     assert res.right.dashed_ratio > 0.5
     assert abs(np.polyval(res.right.poly, 0.55) + 0.25) < 0.05
+
+
+def test_lane_change_keeps_old_line_when_new_lane_unseen():
+    """12-10 bag 134340 55.94 초: 박스가 흰 점선을 가려 노란선만 보임 → 오른쪽 변경 즉시 차선 놓침 → 원래 차로로 복귀.
+    새 차로 선이 하나도 안 보이면 노란선을 계속 따라가며 경로만 한 차로 오른쪽."""
+    m = model()
+    lines = [(YELLOW, lambda x: 0.25 + 0 * x)]          # 왼쪽 노란선만 (오른쪽 점선 가려짐)
+    mask = render(m, lines)
+    for frames, ok in ((0, False), (90, True)):
+        est = LaneEstimator(LaneParams(change_anchor_frames=frames))
+        res = run(mask, m, est)
+        assert res.valid and abs(res.lateral_error) < 0.05
+        est.lane_change(-1)
+        res = run(mask, m, est)
+        if ok:
+            assert res.valid and res.lateral_error < -0.4, res.lateral_error
+            assert res.target_array(0)[8] == 0.0 and res.target_array(0)[9] == 0.0   # 가상 선 = 종류 모름
+        else:
+            assert not res.valid or res.lateral_error > -0.2

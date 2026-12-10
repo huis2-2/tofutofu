@@ -1,6 +1,7 @@
 import numpy as np
 
-from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ObjAvoid, ObstacleMap, filter_far,
+from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ForkVote, ObjAvoid, ObstacleMap, change_steer,
+                                    filter_far,
                                     boxes_to_footprints)
 
 
@@ -893,3 +894,88 @@ def test_fork_override_waits_while_sign_side_lane_has_box():
     oa.map.reset()
     _, change = oa.step(1.05, True, True, 0.5, cam_obs=cam(), lat=0.2, heading=0.0, now=5.1)
     assert change == -1 and oa.reason == 'fork_override'
+
+
+def test_creep_decides_at_creep_decide_gap():
+    """12-10 bag 132325 41.0~43.6 초: idx_creep 로 0.50 m 까지 기어가 정함 → 변경이 박스를 못 비키고 0.18 m 앞 정지.
+    creep_decide_gap 이면 그 거리에서 기어가기를 끝내고 방향을 정한다."""
+    def first_decision_gap(**kw):
+        oa = ObjAvoid(entry_lane_idx=1, wait_lane_idx=True, **kw)
+        for k in range(80):
+            s = 0.01 * k                       # 0.3 m 안: 경계로 차로 번호 확정 전
+            run(oa, s, cam((1.25 - s, 0.0)), center=True, course_known=True)
+            if oa.reason != 'idx_creep':
+                return oa.info.get('blocked')
+        return None
+    late = first_decision_gap()
+    early = first_decision_gap(creep_decide_gap=0.8)
+    assert early is not None and early >= 0.75
+    assert late is None or late < early
+
+
+def test_prior_lane_idx_fixed_by_dashed_left():
+    """12-10 bag 134340 41.9 초: 사전값 1차로인데 왼쪽 경계 점선 (실제 2차로) → 왼쪽을 off_track 으로 빼고 오른쪽 변경.
+    prior_fix_frames 동안 1차로와 모순되는 왼쪽 점선이 이어지면 2차로로 보고 왼쪽으로 피함."""
+    for frames, want_left in ((0, False), (5, True)):
+        oa = ObjAvoid(entry_lane_idx=1, prior_fix_frames=frames)
+        change = 0
+        for k in range(8):                     # 같은 자리: 왼쪽 점선, 오른쪽 경계 모름(추적 X)
+            v, change = run(oa, 0.0, cam((0.95, 0.0)), left=True, right=False, right_tracked=False,
+                            center=True, course_known=True)
+        assert (oa.reason == 'change left') == want_left, (frames, oa.reason, oa.info.get('rejected'))
+
+
+def test_change_steer_full_lock_until_yaw_or_lat():
+    # 오른쪽 변경 시작: 목표가 오른쪽 0.6 m, 아직 안 틀어짐 → 오른쪽 최대
+    assert change_steer(-1, -0.6, 0.0, -0.2, 0.349, 0.447) == (-0.447, True)
+    # 왼쪽 변경: 왼쪽 최대
+    assert change_steer(1, 0.6, 0.0, 0.2, 0.349, 0.447) == (0.349, True)
+    # 왼쪽으로 0.7 rad 틀어짐 (차로가 차 기준 오른쪽 → heading -0.7) → Pure Pursuit 그대로
+    assert change_steer(1, 0.5, -0.7, -0.1, 0.349, 0.447) == (-0.1, False)
+    # 거의 도착 → Pure Pursuit
+    assert change_steer(1, 0.1, 0.0, 0.05, 0.349, 0.447) == (0.05, False)
+    # 차선 모름 / 끔 → 그대로
+    assert change_steer(1, None, None, 0.1, 0.349, 0.447) == (0.1, False)
+    assert change_steer(1, 0.6, 0.0, 0.1, 0.349, 0.447, max_yaw=0.0) == (0.1, False)
+
+
+def test_fork_vote_ignores_far_flicker_and_needs_7_of_8():
+    """bag 141146 55~59 초 순서 (실제 A): 멀리서 B 가 많아도 B 로 잠그지 않고 A 로 확정."""
+    seq = [(-1, 21), (1, 20), (1, 20), (1, 21), (-1, 19), (-1, 20), (-1, 21), (-1, 22), (-1, 21), (1, 22), (-1, 23),
+           (-1, 23), (1, 23), (-1, 23), (1, 24), (-1, 25), (-1, 23), (-1, 23), (1, 24), (1, 24), (1, 24), (1, 24),
+           (1, 24), (1, 23), (1, 22), (1, 21)]
+    fv = ForkVote(20.0, 8, 7)
+    got = [fv.add(s, h) for s, h in seq]
+    assert -1 not in got
+    assert fv.side == 1
+    assert fv.add(-1, 30) == 0 and fv.side == 1   # 잠긴 뒤 안 바뀜
+    # 작은 박스는 투표 안 함
+    fv2 = ForkVote(20.0, 8, 7)
+    assert all(fv2.add(-1, 15) == 0 for _ in range(10)) and fv2.side == 0
+
+
+def test_change_blocked_target_lane_replans():
+    """12-10 bag 142834 58.3~74 초: 변경한 차로 앞에도 박스 → CHANGING 이라 다시 판단 안 하고 16 초 정지."""
+    oa = ObjAvoid(prefer=1, change_block_sec=1.0)
+    oa.map.min_hits = 1
+    _, change = oa.step(0.0, True, True, 1.0, cam_obs=cam((1.25, 0.0), (0.9, 0.5)), course_known=True, now=0.0)
+    assert change == -1 and oa.state == oa.CHANGING
+    oa.map.reset()
+    close = cam((0.26 + 0.12, 0.0))
+    for now in (0.1, 0.2, 0.6):
+        v, change = oa.step(0.1, True, True, 1.0, cam_obs=close, course_known=True, lat=0.3, heading=0.0, now=now)
+        assert v == 0.0 and oa.state == oa.CHANGING and oa.reason == 'obstacle_close'
+    v, change = oa.step(0.1, True, True, 1.0, cam_obs=close, course_known=True, lat=0.3, heading=0.0, now=1.3)
+    assert v == 0.0 and oa.state == oa.ACTIVE and oa.reason == 'change_blocked'
+
+
+def test_fork_side_blocks_opposite_avoidance_for_a_while():
+    """12-10 bag 142834 74.27 초: B 확정인데 오른쪽 차로 박스 때문에 왼쪽으로 회피 → A 로 감."""
+    oa = ObjAvoid(prefer=1, fork_block_sec=2.0)
+    oa.map.min_hits = 1
+    oa.on_fork(-1, 0.0)
+    boxes = cam((1.25, 0.0), (0.9, -0.5))   # 앞 막힘, 오른쪽(B 쪽) 차로 막힘
+    v, change = oa.step(0.0, True, True, 1.0, cam_obs=boxes, course_known=True, now=0.05)
+    assert change == 0 and oa.reason == 'fork_block' and oa.info['fork_block'] == 1
+    v, change = oa.step(0.0, True, True, 1.0, cam_obs=boxes, course_known=True, now=2.5)
+    assert change == 1   # 기다려도 안 비면 허용

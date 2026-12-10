@@ -179,8 +179,8 @@ class ConeMap:
         dx, dy = w[0] - self.x, w[1] - self.y
         return c * dx + s * dy, -s * dx + c * dy
 
-    def add(self, pts, create=True):
-        """create=False: 기존 콘 위치 갱신만."""
+    def add(self, pts, create=True, cam=True):
+        """create=False: 기존 콘 위치 갱신만. cam: 카메라(YOLO)로 확인된 관측인지 (False = LiDAR 만)."""
         for p in np.asarray(pts, np.float64).reshape(-1, 2):
             wx, wy = self.to_world(p)
             best, bd = None, self.assoc_dist
@@ -190,12 +190,14 @@ class ConeMap:
                     best, bd = cone, d
             if best is None:
                 if create:
-                    self.cones.append([wx, wy, 1, self.odo, 0])
+                    self.cones.append([wx, wy, 1, self.odo, 0, cam])
             else:
                 best[0] += self.blend * (wx - best[0])
                 best[1] += self.blend * (wy - best[1])
                 best[2] += 1
                 best[3] = self.odo
+                if cam:
+                    best[5] = True
 
     def vehicle_cones(self):
         """지난 콘 정리 후 차량 좌표 콘 반환. 같은 순서의 지도 콘은 self.refs."""
@@ -211,6 +213,10 @@ class ConeMap:
         self.cones = keep
         self.refs = refs
         return np.array(out) if out else np.zeros((0, 2))
+
+    def cam_flags(self):
+        """self.refs 순서: 카메라로 한 번이라도 확인된 콘인지."""
+        return np.array([bool(c[5]) for c in self.refs], bool)
 
     def sides(self):
         """self.refs 순서의 고정된 줄: +1 왼쪽, -1 오른쪽, 0 아직 모름."""
@@ -230,7 +236,7 @@ class ConeMap:
 
 
 def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, sides=None,
-                 return_idx=False, merge_split=True, single_merge_dy=0.25):
+                 return_idx=False, merge_split=True, single_merge_dy=0.25, min_row_sep=0.0, row_tol=0.12):
     """콘을 왼쪽 줄과 오른쪽 줄로 연결.
 
     sides: 콘마다 이미 고정된 줄 (+1 왼쪽, -1 오른쪽, 0 모름). 줄 잇기는 예전처럼 거리·꺾임으로 하되
@@ -311,9 +317,66 @@ def build_chains(cones, link_max=0.7, max_turn_deg=75.0, start_behind=0.3, sides
             if ok and cones[cb[0], 0] > tip[0]:
                 chains[a_] = ca + cb
                 chains[b_] = []
+    if min_row_sep > 0:
+        chains = _fix_rows(cones, chains, min_row_sep, row_tol, link_max)
     if return_idx:
         return cones[chains[0]], cones[chains[1]], chains[0], chains[1]
     return cones[chains[0]], cones[chains[1]]
+
+
+def _row_offset(pts, p, ext):
+    """콘 줄(가까운 → 먼 순) 꺾은선에서 점 p 의 옆 거리 (+ 왼쪽) 와 끼워 넣을 위치.
+    양 끝 선분은 ext 만큼 연장해서 본다. 어느 선분 옆에도 없으면 (None, None)."""
+    best, ins = None, None
+    last = len(pts) - 2
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]
+        d = b - a
+        ln = float(np.hypot(*d))
+        if ln < 1e-6:
+            continue
+        u = d / ln
+        v = p - a
+        along = float(v @ u)
+        lo = -ext if i == 0 else -0.05
+        hi = ln + (ext if i == last else 0.05)
+        if not lo <= along <= hi:
+            continue
+        off = float(u[0] * v[1] - u[1] * v[0])
+        if best is None or abs(off) < abs(best):
+            best = off
+            ins = 0 if (i == 0 and along < 0) else (i + 2 if (i == last and along > ln) else i + 1)
+    return best, ins
+
+
+def _fix_rows(cones, chains, min_row_sep, row_tol, ext):
+    """반대 줄 콘이 기준 줄(차에서 가까운 쪽부터 시작한 줄) 위에 있으면 기준 줄로 옮기고,
+    기준 줄에서 통로 쪽으로 min_row_sep 보다 가깝거나 반대편에 있으면 버린다.
+    12-10 bag 132325 103.2 초: 오른쪽으로 휘는 왼쪽 줄 (0.06,+0.18)→(0.29,+0.14)→(0.45,+0.08)→(0.62,−0.01)→…
+    의 (0.62,−0.01) 이 y<0 이라 오른쪽 줄 첫 콘이 됨 → 나머지도 오른쪽 줄 → 중앙선이 왼쪽 줄 위 → 조향 0 으로 콘 돌진.
+    왼쪽 줄은 3 개 이상이라 merge_split (줄 끝에서 이어지는지만 봄) 으로는 안 합쳐짐."""
+    L, R = list(chains[0]), list(chains[1])
+    if not L or not R:
+        return [L, R]
+    dist = lambda c: float(np.hypot(*cones[c[0]]))
+    cands = sorted(((dist(L), 0), (dist(R), 1)))
+    ref_k = next((k for _, k in cands if len((L, R)[k]) >= 2), None)
+    if ref_k is None:
+        return [L, R]
+    ref, other = (L, R) if ref_k == 0 else (R, L)
+    sgn = -1.0 if ref_k == 0 else 1.0    # 기준이 왼쪽 줄이면 반대 줄은 오른쪽 (− 옆)
+    keep = []
+    for j in other:
+        off, ins = _row_offset(cones[ref], cones[j], ext)
+        if off is None:
+            keep.append(j)
+        elif abs(off) < row_tol:
+            ref.insert(ins, j)
+        elif sgn * off < min_row_sep:
+            continue
+        else:
+            keep.append(j)
+    return [ref, keep] if ref_k == 0 else [keep, ref]
 
 
 def _chain_normals(chain):
@@ -324,19 +387,30 @@ def _chain_normals(chain):
     return d / np.maximum(1e-6, np.linalg.norm(d, axis=1, keepdims=True))
 
 
-def center_path(left, right, half_gap=0.25):
-    """왼쪽/오른쪽 콘 줄에서 중앙 경로 생성."""
+def _offset_row(chain, sgn, half_gap):
+    t = _chain_normals(chain)
+    nrm = np.column_stack([-t[:, 1], t[:, 0]])
+    return chain + sgn * half_gap * nrm
+
+
+def center_path(left, right, half_gap=0.25, pair_max=0.0):
+    """왼쪽/오른쪽 콘 줄에서 중앙 경로 생성.
+    pair_max > 0: 반대 줄 가장 가까운 콘이 이보다 멀면 짝짓지 않고 자기 줄에서 half_gap 만큼 안쪽 점을 쓴다.
+    (12-10 bag 132325 104.2 초: 왼쪽 줄 콘 4 개가 1.2 m 앞 오른쪽 콘 하나와 짝지어져 중앙점이 왼쪽 줄 위로)"""
     pts = []
     if len(left) and len(right):
-        for a in left:
-            pts.append(0.5 * (a + right[np.argmin(np.hypot(*(right - a).T))]))
-        for b in right:
-            pts.append(0.5 * (b + left[np.argmin(np.hypot(*(left - b).T))]))
+        lo, ro = _offset_row(left, -1.0, half_gap), _offset_row(right, 1.0, half_gap)
+        for k, a in enumerate(left):
+            d = np.hypot(*(right - a).T)
+            i = int(np.argmin(d))
+            pts.append(lo[k] if pair_max > 0 and d[i] > pair_max else 0.5 * (a + right[i]))
+        for k, b in enumerate(right):
+            d = np.hypot(*(left - b).T)
+            i = int(np.argmin(d))
+            pts.append(ro[k] if pair_max > 0 and d[i] > pair_max else 0.5 * (b + left[i]))
     elif len(left) or len(right):
         chain, sgn = (left, -1.0) if len(left) else (right, 1.0)
-        t = _chain_normals(chain)
-        nrm = np.column_stack([-t[:, 1], t[:, 0]])
-        pts = list(chain + sgn * half_gap * nrm)
+        pts = list(_offset_row(chain, sgn, half_gap))
     else:
         return None
     pts = np.array(pts)
@@ -387,7 +461,9 @@ class ConeCourse:
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
                  steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
-                 lock_sides=False, entry_left_dist=0.0, body=None, min_target_x=0.0):
+                 lock_sides=False, entry_left_dist=0.0, body=None, min_target_x=0.0,
+                 min_row_sep=0.0, row_tol=0.12, pair_max=0.0, lidar_create=False,
+                 lidar_create_max_x=1.2, seen_max_y=0.0, blind_exit_distance=0.0):
         self.L = wheelbase
         self.body = body   # (x_min, x_max, half_w) 차 몸통. 그 안의 콘은 무시 (drop_body)
         # 시작 뒤 이 거리(m) 안에서 한 줄만 보이면 그 줄을 '왼쪽 줄'로 본다 (0 = 끔).
@@ -397,6 +473,24 @@ class ConeCourse:
         # 경로 목표점이 이보다 가까우면(차 바로 앞) 경로 없음으로 본다. 12-09 bag 235735 89.1~90.2 초: 마지막 콘 옆에서
         # 목표가 (0.07, +0.03) 까지 줄어 조향이 −0.43 → +0.34 로 튐 (우회전해야 할 곳에서 왼쪽)
         self.min_target_x = min_target_x
+        # 줄 정리 (_fix_rows): 반대 줄 콘이 기준 줄에서 min_row_sep 안 (통로 쪽) 이면 같은 줄/잡음. 0 = 끔
+        self.min_row_sep = min_row_sep
+        self.row_tol = row_tol
+        self.pair_max = pair_max     # center_path 짝 최대 거리. 0 = 제한 없음
+        # 주행 중(시작 뒤)엔 카메라와 안 맞은 LiDAR 군집도 새 콘으로 (지도 min_hits 는 그대로).
+        # 12-10 bag 132325 101~104 초: 오른쪽 줄은 카메라 화각 밖이라 LiDAR 로만 보였는데 지도에 안 들어가
+        # 왼쪽 줄 하나로만 경로 → 휘는 왼쪽 줄에 붙어 충돌. 시작 판단은 여전히 카메라 콘만
+        self.lidar_create = lidar_create
+        # LiDAR 새 콘은 이 거리(뒷바퀴 기준 x) 안에서만. 종료 판단(앞에 콘 보임)에는 카메라 확인 콘만 쓴다.
+        # 12-10 bag 134340 104~110 초: 콘 끝난 뒤 앞쪽 물체를 LiDAR 콘으로 계속 등록 → 종료 안 하고 직진, 우커브 놓침
+        self.lidar_create_max_x = lidar_create_max_x
+        # 종료 판단에 세는 콘의 좌우 범위 (0 = 제한 없음). 12-10 bag 134340 105~108.5 초: 통로 밖 왼쪽 0.6 m 콘 하나 때문에
+        # 3.5 초 더 콘 모드로 직진 → 우커브 놓침
+        self.seen_max_y = seen_max_y
+        # 갈 목표점이 없는 상태(콘이 다 차 옆·뒤)가 이 거리(m) 이어지면 종료 → 차선 주행. 시작 뒤 0.5 m 지나서만. 0 = 끔
+        # 12-10 bag 135651 87.1~90.0 초: 마지막 콘 옆에서 옆 콘으로 만든 경로로 +0.45 왼쪽 최대 → 트랙 밖으로, 종료는 3 초 뒤
+        self.blind_exit_distance = blind_exit_distance
+        self.blind_s = None
         self.start_s = -1e9
         self.max_steer_step = max_steer_step   # 한 틱 조향 변화 상한 (rad). 0 = 제한 없음
         self.lock_sides = lock_sides
@@ -478,6 +572,7 @@ class ConeCourse:
                 # → 지금 조향에서 이어서 시작
                 self.steer = 0.0 if steer_cmd is None else max(-self.max_steer, min(self.max_steer, float(steer_cmd)))
                 self.start_s = s
+                self.blind_s = None
                 self.reason = 'start'
             else:
                 self.reason = ('no_arm' if not armed else 'no_camera_cone' if not cam_ok
@@ -490,7 +585,12 @@ class ConeCourse:
 
         # 미확인 군집은 기존 콘 위치 갱신에만 사용
         if len(extra):
-            self.map.add(extra, create=False)
+            near = extra[:, 0] <= self.lidar_create_max_x
+            if self.lidar_create:
+                self.map.add(extra[near], create=True, cam=False)
+                self.map.add(extra[~near], create=False, cam=False)
+            else:
+                self.map.add(extra, create=False, cam=False)
 
         # 지도 콘에는 몸통 필터를 쓰지 않는다 (입력 콘·LiDAR 점은 이미 걸렀음 → 차체 오검출은 지도에 안 들어감).
         # 12-09 bag 235735 86.6~88 초: 차 오른쪽 앞 모서리에 붙은 진짜 콘 (0.33, −0.12) 이 몸통 안이라 빠져
@@ -500,10 +600,14 @@ class ConeCourse:
         from_map = len(known) > 0
         if not from_map and len(cones):
             known, sides = cones, None
+        seen_pts = known[self.map.cam_flags()] if from_map else known
 
         # (12-09) 차 옆에서 지나가는 콘(x ≈ 0)까지 "보인다"로 세면 마지막 쌍 옆에서 직진(blind)으로 0.8 m 더 가다
         # 종료 → 콘 뒤 우커브를 놓침 (bag 200550 92.8~97.5 초). 앞쪽(seen_x 보다 앞) 콘만 센다
-        if len(known) and bool((known[:, 0] > self.seen_x).any()):
+        ahead = seen_pts[:, 0] > self.seen_x if len(seen_pts) else np.zeros(0, bool)
+        if self.seen_max_y > 0 and len(seen_pts):
+            ahead &= np.abs(seen_pts[:, 1]) <= self.seen_max_y
+        if bool(ahead.any()):
             self.last_seen_s = s
         elif s - self.last_seen_s > self.exit_distance:
             self.active = False
@@ -511,7 +615,8 @@ class ConeCourse:
             return None
 
         self.left, self.right, li, ri = build_chains(known, self.link_max, self.max_turn_deg,
-                                                     sides=sides, return_idx=True)
+                                                     sides=sides, return_idx=True,
+                                                     min_row_sep=self.min_row_sep, row_tol=self.row_tol)
         self.reason = 'follow'
         if s - self.start_s < self.entry_left_dist and not len(li) and len(ri):
             # 시작 직후 오른쪽 줄만 잡힘 = 사실은 통로 왼쪽 줄 → 그 줄을 왼쪽으로 고정하고,
@@ -519,7 +624,8 @@ class ConeCourse:
             fix = np.zeros(len(known), int) if sides is None else np.array(sides, int)
             fix[ri] = 1
             self.left, self.right, li, ri = build_chains(known, self.link_max, self.max_turn_deg,
-                                                         sides=fix, return_idx=True)
+                                                         sides=fix, return_idx=True,
+                                                         min_row_sep=self.min_row_sep, row_tol=self.row_tol)
             self.reason = 'entry_left'
         # 표는 두 줄이 다 2개 이상 보일 때만. 한 줄만 보이면 반대 줄 콘을 끌어와 잘못 고정하기 쉬움
         if from_map and self.lock_sides and len(li) >= 2 and len(ri) >= 2:
@@ -527,7 +633,7 @@ class ConeCourse:
             vote[li] = 1
             vote[ri] = -1
             self.map.vote_sides(vote)
-        self.path = center_path(self.left, self.right, self.half_gap)
+        self.path = center_path(self.left, self.right, self.half_gap, self.pair_max)
         delta = None
 
         if self.path is not None:
@@ -541,9 +647,20 @@ class ConeCourse:
         if delta is None:
             # 앞에 갈 점이 없음 (콘이 차 옆·뒤로 지나감, 잠깐 놓침) → 서지 말고 직진 쪽으로 풀며 서행.
             # speed 0 이면 거리가 안 늘어 exit 판정을 못 해서 그 자리에 계속 서 있게 된다.
+            if self.blind_s is None:
+                self.blind_s = s
+            # 0.6 m 보다 앞에 카메라 확인 콘이 남아 있으면(콘 구간 중간에 목표점을 잠깐 잃음) 종료 안 함 (시뮬 잡음 0.06 m 에서 2 m 일찍 종료)
+            far_left = len(seen_pts) and bool((seen_pts[:, 0] > 0.6).any())
+            if (self.blind_exit_distance > 0 and s - self.blind_s >= self.blind_exit_distance
+                    and s - self.start_s > 0.5 and not far_left):
+                self.active = False
+                self.reason = 'blind_exit'
+                self.blind_s = None
+                return None
             delta = 0.0
             speed = min(speed, self.blind_speed)
         else:
+            self.blind_s = None
             # S 가 완만해서 PP 그대로면 과하게 꺾음 → gain 으로 줄이고 max_steer 로 자름
             delta = max(-self.max_steer, min(self.max_steer, delta * self.steer_gain))
 
