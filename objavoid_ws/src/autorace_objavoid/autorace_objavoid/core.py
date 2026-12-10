@@ -131,7 +131,7 @@ class ObstacleMap:
     def reset(self):
         self.x = self.y = self.yaw = 0.0
         self.odo = 0.0
-        self.obs = []   # [앞면 중심 wx, wy, 반폭, hits, last_odo, 처음 관측한 방향]
+        self.obs = []   # [앞면 중심 wx, wy, 반폭, hits, last_odo, 처음 관측한 방향, 마지막 카메라 확인 시각]
 
     def move(self, ds, steer):
         if ds <= 0:
@@ -152,7 +152,7 @@ class ObstacleMap:
         dx, dy = wx - self.x, wy - self.y
         return c * dx + s * dy, -s * dx + c * dy
 
-    def add(self, footprints):
+    def add(self, footprints, now=None):
         for x, y0, y1 in np.asarray(footprints, np.float64).reshape(-1, 3):
             wx, wy = self._to_world(x, 0.5 * (y0 + y1))
             half = min(0.5 * (y1 - y0), 0.18)   # 실측 박스 가로 30 cm → 반폭 0.15 (+여유)
@@ -163,13 +163,15 @@ class ObstacleMap:
                     best, bd = o, d
             if best is None:
                 hits = 0 if self.far_x > 0 and x > self.far_x else 1
-                self.obs.append([wx, wy, half, hits, self.odo, self.yaw])
+                self.obs.append([wx, wy, half, hits, self.odo, self.yaw, now])
             else:
                 best[0] += self.blend * (wx - best[0])
                 best[1] += self.blend * (wy - best[1])
                 best[2] = max(best[2], half)
                 best[3] += 1
                 best[4] = self.odo
+                if len(best) > 6:
+                    best[6] = now
 
     def bounds(self, heading=None):
         """차량을 원점으로 heading 방향 좌표계에서 박스 전체의 xmin,xmax,ymin,ymax."""
@@ -340,6 +342,7 @@ class ObjAvoid:
         self.fork_distance = fork_distance
         self.fork_side = 0
         self.fork_until = -1e9
+        self.fork_override = False
         self.last_s = None
         self.reason = ''             # 이번 step 판단 이유 (진단)
         self.info = {}
@@ -356,6 +359,9 @@ class ObjAvoid:
         """side +1 A(왼쪽) / -1 B(오른쪽)."""
         self.fork_side = 1 if side > 0 else -1
         self.fork_until = s + self.fork_distance
+        # 장애물 회피로 반대쪽 변경 중이면 표지 방향으로 바꾼다 (12-10 bag 003359: B 표지인데 6번에서 시작한
+        # 왼쪽 변경이 안 끝난 채 갈림길에 들어가 A 로 감)
+        self.fork_override = self.state == self.CHANGING and self.change_side != self.fork_side
 
     # ----- 점유 검사 -----
     def _corridor(self, side):
@@ -702,7 +708,10 @@ class ObjAvoid:
         self._cleared_now = False
         if self.stale_clear_sec <= 0 or self.stopped_since is None or not self.map.obs:
             return
-        if not camera_fresh or cam_obs is None or len(cam_obs) or not lane_ok or lat is None:
+        if not camera_fresh or cam_obs is None or not lane_ok or lat is None:
+            return
+        if len(cam_obs):
+            self._clear_unconfirmed(now)
             return
         since_seen = now - (self.cam_seen_t if self.cam_seen_t is not None else self.stopped_since)
         if now - self.stopped_since < self.stale_clear_sec or since_seen < self.stale_clear_sec:
@@ -712,6 +721,21 @@ class ObjAvoid:
         if len(kept) == len(self.map.obs):
             return
         self.map.obs = kept
+        self.stale_clears += 1
+        self._cleared_now = True
+
+    def _clear_unconfirmed(self, now):
+        """다른 박스는 보이지만, 정지한 채 stale_clear_sec 동안 카메라로 다시 확인되지 않은 기억 박스만 지운다.
+        12-10 bag 003359 51~74 초: 정면에 붙었던 박스 기억이 차가 비킨 뒤에도 앞(x 0.3~0.5)에 남았는데, 옆 박스 2~3 개가
+        계속 보여 '카메라 물체 0' 조건이 안 돼 20 초 넘게 섰다 갔다 함."""
+        if now - self.stopped_since < self.stale_clear_sec:
+            return
+        old = [o for o in self.map.obs
+               if len(o) > 6 and o[6] is not None and now - o[6] >= self.stale_clear_sec and not self._keep_close_front(o)]
+        if not old:
+            return
+        self.map.obs = [o for o in self.map.obs if not any(o is q for q in old)]
+        self.stopped_since = now
         self.stale_clears += 1
         self._cleared_now = True
 
@@ -764,7 +788,7 @@ class ObjAvoid:
             self.reason = 'camera_stale'
             return 0.0, 0
 
-        self.map.add(cam_obs)
+        self.map.add(cam_obs, now)
         obs = self.map.bounds()
         self.info['obs'] = len(obs)
         armed = s < self.armed_until or not self.require_yolo or course_known
@@ -797,6 +821,10 @@ class ObjAvoid:
                         return min(v_lane, self.fork_wait_speed), 0
                     return None, 0
 
+        if getattr(self, 'fork_override', False) and self.state == self.CHANGING and not change:
+            self.fork_override = False
+            if self.change_side != self.fork_side and s < self.fork_until:
+                change = self._request(s, self.fork_side, 'fork_override')
         if self.state == self.CHANGING:
             self._track_heading(s, lat if lane_ok else None, heading if lane_ok else None, steer)
         if self.state == self.CHANGING and not change:

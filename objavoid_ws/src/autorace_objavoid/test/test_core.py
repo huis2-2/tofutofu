@@ -847,3 +847,36 @@ def test_lane_recovery_not_allowed_keeps_lane_zero_stop():
     oa.heading_recovery_min = 0.15
     v, _ = oa.step(0.15, True, True, 0.0, cam_obs=cam(), allow_lane_recovery=False, now=1.2)
     assert v == 0.0 and oa.info.get('lane_zero')
+
+
+def test_unconfirmed_memory_box_cleared_while_other_boxes_visible():
+    """12-10 bag 003359 51~74 초: 옆 박스가 계속 보여도, 정지 중 2 초 넘게 다시 안 보인 기억 박스는 지운다."""
+    oa = ObjAvoid(stale_clear_sec=2.0, stale_keep_x=0.8)
+    for k in range(2):     # bag: 유령 박스 앞면 x 0.30 (범퍼 0.26 바로 앞). 0.36~0.8 의 진짜 코앞 박스는 계속 유지
+        v, _ = oa.step(0.0, True, True, 1.0, cam_obs=cam((0.30, 0.0)), course_known=True,
+                       lat=0.0, heading=0.0, now=0.03 * k)
+    assert v == 0.0 and len(oa.map.obs) == 1
+    side = cam((1.2, 0.55))                      # 옆 차로 박스만 계속 보임
+    t = 0.03
+    while t < 1.9:
+        t += 0.1
+        oa.step(0.0, True, True, 1.0, cam_obs=side, course_known=True, lat=0.0, heading=0.0, now=t)
+        assert any(abs(o[1]) < 0.1 for o in oa.map.obs)        # 2 초 전엔 유지
+    for _ in range(3):
+        t += 0.1
+        oa.step(0.0, True, True, 1.0, cam_obs=side, course_known=True, lat=0.0, heading=0.0, now=t)
+    assert not any(abs(o[1]) < 0.1 for o in oa.map.obs)        # 정면 기억 삭제
+    assert any(abs(o[1]) > 0.4 for o in oa.map.obs)             # 보이는 옆 박스는 남음
+
+
+def test_fork_sign_overrides_opposite_change():
+    """12-10 bag 003359: 왼쪽 변경 중 B(오른쪽) 표지 → 오른쪽 변경으로 바꿈."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.state, oa.change_side, oa.last_change_s = oa.CHANGING, 1, 0.0
+    oa.on_fork(-1, 1.0)
+    _, change = oa.step(1.0, True, True, 0.5, cam_obs=cam(), lat=0.2, heading=0.0, now=5.0)
+    assert change == -1 and oa.reason == 'fork_override'
+    oa.on_fork(-1, 1.1)                          # 같은 방향이면 다시 요청 안 함
+    _, change = oa.step(1.1, True, True, 0.5, cam_obs=cam(), lat=0.1, heading=0.0, now=5.1)
+    assert change == 0
