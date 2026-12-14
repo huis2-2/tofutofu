@@ -464,6 +464,7 @@ class ObjAvoid:
         self.lidar_lane_fix = lidar_lane_fix
         self.lidar_fix_hold = lidar_fix_hold
         self.lidar_obs = np.zeros((0, 3))
+        self.scan_points = None
         self.edge_fix = {1: -math.inf, -1: -math.inf}   # side → 이 s 까지 그쪽 경계는 점선으로 봄
         self.idx_from_lidar = False
         # 같은 쪽이 lidar_fix_frames 번 연속 보일 때만 (차선 경로가 한 프레임 한 차로 튀면 모든 박스가 옆 차로로 보임:
@@ -502,6 +503,7 @@ class ObjAvoid:
         self.merged = 0
         self.recovery_start = None
         self.last_straight_path_t = float('-inf')
+        self.last_change_path_t = float('-inf')
         self.changes = 0
         self.fork_distance = fork_distance
         self.fork_side = 0
@@ -813,6 +815,9 @@ class ObjAvoid:
     def _can_advance_past_side_box(self, s, obs, blocked_gap):
         """옆 차로의 가까운 박스를 지나갈 공간이 있으면 현재 차로에서만 조금 더 전진한다."""
         gap = max(self.blocked_approach_gap, self.stop_gap)
+        short_gap = max(gap - 0.10, self.stop_gap + 0.10)
+        if short_gap < gap and self._lidar_front_clear(short_gap):
+            gap = short_gap
         if self.blocked_approach_speed <= 0 or self.lane_ref is None or blocked_gap <= gap:
             return False
         reach = self.front + gap
@@ -830,6 +835,15 @@ class ObjAvoid:
             if self.cam_gap(obs, side, x0=-self.car_rear, x1=reach_side) is not None:
                 return True
         return False
+
+    def _lidar_front_clear(self, reach=None):
+        if self.scan_points is None or not len(self.scan_points):
+            return False
+        x, y = self.scan_points.T
+        reach = self.blocked_approach_gap if reach is None else reach
+        ahead = (x >= self.front - 0.05) & (x <= self.front + reach)
+        # Cover both straight travel and a short steering correction.
+        return not np.any(ahead & (np.abs(y) <= self.corridor_half + 0.12))
 
     def _center_change(self, s, obs, center):
         if not center or self.lane_idx not in (1, 3) or not self._straight():
@@ -874,6 +888,7 @@ class ObjAvoid:
         self.merged = 0
         self.recovery_start = None
         self.last_straight_path_t = float('-inf')
+        self.last_change_path_t = float('-inf')
         self.lane_hd = None
         self.lat_est = None
         self.changes += 1
@@ -1043,11 +1058,13 @@ class ObjAvoid:
              lat=None, lane_ok=True, steer=0.0, cone_active=False, left_tracked=True,
              right_tracked=True, lane_path=None, center=False, heading=None,
              camera_fresh=True, target_new=True, allow_lane_recovery=False, now=None,
-             change_confirm_sec=0.0, fork_zone=False, fork_frame=None, fork_visible=None, lidar_obs=None):
+             change_confirm_sec=0.0, fork_zone=False, fork_frame=None, fork_visible=None, lidar_obs=None,
+             scan_points=None):
         """lidar_obs: 이번 프레임 카메라 박스 중 LiDAR 로 거리까지 맞춘 것 (M,3), 차로 판단·빠른 결정에 우선 사용."""
         if now is None:
             now = time.monotonic()
         self.lidar_obs = np.zeros((0, 3)) if lidar_obs is None else np.asarray(lidar_obs, np.float64).reshape(-1, 3)
+        self.scan_points = scan_points
         if camera_fresh and cam_obs is not None and len(cam_obs):
             self.cam_seen_t = now
         self._clear_stale_memory(now, camera_fresh, cam_obs, lane_ok, lat)
@@ -1240,6 +1257,8 @@ class ObjAvoid:
             self.reason = 'fork_block_released'
         if self.state == self.CHANGING:
             self._track_heading(s, lat if lane_ok else None, heading if lane_ok else None, steer)
+            if lane_ok and target_new and self.lane_ref is not None and lat is not None and heading is not None:
+                self.last_change_path_t = now
         if self.state == self.CHANGING and not change:
             if now is None:
                 now = time.monotonic()
@@ -1357,6 +1376,9 @@ class ObjAvoid:
 
         # 속도: 경로 유효성 확인
         if not lane_ok:
+            if (self.state == self.CHANGING and allow_lane_recovery and not change
+                    and now - self.last_change_path_t <= 0.35 and self._lidar_front_clear()):
+                return self._recover_lane(s, now, obs, v_lane), change
             self.reason = 'lane_stale'
             return 0.0, change
         if v_lane <= 0.0 and self.state == self.CHANGING and allow_lane_recovery and not change and \

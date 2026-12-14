@@ -321,7 +321,7 @@ class LaneEstimator:
             xm = np.linspace(p.x_min, min(p.x_max, p.x_min + 0.6), 5)
             gap = float(np.mean(_polyval(left.poly, xm) - _polyval(right.poly, xm)))
             if gap < p.width_min_ratio * p.lane_width or gap > p.width_max_ratio * p.lane_width:
-                if left.n_bins >= right.n_bins:
+                if bias > 0 or (bias == 0 and left.n_bins >= right.n_bins):
                     right = Side()
                 else:
                     left = Side()

@@ -558,6 +558,30 @@ def test_fork_lane_recovery_moves_through_short_camera_lane_loss():
     assert oa.reason == 'lane_recovery_limit'
 
 
+def test_short_lane_command_dropout_requires_fresh_clear_scan():
+    oa = _lane_recovery_start()
+    options = dict(cam_obs=cam(), lane_ok=False, allow_lane_recovery=True)
+    assert oa.step(0.10, True, True, 0.0, now=1.10, **options) == (0.0, 0)
+    clear = np.array([[0.60, 0.50]])
+    assert oa.step(0.10, True, True, 0.0, now=1.20, scan_points=clear, **options) == (0.20, 0)
+    blocked = np.array([[0.60, 0.0]])
+    assert oa.step(0.10, True, True, 0.0, now=1.25, scan_points=blocked, **options) == (0.0, 0)
+    assert oa.step(0.10, True, True, 0.0, now=1.40, scan_points=clear, **options) == (0.0, 0)
+
+
+def test_side_box_creep_uses_shorter_gap_only_with_clear_scan():
+    def speed(scan):
+        oa = _known_lane(1)
+        oa.map.min_hits = 1
+        boxes = cam((oa.front + 0.45, 0.0), (0.39, -0.52))
+        return oa.step(0.0, False, True, 0.45, cam_obs=boxes, course_known=True,
+                       center=True, lat=0.0, lane_path=STRAIGHT, scan_points=scan)
+
+    assert speed(None) == (0.0, 0)
+    assert speed(np.array([[0.60, 0.0]])) == (0.0, 0)
+    assert speed(np.array([[0.39, -0.52]])) == (0.20, 0)
+
+
 def test_fork_lane_recovery_stops_for_camera_box_or_missing_camera():
     oa = _lane_recovery_start()
     assert oa.step(0.1, True, True, 0.30, cam_obs=cam((0.65, 0.0)), allow_lane_recovery=True,

@@ -441,7 +441,8 @@ class ObjAvoidNode(Node):
             change_confirm_sec=self.change_confirm_sec if self.stage in self.center_stages else 0.0,
             fork_zone=self.stage in self.fork_commit_stages,
             fork_frame=self.fork_frame if camera_fresh and path_fresh else None,
-            fork_visible=self.fork_corridor_visible, lidar_obs=lidar_obs)
+            fork_visible=self.fork_corridor_visible, lidar_obs=lidar_obs,
+            scan_points=self.lidar_pts if self.use_lidar and now - self.lidar_t < self.lidar_timeout else None)
         if self.core.info.get('reset_lane'):
             self.change_t = now
             self.lat_t = float('-inf')   # 변경 전 차로의 횡오차는 유지하지 않음

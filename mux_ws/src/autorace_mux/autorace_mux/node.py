@@ -60,7 +60,7 @@ class MuxNode(Node):
             self.get_logger().info(f'속도 상한 {cap:.2f} m/s' if self.cap_on else '속도 상한 해제')
         source, speed, steer = self.arb.select(now, self.disabled)
         if not self.enabled:
-            source, speed = 'disabled', 0.0
+            source, speed, steer = 'disabled', 0.0, 0.0
         if source != self.active:
             self.get_logger().info(f'active: {self.active} → {source}')
             self.active = source
