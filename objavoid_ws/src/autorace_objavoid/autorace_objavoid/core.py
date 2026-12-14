@@ -1274,7 +1274,12 @@ class ObjAvoid:
                 change = self._replan_toward_center(s, obs, blocked_gap, lat)
 
         if center and self.state == self.ACTIVE and now < self.change_review_until:
-            return self._review_speed(v_lane, lane_ok, lat, blocked_gap, danger, 'change_review'), 0
+            review_speed = self._review_speed(v_lane, lane_ok, lat, blocked_gap, danger, 'change_review')
+            if review_speed > 0 or not lane_ok or v_lane <= 0 or lat is None or self.lane_ref is None:
+                return review_speed, 0
+            # If an obstacle prevents creeping, check adjacent lanes again immediately.
+            self.change_review_until = -math.inf
+            finished_change = False
 
         cooldown_done = s - self.last_change_s > self.change_cooldown
         if self.state != self.ACTIVE:
@@ -1324,9 +1329,9 @@ class ObjAvoid:
                     if side != self.clear_side:
                         self.clear_side, self.clear_side_since = side, now
                     if now - self.clear_side_since < change_confirm_sec:
-                        self.reason = 'change_confirm'
                         self.info['confirming_change'] = True
-                        return 0.0, 0
+                        return self._review_speed(v_lane, lane_ok, lat, blocked_gap, danger,
+                                                  'change_confirm'), 0
                 change = self._request(s, side, ('change left' if side > 0 else 'change right') +
                                        (' x2' if abs(side) == 2 else '') +
                                        (' best_effort' if 'best_effort' in self.info else ''))
