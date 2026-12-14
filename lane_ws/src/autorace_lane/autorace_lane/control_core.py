@@ -213,6 +213,18 @@ def curve_ahead(path, p: ControlParams, kmax=None):
     return k
 
 
+def fork_near_path(path):
+    """Return at most the first 32 cm of a path when it starts near the car."""
+    if len(path) < 3 or path[0, 0] > 0.85:
+        return None
+    distance = np.r_[0.0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
+    if distance[-1] < 0.22:
+        return None
+    end = min(0.32, distance[-1])
+    endpoint = [np.interp(end, distance, axis) for axis in path.T]
+    return np.vstack((path[distance < end], endpoint))
+
+
 def curvature_floor(want, path, p: ControlParams, single=False, heading=None, only_line=0):
     """pure pursuit 조향(want)이 경로 곡률이 요구하는 조향보다 작으면 그만큼으로 키운다.
     single: 한쪽 선만 보임 → '이미 안쪽' 판정 기준을 curv_ff_inside_single 로.
@@ -339,6 +351,8 @@ class LaneController:
         self.ff_mem, self.ff_t = 0.0, None   # curv_ff_hold: 최근 가장 센 ff 와 그 시각
         self.inner_t = None          # inner_slow: 마지막으로 우커브 입구(T_INNER)를 본 시각
         self.fork_a_guard = False
+        self.fork_near_direction = 0
+        self.fork_near_frames = 0
 
     def _trust(self, lat, heading):
         """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
@@ -379,7 +393,8 @@ class LaneController:
             self.p = base
 
     def _step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
-              hint=None, odo=None, single=False, only_line=0, bias=0, inner=False, fork_a=False, fork_b=False):
+              hint=None, odo=None, single=False, only_line=0, bias=0, inner=False, fork_a=False, fork_b=False,
+              fork_exit=False):
         """lat: 횡오차 (m, /lane/target).
         hint: 지도 보조 (map_node /map/hint 를 dict 로, 없으면 None → 예전과 완전히 같음)
               {'speed_cap': m/s, 'lost_steer': rad, 'lost_speed': m/s (0 = 끔), 'lost_dist': m}
@@ -390,6 +405,15 @@ class LaneController:
         steer_prev = self.steer
         mapped_right = hint is not None and hint.get('lost_steer', 0.0) < -p.map_corner_min
         path_valid = valid and path is not None and len(path) >= 2
+        near = fork_near_path(path) if fork_exit and path_valid else None
+        near_k = path_curvature_ahead(near, p)
+        direction = int(math.copysign(1, near_k)) if abs(near_k) >= p.curv_ff_min and near_k else 0
+        if direction and direction == self.fork_near_direction:
+            self.fork_near_frames += 1
+        else:
+            self.fork_near_frames = int(bool(direction))
+        self.fork_near_direction = direction
+        fork_turn = direction if self.fork_near_frames >= 3 else 0
         if not fork_a or p.fork_a_right_limit <= 0 or mapped_right:
             self.fork_a_guard = False
         elif path_valid:
@@ -488,11 +512,17 @@ class LaneController:
                 kc = curve_ahead(path, p)
                 if want * kc < 0 and (p.curv_block_max <= 0 or abs(want) < p.curv_block_max):
                     want = 0.0
-            # B 출구는 왼쪽 굽이 뒤에 우커브가 온다. 경로 방향과 곡률 또는 지도 코너가 맞을 때만 먼저 꺾는다.
+            # B 출구 보조는 가까운 경로에서 연속으로 우커브를 확인한 뒤에만 사용한다.
             if (fork_b and p.fork_b_turn_gain > 0 and heading < -p.fork_b_turn_dead
-                    and (kc_now < 0.0 or (mapped_right and only_line > 0))):
+                    and fork_turn < 0):
                 turn = min(0.30, p.fork_b_turn_gain * (-heading - p.fork_b_turn_dead))
                 want = min(want, -turn)
+            if near is not None and (not fork_turn or want * fork_turn < 0.0):
+                # Follow the near tangent until the turn reaches the car.
+                tangent = near[-1] - near[0]
+                tangent_path = np.vstack((near[0], near[0] + 4.0 * tangent))
+                want, target, ld = pure_pursuit(tangent_path, measured_speed, p)
+                want = float(np.clip(want, -0.12, 0.12))
             if self.fork_a_guard:
                 want = max(want, -p.fork_a_right_limit)
             lo, hi = steer_limits(p)

@@ -63,6 +63,7 @@ class ControllerNode(Node):
         self.stage = -1
         self.stage_start_distance = 0.0
         self.fork_side = 0
+        self.fork_passed = False
         self.trusted = None
         self.map_hint_timeout = float(self.declare_parameter('map_hint_timeout', 0.5).value)
         self.map_hint = None
@@ -91,6 +92,7 @@ class ControllerNode(Node):
         self.create_subscription(Bool, '/yolo/no_speed_limit', self.on_boost, 10)
         self.create_subscription(Int8, '/course/stage', self.on_stage, 10)
         self.create_subscription(Int8, '/fork/side', self.on_fork_side, 10)
+        self.create_subscription(Bool, '/cone/fork_passed', lambda m: setattr(self, 'fork_passed', m.data), 10)
         self.create_subscription(Float32MultiArray, '/map/hint', self.on_map_hint, 10)
         self.create_timer(0.05, self.watchdog)
 
@@ -171,7 +173,8 @@ class ControllerNode(Node):
                                         head_floor=self.stage in self.head_floor_stages,
                                         creep=self.stage in self.lost_creep_stages,
                                         fork_a=self.stage == 7 and self.fork_side == 1,
-                                        fork_b=self.stage == 7 and self.fork_side == -1)
+                                        fork_b=self.stage == 7 and self.fork_side == -1,
+                                        fork_exit=self.stage == 7 and self.fork_passed and self.fork_side != 0)
         if (6 <= self.stage < 11 and valid and v > 0.0 and abs(steer) < 0.10
                 and info.get('trusted', True) and self.pre_parking_cruise_offset > 0):
             v += self.pre_parking_cruise_offset

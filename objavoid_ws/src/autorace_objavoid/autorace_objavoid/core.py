@@ -156,19 +156,19 @@ def fork_sign_turn(side, sign_x):
     return side * float(np.clip(1.2 * (0.30 - sign_offset), 0.0, 0.32))
 
 
-def fork_sign_steer(side, sign_x, scan, wheelbase, front, rear, half_width):
+def fork_sign_steer(side, sign_x, scan, wheelbase, front, rear, half_width, horizon=0.30):
     """Slow approach on the selected side of a visible sign, with a clear swept path."""
     if side not in (-1, 1) or sign_x is None:
         return None
     steer = fork_sign_turn(side, sign_x)
-    return steer if sweep_clear(steer, scan, wheelbase, front, rear, half_width) else None
+    return steer if sweep_clear(steer, scan, wheelbase, front, rear, half_width, horizon) else None
 
 
-def sweep_clear(steer, scan, wheelbase, front, rear, half_width):
+def sweep_clear(steer, scan, wheelbase, front, rear, half_width, horizon=0.30):
     if scan is None or not len(scan):
         return False
     curvature = math.tan(steer) / wheelbase
-    distance = np.linspace(0.0, 0.30, 8)
+    distance = np.linspace(0.0, horizon, 8)
     yaw = curvature * distance
     dx = distance * np.sinc(yaw / np.pi)
     dy = 0.5 * curvature * distance**2 * np.sinc(yaw / (2.0 * np.pi))**2
@@ -394,10 +394,12 @@ class ObjAvoid:
                  two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
                  wait_lane_idx=False, fork_wait_speed=0.0, prior_fix_frames=0,
                  change_block_sec=0.0, fork_block_sec=0.0, change_review_sec=0.0,
-                 side_occupancy_hold_sec=0.0, best_effort_margin=0.0, wall_x2_gap=0.0, wall_tol=0.3, lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3):
+                 side_occupancy_hold_sec=0.0, best_effort_margin=0.0, wall_x2_gap=0.0, wall_tol=0.3,
+                 lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3, merge_trigger_gap=0.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
+        self.merge_trigger_gap = merge_trigger_gap
         self.side_extra = side_extra
         self.corridor_half = corridor_half
         self.change_cooldown = change_cooldown
@@ -533,6 +535,7 @@ class ObjAvoid:
         self.last_change_s = -1e9
         self.last_seen_s = -1e9
         self.change_side = 0
+        self.change_origin_idx = None
         self.change_target_idx = None
         self.change_entry_clear = False
         self.change_replanned = False
@@ -663,16 +666,17 @@ class ObjAvoid:
             return 2
         return None
 
-    def _update_lane_idx(self, s):
+    def _update_lane_idx(self, s, prior_observation=None):
         """경계 조합이 center_confirm 거리 동안 유지될 때 차로 번호를 확정한다."""
         if self.state == self.CHANGING or s - self.last_change_s < self.change_cooldown:
             return
         # 사전값(entry_lane_idx)뿐인데 그와 모순되는 점선이 보이면 (1차로인데 왼쪽 점선 = 최소 2차로) 고친다.
         # 12-10 bag 134340 41.9 초 · bag 132325 41.0 초: 사전값 1차로, 왼쪽 경계 점선 (실제 2차로) → 왼쪽을 off_track 로 빼고
         # 경계 모르는 오른쪽으로 0.66 m 앞 박스를 가로질러 변경 → 차선 놓치고 6 초 정지 / 박스 앞 갇힘
-        if not self.idx_observed and self.lane_idx in (1, 3) and self.prior_fix_frames > 0:
-            l, r = self.left.get(s), self.right.get(s)
-            hit = (self.lane_idx == 1 and l == DASHED) or (self.lane_idx == 3 and r == DASHED)
+        if (prior_observation is not None and not self.idx_observed
+                and self.lane_idx in (1, 3) and self.prior_fix_frames > 0):
+            left_dashed, right_dashed = prior_observation
+            hit = (self.lane_idx == 1 and left_dashed) or (self.lane_idx == 3 and right_dashed)
             self.prior_fix_n = self.prior_fix_n + 1 if hit else 0
             if self.prior_fix_n >= self.prior_fix_frames:
                 self.info['idx_prior_fix'] = f'{self.lane_idx}->2'
@@ -923,6 +927,7 @@ class ObjAvoid:
     def _request(self, s, side, reason):
         origin = self._observed_lane_idx(s) or self.lane_idx
         target = origin - side if origin is not None else None
+        self.change_origin_idx = origin
         self.change_target_idx = target if target in (1, 2, 3) else None
         self.change_entry_clear = False
         self.state = self.CHANGING
@@ -1215,6 +1220,7 @@ class ObjAvoid:
         if not allowed or cone_active:
             self.lane_idx = self.idx_cand = None
             self.idx_observed = self.requested = False
+            self.prior_fix_n = 0
             self.idx_from_lidar = False
             self.edge_fix = {1: -math.inf, -1: -math.inf}
             self.was_allowed = False
@@ -1252,9 +1258,19 @@ class ObjAvoid:
                 self.cam_gap(obs, side) is not None for side in (-1, 1)):
             self.last_seen_s = s
 
-        self._update_lane_idx(s)
+        prior_observation = (left_tracked and left, right_tracked and right) if target_new else None
+        self._update_lane_idx(s, prior_observation)
         self._lidar_lane_fix(s)
         self.info['lane_idx'] = self.lane_idx
+        if (center and self.state != self.CHANGING and self.merge_trigger_gap > 0
+                and blocked_gap is not None and blocked_gap > self.merge_trigger_gap and not danger
+                and lane_ok and v_lane > 0):
+            lidar_gap = self.cam_gap(self.lidar_obs, 0, x0=self.front - 0.05,
+                                     near_min=self.front - 0.05)
+            if lidar_gap is None or lidar_gap > self.merge_trigger_gap:
+                self.reason = 'distant_box_approach'
+                self.info['creep'] = True
+                return min(v_lane, self.avoid_speed), 0
         change = 0
         finished_change = False
         if self.state == self.IDLE:
@@ -1337,7 +1353,7 @@ class ObjAvoid:
                 self.merged = 0
             elif target_new:
                 self.merged += 1
-            if self.merged >= 3 or self.settled >= self.settle_frames:
+            if self.merged >= 3 or (self.settled >= self.settle_frames and (not center or self.change_entry_clear)):
                 self.state = self.ACTIVE
                 if self.change_target_idx is not None:
                     self.lane_idx = self.change_target_idx
@@ -1465,7 +1481,10 @@ class ObjAvoid:
                         self.change_block_t = None
                         self.state = self.ACTIVE
                         idx = self._observed_lane_idx(s)
-                        self.lane_idx = idx or self.change_target_idx or self.lane_idx
+                        if center and not self._inside_target_lane(s, lat, heading):
+                            self.lane_idx = self.change_origin_idx
+                        else:
+                            self.lane_idx = idx or self.change_target_idx or self.lane_idx
                         self.info['lane_idx'] = self.lane_idx
                         self.reason = 'change_blocked'
                 return 0.0, change

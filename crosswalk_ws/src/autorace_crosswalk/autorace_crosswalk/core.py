@@ -136,7 +136,7 @@ class CrosswalkMission:
             stopped = math.isfinite(v_meas) and abs(v_meas) < self.stop_speed
             # 가까운 선은 감속 목표 갱신의 min_measure보다 작아도 도착 확인에 쓴다.
             # 타이머 재호출로 같은 영상 한 장을 여러 관측으로 세지 않는다.
-            if not stopped or not 0.0 <= crosswalk_dist <= self.arrival_distance:
+            if self.target_locked or not stopped or not 0.0 <= crosswalk_dist <= self.arrival_distance:
                 self.arrival_count = 0
             elif observation_new:
                 self.arrival_count += 1

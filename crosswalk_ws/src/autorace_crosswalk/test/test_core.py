@@ -107,3 +107,15 @@ def test_close_target_does_not_move_forward_with_stuck_camera_distance():
     assert mission.step(2.1, target + 0.012, 0.0, 0.16, 0.4) == 0.0
     assert mission.state == mission.HOLD
     assert mission.step(5.31, target + 0.012, 0.0, 0.16, 0.4) is None
+
+
+def test_camera_arrival_does_not_shorten_locked_forward_offset():
+    stop = StopAtLine(stop_before=-0.04, tolerance=0.005)
+    mission = CrosswalkMission(stop, target_lock_distance=0.15, arrival_distance=0.015)
+    mission.step(0.0, 0.0, 0.4, 0.50, 0.4)
+    for tick in range(1, 5):
+        assert mission.step(tick * 0.1, 0.50, 0.0, 0.01, 0.4) > 0.0
+    assert mission.state == mission.APPROACH
+    assert stop.target_s == 0.54
+    assert mission.step(1.0, 0.54, 0.0, 0.01, 0.4) == 0.0
+    assert mission.state == mission.HOLD

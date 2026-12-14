@@ -3,7 +3,7 @@ crosswalk_node:
     # 교수님 규칙 5번: 4번 서행 구간 → 횡단보도 정지선 5 cm 이내 완전 정지 → 3초 정지 후 출발
     trigger_dist: 1.0     # 앞바퀴→정지선 이 거리 안에서 미션 시작
     min_trigger: 0.15     # 이보다 가까운 선(이미 밟고 있는 선)으로는 시작 안 함
-    stop_before: -0.03    # 첫 횡단보도 영상 기준 추정 오차를 보정해 정지 목표를 3 cm 전진
+    stop_before: -0.06    # 첫 횡단보도 영상 기준 정지 목표를 이전보다 1 cm 전진
     target_lock_distance: 0.15  # 목표까지 15 cm 이내는 엔코더 거리로만 마무리
     use_stop_line: true   # 횡단보도 앞 정지선(horizontal_line) 기준
     stopline_gap: 0.07    # 정지선 앞 가장자리 → 줄무늬 앞 가장자리 = 정지선 폭 30 + 간격 40 mm (도면). 정지선 거리는 이 값 ±6 cm 안일 때만 사용

@@ -647,18 +647,34 @@ def test_straight_lookahead_softens_offset_correction():
 
 
 def test_fork_b_turn_starts_earlier_only_with_right_turn_evidence():
+    import numpy as np
+
     from autorace_lane.control_core import ControlParams, LaneController
 
-    path = _straight(0.05)
     hint = {'speed_cap': 99.0, 'lost_steer': -0.39}
-    params = ControlParams(fork_b_turn_gain=1.1)
-    _, _, early = LaneController(params).step(
-        0.0, 0.03, True, path, -0.43, 0.25, hint=hint, only_line=1, fork_b=True, free_lr=True)
-    assert early['want'] <= -0.30
-    for heading, is_b, map_hint in [(-0.43, False, hint), (0.43, True, hint), (-0.43, True, None)]:
-        _, _, usual = LaneController(params).step(
-            0.0, 0.03, True, path, heading, 0.25, hint=map_hint, only_line=1, fork_b=is_b, free_lr=True)
-        assert usual['want'] > 0.0
+    params = ControlParams(fork_b_turn_gain=1.1, curv_ff=0.0, curv_ff_outer=0.0)
+    ctrl = LaneController(params)
+    opts = dict(hint=hint, only_line=1, fork_b=True, free_lr=True, fork_exit=True)
+    _, _, straight = ctrl.step(0.0, 0.03, True, _straight(0.05), -0.43, 0.25, **opts)
+    assert straight['want'] > 0.0
+    x = np.linspace(0.25, 1.20, 24)
+    path = np.column_stack((x, 0.05 - 0.5 * (x - 0.25)**2))
+    for frame in range(1, 4):
+        _, _, info = ctrl.step(frame * 0.03, 0.03, True, path, -0.43, 0.25, **opts)
+        assert (info['want'] <= -0.30) == (frame == 3)
+
+
+def test_fork_a_exit_ignores_a_turn_only_in_the_far_path():
+    import numpy as np
+
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    x = np.linspace(0.25, 1.20, 24)
+    path = np.column_stack((x, 3.0 * np.maximum(x - 0.65, 0.0)**2))
+    ctrl = LaneController(ControlParams(lookahead_base=0.9))
+    _, _, info = ctrl.step(0.0, 0.03, True, path, 0.0, 0.25,
+                          fork_a=True, fork_exit=True, free_lr=True)
+    assert abs(info['want']) < 1e-6
 
 
 def test_fork_a_single_left_line_needs_confirmation_for_sharp_right_turn():

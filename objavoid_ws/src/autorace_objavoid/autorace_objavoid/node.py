@@ -60,6 +60,7 @@ class ObjAvoidNode(Node):
         self.core = ObjAvoid(
             lane_width=float(d('lane_width', 0.50).value), front=float(d('front', 0.26).value),
             check_dist=float(d('check_dist', 1.3).value),
+            merge_trigger_gap=float(d('merge_trigger_gap', 0.0).value),
             corridor_half=float(d('corridor_half', 0.17).value),
             change_cooldown=float(d('change_cooldown', 0.6).value),
             exit_distance=float(d('exit_distance', 0.8).value),
@@ -488,6 +489,13 @@ class ObjAvoidNode(Node):
             if path_missing or (turn != 0.0 and (turn - lane_steer) * side > 0.0):
                 steer = fork_sign_steer(side, self.fork_sign_x, self.lidar_pts, self.core.map.L,
                                         self.core.front, self.core.car_rear, self.core.corridor_half)
+                sign_speed = 0.18
+                if steer is None:
+                    # Keep the immediate collision check while advancing in shorter steps.
+                    steer = fork_sign_steer(side, self.fork_sign_x, self.lidar_pts, self.core.map.L,
+                                            self.core.front, self.core.car_rear, self.core.corridor_half,
+                                            horizon=0.12)
+                    sign_speed = 0.12
                 active = True
                 if steer is None:
                     v = 0.0
@@ -495,7 +503,7 @@ class ObjAvoidNode(Node):
                 else:
                     if self.fork_sign_start is None:
                         self.fork_sign_start = self.s
-                    v, recovering = min(v_lane, 0.18) if v_lane > 0.0 else 0.18, True
+                    v, recovering = min(v_lane, sign_speed) if v_lane > 0.0 else sign_speed, True
                     self.core.reason = 'fork_sign_follow'
                     self.core.info['recover_steer'] = steer
         fixed_speed = self.stage in self.stages and self.stage in self.fixed_speed_stages

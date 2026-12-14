@@ -465,7 +465,8 @@ class ConeCourse:
                  min_row_sep=0.0, row_tol=0.12, pair_max=0.0, lidar_create=False,
                  lidar_create_max_x=1.2, seen_max_y=0.0, lidar_create_max_y=0.0, blind_exit_distance=0.0,
                  collision_horizon=0.0, cone_clearance=0.06, require_entry_target=False,
-                 collision_stop_horizon=0.0, collision_crawl_speed=0.10, max_steer_left=None):
+                 collision_stop_horizon=0.0, collision_crawl_speed=0.10, max_steer_left=None,
+                 entry_speed=0.0, entry_speed_distance=0.0):
         self.L = wheelbase
         self.body = body   # (x_min, x_max, half_w) 차 몸통. 그 안의 콘은 무시 (drop_body)
         self.collision_horizon = collision_horizon
@@ -522,6 +523,8 @@ class ConeCourse:
         self.exit_distance = exit_distance
         self.seen_x = seen_x
         self.speed = speed
+        self.entry_speed = entry_speed
+        self.entry_speed_distance = entry_speed_distance
         self.max_steer = max_steer
         self.max_steer_left = max_steer if max_steer_left is None else max_steer_left
         self.steer_filter = steer_filter
@@ -699,6 +702,8 @@ class ConeCourse:
                     delta = None
 
         speed = self.speed
+        if self.entry_speed > 0 and s - self.start_s < self.entry_speed_distance:
+            speed = min(speed, self.entry_speed)
         valid_target = delta is not None
         if not valid_target:
             if self.require_entry_target and not self.entry_target_acquired:
@@ -724,7 +729,9 @@ class ConeCourse:
             speed = min(speed, self.blind_speed)
         else:
             if self.require_entry_target and not self.entry_target_acquired and steer_cmd is not None:
-                self.steer = float(np.clip(steer_cmd, -self.max_steer, self.max_steer_left))
+                # Do not keep turning out of the cone corridor at handoff.
+                self.steer = (float(np.clip(steer_cmd, -self.max_steer, self.max_steer_left))
+                              if steer_cmd * delta >= 0.0 else 0.0)
             self.entry_target_acquired = True
             self.blind_s = None
             # S 가 완만해서 PP 그대로면 과하게 꺾음 → gain 으로 줄이고 max_steer 로 자름

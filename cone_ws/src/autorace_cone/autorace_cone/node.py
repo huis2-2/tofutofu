@@ -78,6 +78,8 @@ class ConeNode(Node):
             roi_y=float(d('roi_y', 1.2).value), lookahead=float(d('lookahead', 0.5).value),
             half_gap=float(d('half_gap', 0.25).value), min_cones=int(d('min_cones', 1).value),
             exit_distance=float(d('exit_distance', 0.6).value), seen_x=float(d('seen_x', -0.05).value), speed=float(d('speed', 0.5).value),
+            entry_speed=float(d('entry_speed', 0.0).value),
+            entry_speed_distance=float(d('entry_speed_distance', 0.0).value),
             max_steer=float(d('max_steer', 0.349).value),
             max_steer_left=float(d('max_steer_left', 0.349).value),
             steer_filter=float(d('steer_filter', 0.5).value),
@@ -139,6 +141,7 @@ class ConeNode(Node):
         # 0.5 m/s 로 와서 B 길 입구 첫 콘(오른쪽 35°, 0.82 m)을 최대 조향으로도 못 돌아 충돌. 0 = 끔
         self.approach_speed = float(self.declare_parameter('approach_speed', 0.0).value)
         self.cap_pub = self.create_publisher(Float32, '/mux/speed_cap', 10)
+        self.fork_passed_pub = self.create_publisher(Bool, '/cone/fork_passed', 10)
         self.cone_done = False      # 콘 주행을 한 번 마치면 다시 상한 걸지 않음
         # 콘 구간 동안 판단 진단 (JSON): 왼/오 줄, 경로, 목표점, 조향, 입력 콘 (로스백 분석용)
         self.debug_pub = self.create_publisher(String, '/cone/debug', 10)
@@ -235,9 +238,11 @@ class ConeNode(Node):
         # 시작: 카메라 콘 필수 (기둥 같은 작은 LiDAR 물체로 시작하지 않게).
         # 코스 8번이면 YOLO cone 이벤트 없이도, 6·7번이면 YOLO cone 확인이 있어야
         known = self.stage in self.known_stages
+        fork_ok = self.fork_ok()
+        self.fork_passed_pub.publish(Bool(data=self.fork_passed))
         out = self.core.step(self.s, cones, self.steer_cmd, allowed, course_known=known,
                              cam_count=n_cam if n_cam is not None else 0, lidar_only=extra,
-                             fork_ok=self.fork_ok())
+                             fork_ok=fork_ok)
         active = out is not None
         just_ended = self.was_active and not active
         if just_ended:
@@ -245,7 +250,7 @@ class ConeNode(Node):
         if allowed and self.core.entry_blocked:
             self.cap_pub.publish(Float32(data=0.0))
         elif self.approach_speed > 0 and allowed and not self.cone_done and (
-                self.core.active or (self.s < self.core.armed_until and self.fork_ok())):
+                self.core.active or (self.s < self.core.armed_until and fork_ok)):
             self.cap_pub.publish(Float32(data=self.approach_speed))
         if active != self.was_active:
             self.get_logger().info(

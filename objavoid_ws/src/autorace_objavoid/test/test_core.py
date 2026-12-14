@@ -17,6 +17,15 @@ def test_fork_sign_steering_passes_on_selected_side_only_with_clear_sweep():
     assert fork_sign_steer(-1, 0.50, None, *geometry) is None
 
 
+def test_sign_approach_creeps_only_if_the_immediate_sweep_is_clear():
+    geometry = (0.26, 0.26, 0.08, 0.17)
+    distant = np.array([[0.50, 0.0]])
+    nearby = np.array([[0.30, 0.0]])
+    assert fork_sign_steer(-1, 0.16, distant, *geometry) is None
+    assert fork_sign_steer(-1, 0.16, distant, *geometry, horizon=0.12) == 0.0
+    assert fork_sign_steer(-1, 0.16, nearby, *geometry, horizon=0.12) is None
+
+
 def obs(x, y, half=0.12):
     """카메라 바닥 자국 [x, y_right, y_left]."""
     return [x, y - half, y + half]
@@ -992,6 +1001,18 @@ def test_prior_lane_idx_fixed_by_dashed_left():
         assert (oa.reason == 'change left') == want_left, (frames, oa.reason, oa.info.get('rejected'))
 
 
+def test_prior_lane_idx_does_not_count_repeated_timer_ticks():
+    oa = ObjAvoid(entry_lane_idx=1, prior_fix_frames=3)
+    options = dict(left=True, right=False, right_tracked=False, center=True, course_known=True)
+    run(oa, 0.0, cam(), **options)
+    for tick in range(1, 10):
+        run(oa, 0.0, cam(), now=tick * 0.03, target_new=False, **options)
+    assert oa.lane_idx == 1
+    run(oa, 0.0, cam(), **options)
+    run(oa, 0.0, cam(), **options)
+    assert oa.lane_idx == 2
+
+
 def test_change_steer_full_lock_until_yaw_or_lat():
     # 오른쪽 변경 시작: 목표가 오른쪽 0.6 m, 아직 안 틀어짐 → 오른쪽 최대
     assert change_steer(-1, -0.6, 0.0, -0.2, 0.349, 0.447) == (-0.447, True)
@@ -1062,6 +1083,20 @@ def test_change_blocked_target_lane_replans():
         assert v == 0.0 and oa.state == oa.CHANGING and oa.reason == 'obstacle_close'
     v, change = oa.step(0.1, True, True, 1.0, cam_obs=close, course_known=True, lat=0.3, heading=0.0, now=1.3)
     assert v == 0.0 and oa.state == oa.ACTIVE and oa.reason == 'change_blocked'
+
+
+def test_blocked_merge_does_not_claim_target_lane_without_alignment():
+    oa = _known_lane(2)
+    oa.change_block_sec = 0.35
+    oa.map.min_hits = 1
+    oa._request(0.0, -1, 'change right')
+    close = cam((oa.front + 0.05, 0.0))
+    for now in (0.1, 0.5):
+        v, _ = oa.step(0.05, True, False, 0.5, cam_obs=close, course_known=True,
+                       center=True, lat=-0.45, heading=0.0, now=now)
+        assert v == 0.0
+    assert oa.reason == 'change_blocked'
+    assert oa.lane_idx == 2
 
 
 def test_fork_side_blocks_opposite_avoidance_for_a_while():
@@ -1208,6 +1243,19 @@ def test_occupied_right_edge_is_not_selected_from_middle_on_close_approach():
                         course_known=True, lane_path=STRAIGHT, lat=0.0)
     assert (v, change) == (oa.blocked_approach_speed, 0)
     assert oa.info['rejected'][-1] == 'lane_blocked 1.08'
+
+
+def test_distant_box_is_retained_without_starting_new_merge():
+    oa = _known_lane(2)
+    oa.map.min_hits = 1
+    oa.merge_trigger_gap = 1.10
+    options = dict(center=True, course_known=True, lat=0.0, lane_path=STRAIGHT)
+    far = cam((oa.front + 1.23, 0.0))
+    assert oa.step(0.0, True, True, 0.6, cam_obs=far, lidar_obs=far, **options)[1] == 0
+    assert oa.reason == 'distant_box_approach'
+    assert len(oa.map.obs) == 1
+    close = cam((oa.front + 0.99, 0.0))
+    assert oa.step(0.24, True, True, 0.6, cam_obs=close, lidar_obs=close, **options)[1] != 0
 
 
 def test_middle_can_merge_right_when_lidar_confirms_room_before_next_box():

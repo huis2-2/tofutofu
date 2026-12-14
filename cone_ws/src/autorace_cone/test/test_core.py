@@ -480,6 +480,16 @@ def test_cone_waits_for_ahead_target_before_taking_steering(monkeypatch):
     assert course.entry_target_acquired and speed > 0.0 and steer < 0.0
 
 
+def test_cone_handoff_drops_steering_toward_wrong_row(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.24, np.array([0.55, -0.17])))
+    course = core.ConeCourse(require_entry_target=True, max_steer_step=0.03)
+    rows = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    speed, steer = course.step(0.0, rows, steer_cmd=0.349, course_known=True)
+    assert speed > 0.0 and steer < 0.0
+
+
 def test_far_cone_conflict_crawls_but_near_conflict_stops(monkeypatch):
     import autorace_cone.core as core
 
