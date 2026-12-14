@@ -440,7 +440,7 @@ class ObjAvoid:
                  lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3, merge_trigger_gap=0.0,
                  lidar_box_range=0.0, change_target_gap=0.0, fork_finish_change=False, merge_extra=0.0,
                  lidar_veto_gap=0.0, lidar_clear_range=0.0, lidar_x=0.35,
-                 lidar_escape_speed=0.0):
+                 lidar_escape_speed=0.0, lidar_escape_side_gap=0.0, fork_detour=False):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -569,6 +569,12 @@ class ObjAvoid:
         # 범퍼 앞 이 거리 안 기억 박스는 LiDAR 점이 없으면 지움. 0 = 끔
         self.lidar_clear_range = lidar_clear_range
         self.lidar_escape_speed = lidar_escape_speed
+        # 카메라 '앞막힘'이 이 값(m) 이하 = 박스 앞면이 범퍼 옆 → 정면이 아니라 모서리. LiDAR 탈출 기어가기 허용. 0 = 끔
+        # (12-14 bag 195243 57.4~65 초: 왼쪽 박스 모서리가 앞막힘 0.02 ↔ 없음 깜빡여 탈출이 한 틱씩만 → 7 초 정지)
+        self.lidar_escape_side_gap = lidar_escape_side_gap
+        # 갈림길 표지 쪽이 박스로 못 갈 때만 반대쪽 회피 허용 (fork_block_sec 만큼 기다린 뒤). False = 예전처럼 표지 쪽만
+        # (12-14 bag 195243 67.6 초~: B(오른쪽) 표지, 오른쪽 박스 occupied, 왼쪽 비었는데 fork_direction 으로 막혀 끝까지 정지)
+        self.fork_detour = fork_detour
         self.lidar_x = lidar_x
         self.scan_points = None
         self.edge_fix = {1: -math.inf, -1: -math.inf}   # side → 이 s 까지 그쪽 경계는 점선으로 봄
@@ -842,10 +848,12 @@ class ObjAvoid:
             clearance = max(minimum_clearance, min(clearance, blocked_gap + self.side_box_margin))
         review_middle = center and self.change_review_sec > 0 and self.lane_idx == 2
         margin = self.side_box_margin if not center or (review_middle and blocked_gap > self.creep_decide_gap) else 0.0
-        for side in (1, -1):
+        for side in ((fork_direction, -fork_direction) if fork_direction else (1, -1)):
             if fork_direction and side != fork_direction:
-                rejected[side] = 'fork_direction'
-                continue
+                if not self.fork_detour or fork_direction in candidates:
+                    rejected[side] = 'fork_direction'
+                    continue
+                self.info['fork_detour'] = rejected.get(fork_direction)
             reason = self._reject(side, s, obs, clearance, use_known_edge=True, relax=relax, respect_solid=center)
             required_gap = max(clearance, blocked_gap + margin) if self.side_box_margin > 0 else clearance
             # Only relax the right-edge restriction with a measured next box
@@ -1531,8 +1539,11 @@ class ObjAvoid:
                     if g is not None]
             if gaps and min(gaps) < self.change_target_gap:
                 # 넘어간 차로 앞도 막힘 → 정렬 기다리지 않고 바로 다시 판단 (12-14 bag 175846 51~59 초: 박스로 9 초 기어감)
-                if self.change_target_idx is not None:
-                    self.lane_idx = self.change_target_idx
+                # 차로 번호는 변경 뒤 새로 본 경계 조합을 먼저 믿는다 (12-14 bag 195243 66.7 초: 출발 차로 번호가 틀려
+                # 목표 1차로로 넣었는데 경계 L/R 모두 점선 = 2차로 → 비어 있는 왼쪽을 off_track 으로 빼고 정지)
+                observed = self._observed_lane_idx(s)
+                if observed is not None or self.change_target_idx is not None:
+                    self.lane_idx = observed or self.change_target_idx
                 self.state = self.ACTIVE
                 self.last_seen_s = s
                 self.info['change_target_blocked'] = round(min(gaps), 2)
@@ -1733,8 +1744,10 @@ class ObjAvoid:
                 return min(v_lane, self.avoid_speed, cap), change
             return min(v_lane, self.avoid_speed), change
         if danger:
-            if blocked_gap is None:
-                if (center and not change and self.lane_ref is not None and self._straight()
+            side_corner = (blocked_gap is not None and self.lidar_escape_side_gap > 0
+                           and blocked_gap <= self.lidar_escape_side_gap)
+            if blocked_gap is None or side_corner:
+                if (blocked_gap is None and center and not change and self.lane_ref is not None and self._straight()
                         and front_gap >= max(0.10, self.change_front_stop_gap)
                         and self._short_path_clear(lane_steer, self.sweep_boxes)):
                     self.reason = 'pass_side_box_creep'
@@ -1747,7 +1760,8 @@ class ObjAvoid:
                     self.reason = 'lidar_escape_creep'
                     self.info.update(creep=True, merge_steer=escape)
                     return min(v_lane, self.lidar_escape_speed), change
-                self.reason = 'obstacle_close'
+                if blocked_gap is None:
+                    self.reason = 'obstacle_close'
             return 0.0, change
         if blocked_gap is not None:
             if self.state == self.ACTIVE and not change:

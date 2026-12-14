@@ -136,6 +136,8 @@ objavoid_node:
     lidar_veto_gap: 0.6    # (12-14 bag 181303) LiDAR 박스가 이보다 멀면 '못 감' 대신 lane_blocked (best_effort 로 갈 수 있게)
     lidar_clear_range: 0.9 # (12-14 bag 181843) 범퍼 앞 이 거리 안 기억 박스 자리에 LiDAR 점이 없으면(가려짐 제외) 지움. 0 = 끔
     lidar_escape_speed: 0.12  # m/s. 차로 경로는 비었는데 옆 박스 모서리가 정면에 걸려 멈출 때, LiDAR 로 비는 쪽으로 꺾어 기어 빠짐. 0 = 끔 (12-14 bag 182422)
+    lidar_escape_side_gap: 0.05  # m. (12-14 bag 195243 57.4 초) 카메라 앞막힘이 이 값 이하 = 옆 박스 모서리가 범퍼 옆 → 위 LiDAR 탈출 허용. 0 = 끔
+    fork_detour: true      # (12-14 bag 195243 67.6 초) 갈림길 표지 쪽이 박스로 못 갈 때 반대쪽으로라도 회피 (fork_block_sec 기다린 뒤). false = 표지 쪽만
     merge_extra: 0.12      # (12-14 bag 181303) 합류 확인 뒤 이만큼(m) 더 가서 정렬 시작
     fork_finish_change: true  # (12-14 bag 175846) 갈림길 구간 진입 시 남은 회피 변경 완료 → 차선 주행이 커브
     lidar_x: 0.35          # (0.26 → 0.35, 12-14 실측: 뒷바퀴 축에서 앞으로 35 cm. bag 135218 가까운 박스 역산 0.30~0.37 과 맞음) cone.yaml 과 같게

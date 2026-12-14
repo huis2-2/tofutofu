@@ -1615,3 +1615,68 @@ def test_change_steer_taper_releases_lock_near_max_yaw():
     assert -0.447 < mid < -0.1 and not full
     over, full = change_steer(-1, -0.6, 0.6, -0.1, 0.349, 0.447, max_yaw=0.53, taper=0.15)
     assert not full and abs(over) < 0.447      # max_yaw 를 넘으면 최대 조향 대신 정렬 조향
+
+
+# ----- 12-14 bag 195243: 옆 모서리 탈출 · 갈림길 반대쪽 회피 · 변경 뒤 차로 번호 -----
+
+def test_lidar_escape_also_when_camera_box_front_is_at_bumper():
+    """bag 195243 57.4~65 초: 왼쪽 박스 앞면이 범퍼 옆(앞막힘 0.02) → 탈출이 안 돼 7 초 정지."""
+    def run(side_gap):
+        oa = _known_lane(2)
+        oa.map.min_hits = 1
+        oa.lidar_escape_speed = 0.12
+        oa.lidar_escape_side_gap = side_gap
+        box = cam((oa.front + 0.02, 0.17),            # 앞면이 범퍼 줄, 왼쪽으로 치우침 (카메라 앞막힘 0.02)
+                  (oa.front + 0.05, 0.55), (oa.front + 0.6, -0.5))   # 왼쪽·오른쪽 차로도 막힘 → no_path
+        scan = np.array([[oa.front + 0.03, y] for y in np.linspace(0.16, 0.30, 8)] +   # LiDAR: 차 폭 밖 옆 모서리
+                        [[2.5, y] for y in np.linspace(-1.0, 1.0, 20)])
+        path = np.array([[x, 0.0] for x in np.linspace(0.4, 1.2, 10)])
+        v, _ = oa.step(0.0, True, True, 0.45, cam_obs=box, course_known=True, center=True, lat=0.0,
+                       heading=0.0, lane_path=path, scan_points=scan, lane_steer=0.0)
+        return v, oa
+    v, oa = run(0.0)
+    assert v == 0.0 and oa.info['blocked'] is not None and oa.reason != 'lidar_escape_creep'
+    v, oa = run(0.05)
+    assert v == 0.12 and oa.reason == 'lidar_escape_creep' and oa.info['merge_steer'] < 0
+
+
+def test_fork_detour_avoids_to_opposite_side_when_sign_side_is_boxed():
+    """bag 195243 67.6 초~: B(오른쪽) 확정, 앞·오른쪽 박스, 왼쪽 비었는데 fork_direction 으로 끝까지 정지."""
+    def run(detour):
+        oa = ObjAvoid(prefer=1, fork_block_sec=1.0, fork_detour=detour)
+        oa.map.min_hits = 1
+        oa.on_fork(-1, 0.0)
+        boxes = cam((1.25, 0.0), (0.9, -0.5))
+        out = [oa.step(0.0, True, True, 1.0, cam_obs=boxes, course_known=True, fork_zone=True, now=t)
+               for t in (0.05, 0.5, 1.5)]
+        return out, oa
+    out, oa = run(False)
+    assert all(change == 0 for _, change in out) and oa.info['rejected'][1] == 'fork_direction'
+    out, oa = run(True)
+    assert out[0][1] == 0 and out[-1][1] == 1     # fork_block_sec 기다린 뒤 왼쪽
+
+
+def test_fork_detour_keeps_sign_side_when_it_is_free():
+    oa = ObjAvoid(prefer=1, fork_block_sec=1.0, fork_detour=True)
+    oa.map.min_hits = 1
+    oa.on_fork(-1, 0.0)
+    _, change = oa.step(0.0, True, True, 1.0, cam_obs=cam((1.25, 0.0)), course_known=True, fork_zone=True, now=0.05)
+    assert change == -1 and oa.info['rejected'][1] == 'fork_direction'
+
+
+def test_change_target_blocked_uses_observed_lane_idx():
+    """bag 195243 66.7 초: 출발 차로 번호가 틀려(2 로 믿음, 실제 3) 왼쪽 변경을 1차로로 끝냄 → 경계 L/R 점선(2차로)인데
+    왼쪽을 off_track 으로 빼고 정지. 변경 뒤 새로 본 경계 조합을 먼저 믿는다."""
+    oa = _known_lane(2)
+    oa.map.min_hits = 1
+    oa.change_target_gap = 0.9
+    _, change = oa.step(0.0, True, True, 0.45, cam_obs=cam((1.1, 0.0), (0.9, -0.5)), course_known=True,
+                        center=True, now=0.0)
+    assert change == 1 and oa.change_target_idx == 1
+    oa.map.reset()
+    path = np.array([[x, 0.0] for x in np.linspace(0.4, 1.2, 10)])
+    for i, t in enumerate((1.0, 1.1, 1.2, 1.3)):
+        oa.step(0.5 + 0.05 * i, True, True, 0.45, cam_obs=cam((oa.front + 0.7, 0.0)), lat=0.0, heading=0.0,
+                lane_path=path, left_tracked=True, right_tracked=True, course_known=True, center=True, now=t)
+    assert oa.info.get('change_target_blocked') is not None or oa.state == oa.ACTIVE
+    assert oa.lane_idx == 2

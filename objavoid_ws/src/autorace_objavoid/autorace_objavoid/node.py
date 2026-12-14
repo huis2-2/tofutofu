@@ -68,6 +68,8 @@ class ObjAvoidNode(Node):
             lidar_veto_gap=float(d('lidar_veto_gap', 0.0).value),
             lidar_clear_range=float(d('lidar_clear_range', 0.0).value),
             lidar_escape_speed=float(d('lidar_escape_speed', 0.0).value),
+            lidar_escape_side_gap=float(d('lidar_escape_side_gap', 0.0).value),
+            fork_detour=bool(d('fork_detour', False).value),
             lidar_x=float(d('lidar_x', 0.26).value),
             corridor_half=float(d('corridor_half', 0.17).value),
             change_cooldown=float(d('change_cooldown', 0.6).value),
