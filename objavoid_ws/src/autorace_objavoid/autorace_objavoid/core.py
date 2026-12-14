@@ -186,8 +186,16 @@ def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.
     (12-10 bag 141146 40.9~41.6 초: Pure Pursuit 가 최대의 50~70 % 만 써서 0.66 m 앞 박스를 못 비킴).
     lat: 목표 경로 횡오차 (+ 왼쪽), heading: 차로 방향 (+ = 차로가 차 기준 왼쪽 → 차는 오른쪽으로 틀어짐).
     lat/heading 을 모르면 lane_steer. 반환: (조향, 최대 조향을 썼는지)."""
-    if not side or lat is None or heading is None or max_yaw <= 0:
+    def _limit(steer):
+        # 진입(합류) 전에는 변경 반대 방향으로 틀지 않는다 (12-14 bag 142921: 회피 중 반대 조향 → 박스 쪽으로 밀림)
+        if not entry_clear and side and steer * side < 0:
+            return 0.0
+        return steer
+
+    if not side:
         return lane_steer, False
+    if lat is None or heading is None or max_yaw <= 0:
+        return _limit(lane_steer), False
     if align:
         # Maintain the merge angle until the rear clears the entry boundary.
         desired_yaw = (float(np.clip(math.atan2(lat, 0.50), -max_yaw, max_yaw))
@@ -199,7 +207,7 @@ def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.
     yaw = -heading * sgn           # 차가 변경 방향으로 틀어진 각
     if remaining > min_lat and yaw < max_yaw:
         return (max_left if sgn > 0 else -max_right), True
-    return lane_steer, False
+    return _limit(lane_steer), False
 
 
 class ForkVote:
@@ -538,6 +546,8 @@ class ObjAvoid:
         self.change_origin_idx = None
         self.change_target_idx = None
         self.change_entry_clear = False
+        self.merge_frames = 0
+        self.merge_confirm_frames = 3   # 합류 완료: 새 차선 경로에서 연속 이 프레임 수 확인
         self.change_replanned = False
         self.settled = 0
         self.recovery_start = None
@@ -939,6 +949,7 @@ class ObjAvoid:
         self.change_origin_idx = origin
         self.change_target_idx = target if target in (1, 2, 3) else None
         self.change_entry_clear = False
+        self.merge_frames = 0
         self.state = self.CHANGING
         self.reason = reason
         self.change_side = side
@@ -972,13 +983,18 @@ class ObjAvoid:
 
     def _advance_merge_phase(self, lat, heading):
         if not self.change_side or abs(heading) >= math.pi / 4:
+            self.merge_frames = 0
             return
         side = math.copysign(1.0, self.change_side)
         slope = math.tan(heading)
         rear_offset = lat - (self.lat_x_ref + self.car_rear) * slope
-        inside = self.w / 2 - self.corridor_half
+        inside = self.w / 2 - self.corridor_half - 0.03
         if rear_offset * side <= inside:
-            self.change_entry_clear = True
+            self.merge_frames += 1
+            if self.merge_frames >= self.merge_confirm_frames:
+                self.change_entry_clear = True
+        else:
+            self.merge_frames = 0
 
     def _track_heading(self, s, lat, heading, steer):
         """차선 방향 기억: 보이면 갱신, 안 보이면 그 뒤 돈 양을 조향·거리로 적분."""
@@ -1517,7 +1533,8 @@ class ObjAvoid:
             if (self.change_replanned or (center and self.change_review_sec > 0)
                     or (blocked_gap is not None and blocked_gap <= slow_gap)):
                 self.info['creep'] = True
-                return min(v_lane, self.avoid_speed, self.blocked_approach_speed), change
+                cap = min(self.blocked_approach_speed, 0.18) if center else self.blocked_approach_speed
+                return min(v_lane, self.avoid_speed, cap), change
             return min(v_lane, self.avoid_speed), change
         if danger:
             if blocked_gap is None:

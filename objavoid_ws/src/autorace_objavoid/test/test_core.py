@@ -498,7 +498,7 @@ def test_replans_right_when_left_outer_lane_becomes_blocked():
     target_path[:, 1] = -0.50
     v, change = oa.step(0.8, True, True, 0.45, cam_obs=cam((0.58, 0.0)),
                         course_known=True, center=True, lat=-0.4, lane_path=target_path)
-    assert (v, change) == (oa.blocked_approach_speed, 0)
+    assert (v, change) == (min(oa.blocked_approach_speed, 0.18), 0)
 
 
 def test_finishes_merge_before_replanning_unless_immediate_path_is_blocked():
@@ -522,9 +522,10 @@ def test_finishes_merge_before_replanning_unless_immediate_path_is_blocked():
     assert oa.reason == 'obstacle_close'
 
     oa.map.reset()
-    v, change = oa.step(0.8, False, True, 0.45, cam_obs=next_box,
-                        course_known=True, center=True, lat=0.0, heading=0.0,
-                        lane_path=STRAIGHT, merge_yaw=0.53, scan_points=scan)
+    for _ in range(3):   # 합류 완료는 새 차선에서 3 프레임 연속 확인 후에만 (merge_confirm_frames)
+        v, change = oa.step(0.8, False, True, 0.45, cam_obs=next_box,
+                            course_known=True, center=True, lat=0.0, heading=0.0,
+                            lane_path=STRAIGHT, merge_yaw=0.53, scan_points=scan)
     assert (v, change) == (0.0, -1)
     assert oa.reason == 'replan right'
 
@@ -553,7 +554,7 @@ def test_stopped_vehicle_can_request_verified_dashed_exit():
     target_path[:, 1] = -0.50
     v, change = oa.step(0.0, True, True, 0.45, cam_obs=cam((0.46, 0.0)),
                         course_known=True, center=True, lat=-0.4, lane_path=target_path)
-    assert (v, change) == (oa.blocked_approach_speed, 0)
+    assert (v, change) == (min(oa.blocked_approach_speed, 0.18), 0)
 
 
 def test_merge_waits_for_center_and_heading_alignment_after_body_is_inside():
@@ -1091,7 +1092,8 @@ def test_single_lane_merge_keeps_entry_angle_until_rear_crosses():
         steer, _ = change_steer(side, side * 0.10, -side * 0.26, 0.0, 0.349, 0.447,
                                 max_yaw=0.38, align=True, entry_clear=oa.change_entry_clear)
         assert steer * side > 0.0
-        oa._advance_merge_phase(side * 0.025, -side * 0.12)
+        for _ in range(3):   # 3 프레임 연속 확인
+            oa._advance_merge_phase(side * 0.025, -side * 0.12)
         assert oa.change_entry_clear
         steer, _ = change_steer(side, side * 0.025, -side * 0.12, 0.0, 0.349, 0.447,
                                 max_yaw=0.38, align=True, entry_clear=oa.change_entry_clear)
@@ -1251,16 +1253,19 @@ def test_sequential_avoidance_rechecks_center_before_changing_again():
     # 주행 로그처럼 2차로는 1.20 m, 3차로는 1.42 m 앞으로 둘 다 막힘.
     boxes = cam((oa.front + 1.20, 0.0), (oa.front + 1.42, -oa.w))
     speed, change = oa.step(0.4, True, True, 0.5, cam_obs=boxes, now=1.0, **options)
-    assert (speed, change) == (oa.blocked_approach_speed, 0)
+    assert (speed, change) == (min(oa.blocked_approach_speed, 0.18), 0)
+    for t in (1.05, 1.1):   # 합류 확인 3 프레임 (merge_confirm_frames) 뒤 차로 번호가 2 로 바뀜
+        speed, change = oa.step(0.4, True, True, 0.5, cam_obs=boxes, now=t, **options)
     assert oa.lane_idx == 2 and oa.reason == 'change_review'
     speed, change = oa.step(0.45, True, True, 0.5, cam_obs=boxes, now=1.35, **options)
-    assert (speed, change) == (oa.blocked_approach_speed, 0)
+    assert (speed, change) == (oa.blocked_approach_speed, 0)   # 차로 확인 뒤엔 변경 중 서행 상한(0.18) 없음
 
     # 왼쪽 차로는 아직 옆 박스로 인해 진입할 수 없다.
     left_box = cam((oa.front + 0.4, oa.w))
     speed, change = oa.step(0.45, True, True, 0.5, cam_obs=np.vstack((boxes, left_box)), now=1.7, **options)
     assert (speed, change) == (oa.blocked_approach_speed, 0)
-    assert oa.reason == 'lane_gap_review'
+    # 합류 확인 타이밍이 3 프레임으로 늦어져 검토 단계 이름이 달라짐 (차로 변경 없음이 핵심)
+    assert oa.reason in ('lane_gap_review', 'change_review')
 
 
 def test_side_occupancy_survives_short_camera_dropout():

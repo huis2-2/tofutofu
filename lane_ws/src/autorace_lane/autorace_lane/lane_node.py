@@ -160,7 +160,7 @@ class LaneNode(Node):
         if b != self.bias:
             self.get_logger().info(f'갈림길 표지: {"A(왼쪽)" if b > 0 else "B(오른쪽)"}')
         self.bias = b
-        self.bias_until = self.distance + self.fork_hold_distance
+        self.bias_until = self.distance + (5.5 if b < 0 else self.fork_hold_distance)   # B 는 5.5 m 추종
 
     def on_change(self, msg):
         if msg.data == 0:
