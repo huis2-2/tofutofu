@@ -428,7 +428,8 @@ class ObjAvoid:
                  side_occupancy_hold_sec=0.0, best_effort_margin=0.0, wall_x2_gap=0.0, wall_tol=0.3,
                  lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3, merge_trigger_gap=0.0,
                  lidar_box_range=0.0, change_target_gap=0.0, fork_finish_change=False, merge_extra=0.0,
-                 lidar_veto_gap=0.0, lidar_clear_range=0.0, lidar_x=0.35):
+                 lidar_veto_gap=0.0, lidar_clear_range=0.0, lidar_x=0.35,
+                 lidar_escape_speed=0.0):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -550,6 +551,7 @@ class ObjAvoid:
         self.lidar_veto_gap = lidar_veto_gap
         # 범퍼 앞 이 거리 안 기억 박스는 LiDAR 점이 없으면 지움. 0 = 끔
         self.lidar_clear_range = lidar_clear_range
+        self.lidar_escape_speed = lidar_escape_speed
         self.lidar_x = lidar_x
         self.scan_points = None
         self.edge_fix = {1: -math.inf, -1: -math.inf}   # side → 이 s 까지 그쪽 경계는 점선으로 봄
@@ -951,6 +953,36 @@ class ObjAvoid:
         ahead = (x >= self.front - 0.05) & (x <= self.front + reach)
         # Cover both straight travel and a short steering correction.
         return not np.any(ahead & (np.abs(y) <= self.corridor_half + 0.12))
+
+    def _lidar_body_clear(self, reach):
+        """차 폭 직진 통로(앞 범퍼 ~ reach) 에 LiDAR 점이 없으면 True. 스캔이 없으면 True (카메라 판단만)."""
+        if self.scan_points is None or not len(self.scan_points):
+            return True
+        x, y = self.scan_points.T
+        return not np.any((x >= self.front - 0.05) & (x <= self.front + reach) & (np.abs(y) <= self.corridor_half))
+
+    def _lidar_escape_steer(self, obs, lane_steer):
+        """정면 박스가 한쪽으로 치우쳐 있으면 그 반대쪽으로 점점 더 꺾은 조향 중 LiDAR 로 짧게(0.18 m) 비는 첫 조향.
+        LiDAR 가 없거나, 박스가 가운데거나, 다 막히면 None."""
+        if self.lidar_escape_speed <= 0 or self.lane_ref is None or self.scan_points is None \
+                or len(self.scan_points) < 20:
+            return None
+        near = [b for b in self._bounds(obs) if b[0] < self.front + self.stop_gap + 0.10 and b[1] > -self.car_rear
+                and b[2] < self.corridor_half + 0.10 and b[3] > -self.corridor_half - 0.10]
+        if not near:
+            return None
+        cy = 0.5 * (min(b[2] for b in near) + max(b[3] for b in near))
+        if abs(cy) < 0.05:
+            return None
+        away = -1.0 if cy > 0 else 1.0          # 박스가 왼쪽이면 오른쪽(-)으로
+        lim = self.max_right if away < 0 else self.max_left
+        # 박스 반대쪽으로 최소 0.15 rad (차선 조향이 이미 더 꺾으면 그대로) → 0.25 → 최대
+        first = away * max(0.15, min(lim, lane_steer * away))
+        for steer in (first, away * 0.25, away * lim):
+            if sweep_clear(steer, self.scan_points, self.map.L, self.front, self.car_rear,
+                           self.corridor_half + 0.02, horizon=0.18):
+                return float(steer)
+        return None
 
     def _short_path_clear(self, steer, cam_obs):
         if self.scan_points is None or not len(self.scan_points):
@@ -1450,7 +1482,10 @@ class ObjAvoid:
             return None, 0
         if (self.change_target_gap > 0 and self.state == self.CHANGING and not change
                 and not getattr(self, 'fork_override', False) and lane_ok and lat is not None
-                and self.lane_ref is not None and s - self.last_change_s > 0.15):
+                and self.lane_ref is not None and s - self.last_change_s > 0.15
+                and not danger and front_gap is None and self._lidar_body_clear(0.30)):
+            # 피하던 박스가 아직 차 정면(차 폭 직진 통로)에 걸려 있으면 변경을 끊지 않는다
+            # (12-14 bag 182422 51.2 초: 목표 차로 앞 0.87 로 끊었는데 왼쪽 앞 박스가 정면 0.22 → ACTIVE 에서 6 초 정지)
             gaps = [g for g in (blocked_gap, self.cam_gap(self.lidar_raw, 0, x0=self.front - 0.05,
                                                           near_min=self.front - 0.05) if len(self.lidar_raw) else None)
                     if g is not None]
@@ -1665,6 +1700,13 @@ class ObjAvoid:
                     self.reason = 'pass_side_box_creep'
                     self.info['creep'] = True
                     return min(v_lane, self.blocked_approach_speed, 0.12), change
+                escape = self._lidar_escape_steer(obs, lane_steer) if not change else None
+                if escape is not None:
+                    # 내 차로 경로는 비었는데 옆 박스 모서리가 차 정면에 걸림 → LiDAR 로 비는 쪽 조향을 찾아 기어서 빠짐
+                    # (12-14 bag 182422 51.3~57 초: 왼쪽 앞 박스(LiDAR y +0.03~)에 정면 0.25 로 막혀 6 초 정지)
+                    self.reason = 'lidar_escape_creep'
+                    self.info.update(creep=True, merge_steer=escape)
+                    return min(v_lane, self.lidar_escape_speed), change
                 self.reason = 'obstacle_close'
             return 0.0, change
         if blocked_gap is not None:

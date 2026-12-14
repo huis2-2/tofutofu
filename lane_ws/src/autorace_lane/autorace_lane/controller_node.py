@@ -48,6 +48,13 @@ class ControllerNode(Node):
             6: float(self.declare_parameter('second_curve_preview', 0.0).value),
         }
         self.early_curve_ff_scale = float(self.declare_parameter('early_curve_ff_scale', 1.0).value)
+        # 갈림길 뒤 콘 입구 직전 급우커브 (12-14 bag 182422 79~81 초: 곡률 -0.9~-2.0 인데 차가 커브 안쪽(경로 시작 +0.11~0.2)이라
+        # ff 가 꺼지고 PP 가 왼쪽 +0.1 → 2 초 직진해 벽 쪽으로, 콘 입구 놓침). 7 구간 시작 cone_curve_after m 뒤부터만
+        self.cone_curve_preview = float(self.declare_parameter('cone_curve_preview', 0.0).value)
+        self.cone_curve_after = float(self.declare_parameter('cone_curve_after', 2.0).value)
+        self.cone_curve_ff_scale = float(self.declare_parameter('cone_curve_ff_scale', 1.0).value)
+        self.cone_curve_sharp_k = float(self.declare_parameter('cone_curve_sharp_k', 0.0).value)
+        self.cone_curve_inside = float(self.declare_parameter('cone_curve_inside', 0.0).value)
         self.pre_parking_cruise_offset = float(self.declare_parameter('pre_parking_cruise_offset', 0.0).value)
         # head_floor_gain 을 쓰는 코스 구간 (12-08: 3번 자유 속도 끝 우커브). 빈 목록이 안 되게 [-9] = 어디서도 안 씀
         self.head_floor_stages = [int(x) for x in self.declare_parameter('head_floor_stages', [-9]).value]
@@ -162,6 +169,15 @@ class ControllerNode(Node):
         preview = self.curve_previews.get(self.stage, 0.0)
         if self.stage == 6 and self.distance - self.stage_start_distance > 2.5:
             preview = 0.0
+        ff_scale = self.early_curve_ff_scale
+        overrides = None
+        if (self.stage == 7 and self.cone_curve_preview > 0
+                and self.distance - self.stage_start_distance >= self.cone_curve_after):
+            preview, ff_scale, overrides = self.cone_curve_preview, self.cone_curve_ff_scale, {}
+            if self.cone_curve_sharp_k > 0:
+                overrides['curv_ff_sharp_k'] = self.cone_curve_sharp_k
+            if self.cone_curve_inside > 0:
+                overrides['curv_ff_inside_single'] = self.cone_curve_inside
         curve_preview = preview if preview > 0 else None
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
                                         heading, self.speed, boost, lat, hint, self.distance, single,
@@ -169,7 +185,8 @@ class ControllerNode(Node):
                                         free_lr=self.stage in self.free_lr_stages,
                                         curve_preview=curve_preview,
                                         first_curve=self.stage == 3 and curve_preview is not None,
-                                        curve_ff_scale=self.early_curve_ff_scale if curve_preview is not None else 1.0,
+                                        curve_ff_scale=ff_scale if curve_preview is not None else 1.0,
+                                        overrides=overrides,
                                         head_floor=self.stage in self.head_floor_stages,
                                         creep=self.stage in self.lost_creep_stages,
                                         fork_a=self.stage == 7 and self.fork_side == 1,

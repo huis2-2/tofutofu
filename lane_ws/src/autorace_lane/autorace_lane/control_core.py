@@ -368,11 +368,12 @@ class LaneController:
         return self.stable >= p.trust_frames
 
     def step(self, *args, free_lr=False, head_floor=True, creep=True, curve_preview=None,
-             first_curve=False, curve_ff_scale=1.0, **kw):
+             first_curve=False, curve_ff_scale=1.0, overrides=None, **kw):
         """free_lr: 왼쪽 조향이 정상인 미션 구간(갈림길 등)이면 True → 우커브 전용 처리
         (curve_right_only, curv_block_counter) 를 끈다. 12-07 bag 134403: 갈림길 B 경로 왼쪽 굽이에서
         PP 가 왼쪽 +0.2~+0.87 을 원했는데 0 으로 묶여 직진 → 경로 밖으로 0.55 m."""
-        if not free_lr and head_floor and creep and curve_preview is None and not first_curve and curve_ff_scale == 1.0:
+        if (not free_lr and head_floor and creep and curve_preview is None and not first_curve
+                and curve_ff_scale == 1.0 and not overrides):
             return self._step(*args, **kw)
         base = self.p
         ch = {} if head_floor else {'head_floor_gain': 0.0}   # head_floor_stages 밖이면 heading 바닥 조향 끔
@@ -386,6 +387,8 @@ class LaneController:
             ch['lost_creep_dist'] = 0.0                      # lost_creep_stages 밖이면 직진 재탐색 끔
         if free_lr:
             ch.update(curve_right_only=0.0, curv_block_counter=0.0)
+        if overrides:
+            ch.update(overrides)
         self.p = replace(base, **ch)
         try:
             return self._step(*args, **kw)

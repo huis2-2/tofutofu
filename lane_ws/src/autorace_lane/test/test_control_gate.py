@@ -711,3 +711,29 @@ def test_fork_a_single_left_line_needs_confirmation_for_sharp_right_turn():
         _, steer, _ = LaneController(params).step(0.0, 0.03, True, path, -0.5, 0.25,
                                                   single=lines, only_line=int(lines), hint=hint, **opts)
         assert steer < -0.08
+
+
+def test_cone_curve_overrides_turn_earlier_from_inside():
+    """12-14 bag 182422 79~81 초: 콘 입구 직전 급우커브(곡률 -1), 차가 커브 안쪽(경로 시작 +0.12)이라
+    ff 가 거의 꺼져 PP 왼쪽 → 직진. 7 구간 콘 커브 설정(overrides)이면 오른쪽으로 더 꺾는다."""
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    a = np.linspace(0.0, 1.0, 15)
+    path = np.column_stack([0.32 + np.sin(a), 0.12 - (1.0 - np.cos(a))])    # R1 우커브, 시작 왼쪽 12 cm
+
+    def steer(**kw):
+        p = ControlParams(curv_ff=0.3, curv_ff_outer=0.8, curv_ff_x=0.2, curv_ff_min=0.25, curv_ff_inside=0.06,
+                          curv_ff_inside_single=0.20, curv_ff_inside_fade=1.0, curv_ff_span=0.30,
+                          curv_ff_kmax=2.0, curv_ff_sharp_k=1.2, trust_frames=1)
+        c = LaneController(p)
+        out = None
+        for i in range(5):
+            _, out, _ = c.step(0.033 * i, 0.033, True, path, -0.05, 0.25, False, 0.12, None, 0.0, True,
+                               only_line=-1, free_lr=True, head_floor=False, **kw)
+        return out
+
+    base = steer()
+    cone = steer(curve_preview=0.42, curve_ff_scale=2.0,
+                 overrides={'curv_ff_sharp_k': 0.8, 'curv_ff_inside_single': 0.45})
+    assert cone < base - 0.05
+    assert cone < 0.0

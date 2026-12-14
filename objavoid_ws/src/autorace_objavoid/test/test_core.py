@@ -1514,3 +1514,38 @@ def test_lidar_clears_ghost_memory_but_keeps_seen_or_hidden_box():
     oa.scan_points = floor
     oa._lidar_clear_memory()
     assert len(oa.map.obs) == 0 and oa.info['lidar_cleared'] == 1
+
+
+def test_lidar_escape_creeps_away_from_box_on_front_corner():
+    """12-14 bag 182422 51.3~57 초: 차로 경로는 비었는데 왼쪽 앞 박스 모서리가 정면 0.25 → 6 초 정지.
+    LiDAR 로 오른쪽으로 비는 조향을 찾아 기어서 빠진다."""
+    def run(speed):
+        oa = _known_lane(2)
+        oa.map.min_hits = 1
+        oa.lidar_escape_speed = speed
+        box = cam((oa.front + 0.20, 0.17))            # 왼쪽으로 치우친 앞 박스 (차 폭 통로에 걸침)
+        scan = np.array([[oa.front + 0.26, y] for y in np.linspace(0.03, 0.30, 12)] +
+                        [[2.5, y] for y in np.linspace(-1.0, 1.0, 20)])
+        path = np.array([[x, -0.35] for x in np.linspace(0.4, 1.2, 10)])   # 차로는 오른쪽
+        v, _ = oa.step(0.0, True, True, 0.45, cam_obs=box, course_known=True, center=True, lat=-0.35,
+                       heading=0.0, lane_path=path, scan_points=scan, lane_steer=0.0)
+        return v, oa
+    v, oa = run(0.0)
+    assert v == 0.0 and oa.reason == 'obstacle_close'
+    v, oa = run(0.12)
+    assert v == 0.12 and oa.reason == 'lidar_escape_creep'
+    assert oa.info['merge_steer'] < 0
+
+
+def test_change_not_cut_while_avoided_box_still_in_front():
+    """12-14 bag 182422 51.2 초: 목표 차로 앞 박스(0.87) 로 변경을 끊었는데 피하던 박스가 아직 정면 0.22 → 정지."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.change_target_gap = 0.9
+    _, change = oa.step(0.0, False, True, 0.45, cam_obs=cam((1.1, 0.0)), course_known=True, center=True, now=0.0)
+    assert change == -1 and oa.state == oa.CHANGING
+    oa.map.reset()
+    front_box = cam((oa.front + 0.20, 0.10))
+    oa.step(0.3, True, True, 0.45, cam_obs=front_box, lat=-0.25, heading=0.1, course_known=True,
+            center=True, now=1.0)
+    assert oa.state == oa.CHANGING and 'change_target_blocked' not in oa.info
