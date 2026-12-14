@@ -6,9 +6,9 @@
   python3 tools/check_bag.py datasets/session_20261123_142735/rosbag     # drive_record.py 녹화도 가능
 
 판정 (모방학습 = 카메라 이미지 → 조향/속도 라벨)
-  OK      : 바로 학습에 사용
-  CAUTION : 쓸 수는 있지만 문제 있음 (프레임 끊김, 라벨 일부 없음, 조향 다양성 부족 등)
-  BAD     : 학습에 쓰지 말 것 (카메라/라벨 없음, 너무 짧음, 거의 안 움직임)
+  OK      : 주차까지 끝낸 주행 (/parking/state 에 PARKED). 다른 문제가 있어도 OK (보고서 '주의'에 적음)
+  BAD     : 주차를 안 함 (PARKED 없음). 이때는 카메라/라벨 없음, 너무 짧음 등도 같이 적음
+  CAUTION : 지금은 안 씀 (주차까지 했으면 OK). 종료 코드만 남겨 둠
 종료 코드: OK 0 / CAUTION 1 / BAD 2
 """
 
@@ -26,9 +26,10 @@ DISTANCE = '/encoder/distance'
 LANE_TARGET = '/lane/target'
 MUX_SOURCE = '/mux/active_source'
 DRIVE_SOURCE = '/drive/source'
+PARKING_STATE = '/parking/state'
 
 # 값까지 읽을 토픽 (이미지는 시간만 센다 → 빠름)
-VALUE_TOPICS = (STEER_US, THROTTLE_US, SPEED, DISTANCE, LANE_TARGET, MUX_SOURCE, DRIVE_SOURCE)
+VALUE_TOPICS = (STEER_US, THROTTLE_US, SPEED, DISTANCE, LANE_TARGET, MUX_SOURCE, DRIVE_SOURCE, PARKING_STATE)
 
 STEER_CENTER, STEER_LEFT, STEER_RIGHT = 1660, 2000, 1400
 NEUTRAL_US = 1680
@@ -111,8 +112,12 @@ def analyze(times, values, start, end):
     if src:
         rep['sources'] = sorted({v for _, v in src})
 
+    rep['parked'] = any(v == 'PARKED' for _, v in values.get(PARKING_STATE, []))
+
     # ---- 판정 ----
     P, W = rep['problems'], rep['warnings']
+    if not rep['parked']:
+        P.append(f'주차 안 함 ({PARKING_STATE} 에 PARKED 없음)')
     if not cam:
         P.append('카메라 토픽 없음')
     if not steer:
@@ -140,7 +145,11 @@ def analyze(times, values, start, end):
         W.append(f'차선 인식 유효 {rep["lane_valid_pct"]}% (자율주행 기록이면 인식 확인 필요)')
     if steer and thr and all(v == 1500 for _, v in thr):
         W.append('throttle 이 전부 1500 (옛 drive_record 중립값 → 실제 움직임 라벨 아님)')
-    rep['verdict'] = 'BAD' if P else ('CAUTION' if W else 'OK')
+    # 주차까지 했으면 무조건 OK (다른 문제는 주의로 옮겨 보고서에만). 못 했으면 무조건 BAD
+    if rep['parked']:
+        W[:0] = P
+        P.clear()
+    rep['verdict'] = 'BAD' if P else 'OK'
     return rep
 
 
@@ -158,7 +167,7 @@ def to_markdown(name, rep):
             ('speed_max', '최고 속도 (m/s)'), ('steer_std', '조향 표준편차'),
             ('steer_left_pct', '왼쪽 조향 %'), ('steer_right_pct', '오른쪽 조향 %'),
             ('throttle_max_us', '최대 throttle (us)'), ('lane_valid_pct', '차선 인식 유효 %'),
-            ('sources', '제어 주체')]
+            ('sources', '제어 주체'), ('parked', '주차 완료')]
     lines += ['| 항목 | 값 |', '|---|---|']
     for k, label in keys:
         if k in rep:
