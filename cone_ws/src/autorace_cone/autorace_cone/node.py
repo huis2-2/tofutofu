@@ -93,6 +93,8 @@ class ConeNode(Node):
             pair_max=float(d('pair_max', 0.0).value),
             lidar_create=bool(d('lidar_create', False).value),
             lidar_create_max_x=float(d('lidar_create_max_x', 1.2).value),
+            lidar_create_max_y=float(d('lidar_create_max_y', 0.0).value),
+            entry_left_max_y=float(d('entry_left_max_y', 0.0).value),
             seen_max_y=float(d('seen_max_y', 0.0).value),
             blind_exit_distance=float(d('blind_exit_distance', 0.0).value),
             collision_horizon=float(d('collision_horizon', 0.0).value),

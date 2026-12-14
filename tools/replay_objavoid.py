@@ -22,7 +22,7 @@ import yaml
 from autorace_lane.ground import GroundModel
 from autorace_lane.lane_core import (T_HEADING, T_LAT, T_LEFT, T_LEFT_DASHED, T_RIGHT, T_RIGHT_DASHED,
                                      T_VALID)
-from autorace_objavoid.core import ObjAvoid, ObstacleMap, boxes_to_footprints, filter_far
+from autorace_objavoid.core import ObjAvoid, ObstacleMap, boxes_to_footprints, filter_far, lidar_refine, scan_to_points
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
@@ -30,7 +30,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OBJAVOID_YAML = os.path.join(ROOT, 'objavoid_ws/src/autorace_objavoid/config/objavoid.yaml')
 LANE_YAML = os.path.join(ROOT, 'lane_ws/src/autorace_lane/config/lane.yaml')
 TOPICS = ['/yolo/detections', '/lane/target', '/lane/path', '/mission/lane', '/drive/cmd', '/course/stage',
-          '/camera/pitch_trim', '/fork/side', '/yolo/fixed_obstacle']
+          '/camera/pitch_trim', '/fork/side', '/yolo/fixed_obstacle', '/scan']
 OBSTACLE_IDX = 8   # yolo classes.SIGN_NAMES 의 fixed_obstacle
 RATE = 30.0
 
@@ -64,7 +64,10 @@ def make_core(P):
         blocked_approach_gap=p('blocked_approach_gap', 0.50), creep_decide_gap=p('creep_decide_gap', 0.50), prior_fix_frames=p('prior_fix_frames', 0),
         change_clearance=p('change_clearance', 1.0),
         change_review_sec=p('change_review_sec', 0.0),
-        side_occupancy_hold_sec=p('side_occupancy_hold_sec', 0.0),
+        side_occupancy_hold_sec=p('side_occupancy_hold_sec', 0.0), best_effort_margin=p('best_effort_margin', 0.0),
+        change_block_sec=p('change_block_sec', 0.0), fork_block_sec=p('fork_block_sec', 0.0),
+        wall_x2_gap=p('wall_x2_gap', 0.0), wall_tol=p('wall_tol', 0.3),
+        lidar_lane_fix=p('lidar_lane_fix', 0.0), lidar_fix_hold=p('lidar_fix_hold', 1.0), lidar_fix_frames=p('lidar_fix_frames', 3),
         lane_recovery_speed=p('lane_recovery_speed', 0.20),
         lane_recovery_distance=p('lane_recovery_distance', 0.35),
         lane_recovery_timeout=p('lane_recovery_timeout', 2.5), stale_clear_sec=p('stale_clear_sec', 2.0), stale_keep_x=p('stale_keep_x', 0.0),
@@ -88,6 +91,8 @@ class Replay:
         self.steer, self.cmd_v, self.s, self.v_est = 0.0, 0.0, 0.0, 0.0
         self.change_t = -1e9
         self.last_line = None
+        self.scan, self.scan_t = np.zeros((0, 2)), -1e9
+        self.lidar_obs = np.zeros((0, 3))
 
     def on_msg(self, topic, m, now):
         P = self.P
@@ -109,11 +114,31 @@ class Replay:
         elif topic == '/lane/path':
             self.path = np.array([[q.pose.position.x, q.pose.position.y] for q in m.poses]).reshape(-1, 2)
             self.path_t = now
+        elif topic == '/scan':
+            if P.get('use_lidar', False):
+                self.scan = scan_to_points(
+                    np.array(m.ranges), m.angle_min, m.angle_increment, P.get('lidar_x', 0.26),
+                    P.get('lidar_yaw', np.pi), P.get('lidar_flip', False), P.get('lidar_range_min', 0.05),
+                    P.get('lidar_range_max', 3.0),
+                    (P.get('body_x_min', -0.10), P.get('body_x_max', 0.34), P.get('body_half_width', 0.12)))
+                self.scan_t = now
         elif topic == '/yolo/detections':
+            lidar_ok = P.get('use_lidar', False) and now - self.scan_t < P.get('lidar_timeout', 0.25)
+            max_range = P.get('cam_max_range', 2.0)
             fp = boxes_to_footprints(m.data, P.get('obstacle_class', OBSTACLE_IDX), self.g.width, self.g.height,
-                                     self.g, P.get('cam_min_conf', 0.3), P.get('cam_max_range', 2.0),
+                                     self.g, P.get('cam_min_conf', 0.3), max_range * (2.0 if lidar_ok else 1.0),
                                      box_width=P.get('box_width', 0.30),
                                      merge_ratio=P.get('merge_ratio', 0.0))
+            if lidar_ok and len(fp):
+                fp, matched = lidar_refine(fp, self.scan, cam_x=0.33, gap=P.get('lidar_gap', 0.08),
+                                     min_points=P.get('lidar_min_points', 3),
+                                     bearing_margin=P.get('lidar_bearing_margin', 0.04),
+                                     min_ratio=P.get('lidar_min_ratio', 0.35), max_ratio=P.get('lidar_max_ratio', 1.3))
+                keep = np.hypot(fp[:, 0], 0.5 * (fp[:, 1] + fp[:, 2])) < max_range
+                fp, matched = fp[keep], matched[keep]
+                self.lidar_obs = fp[matched]
+            else:
+                self.lidar_obs = np.zeros((0, 3))
             self.cam = filter_far(fp, P.get('cam_near_range', 0.0), P.get('far_max_steer', 0.2), self.steer)
             self.cam_t = now
 
@@ -147,7 +172,7 @@ class Replay:
             camera_fresh=cam_fresh, target_new=t_new, now=now,
             change_confirm_sec=(P.get('change_confirm_sec', 0.0)
                                 if self.stage in P.get('center_stages', [6]) else 0.0),
-            fork_zone=self.stage in P.get('fork_commit_stages', [7]))
+            fork_zone=self.stage in P.get('fork_commit_stages', [7]), lidar_obs=self.lidar_obs if cam_fresh else None)
         i = core.info
         line = (core.state, core.reason, i.get('lane_idx'), i.get('left'), i.get('right'), str(i.get('rejected')))
         if show and (line != self.last_line or change):

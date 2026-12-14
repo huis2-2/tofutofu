@@ -22,11 +22,12 @@ from ackermann_msgs.msg import AckermannDriveStamped
 from nav_msgs.msg import Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8, String
 
-from .core import (ForkVote, ObjAvoid, ObstacleMap, boxes_to_footprints, change_steer, filter_far, seen_cap,
-                   sees_obstacle)
+from .core import (ForkVote, ObjAvoid, ObstacleMap, boxes_to_footprints, change_steer, filter_far, lidar_refine,
+                   scan_to_points, seen_cap, sees_obstacle)
 
 try:
     from autorace_yolo.classes import SIGN_NAMES
@@ -81,6 +82,7 @@ class ObjAvoidNode(Node):
             center_max_bend=float(d('center_max_bend', 0.12).value),
             advance_max_bend=float(d('advance_max_bend', 0.25).value),
             align_bend=float(d('align_bend', 0.0).value),
+            align_max_gap=float(d('align_max_gap', 0.0).value),
             blocked_approach_speed=float(d('blocked_approach_speed', 0.20).value),
             blocked_approach_gap=float(d('blocked_approach_gap', 0.50).value),
             creep_decide_gap=float(d('creep_decide_gap', 0.50).value),
@@ -109,6 +111,10 @@ class ObjAvoidNode(Node):
             fork_block_sec=float(d('fork_block_sec', 0.0).value),
             change_review_sec=float(d('change_review_sec', 0.0).value),
             side_occupancy_hold_sec=float(d('side_occupancy_hold_sec', 0.0).value),
+            best_effort_margin=float(d('best_effort_margin', 0.0).value),
+            wall_x2_gap=float(d('wall_x2_gap', 0.0).value), wall_tol=float(d('wall_tol', 0.3).value),
+            lidar_lane_fix=float(d('lidar_lane_fix', 0.0).value), lidar_fix_hold=float(d('lidar_fix_hold', 1.0).value),
+            lidar_fix_frames=int(d('lidar_fix_frames', 3).value),
             wheelbase=wheelbase,
             obstacle_map=ObstacleMap(wheelbase, assoc_dist=float(d('assoc_dist', 0.2).value),
                                      min_hits=int(d('min_hits', 2).value),
@@ -122,12 +128,21 @@ class ObjAvoidNode(Node):
         self.seen_slow_speed = float(d('seen_slow_speed', 0.0).value)
         self.seen_hold_sec = float(d('seen_hold_sec', 1.5).value)
         self.seen_t = float('-inf')
+        # LiDAR 가 카메라보다 먼저 앞 통로에서 물체를 보면 lidar_slow_sec 동안 lidar_slow_speed 이하 (12-14 bag 142921:
+        # 커브 출구 박스를 카메라는 0.98 m 에서야 봄 → 판단 대기 동안 덜 다가가게). 0 = 끔
+        self.lidar_slow_speed = float(d('lidar_slow_speed', 0.0).value)
+        self.lidar_slow_range = float(d('lidar_slow_range', 1.6).value)
+        self.lidar_slow_half_width = float(d('lidar_slow_half_width', 0.5).value)
+        self.lidar_slow_points = int(d('lidar_slow_points', 4).value)
+        self.lidar_slow_sec = float(d('lidar_slow_sec', 0.5).value)
+        self.lidar_near_t = float('-inf')
         self.fixed_speed_stages = [int(x) for x in d('fixed_speed_stages', [6]).value]
         self.watch_speed = float(d('watch_speed', 0.4).value)   # 회피 전 내 구간 주행 상한 (장애물 찾는 중)
         self.fork_stages = [int(x) for x in d('fork_stages', [5, 6, 7]).value]
         # 갈림길 A/B 확정 (core.ForkVote). 확정 방향은 /fork/side 로 내보내 lane_node bias 도 같은 판단을 씀
         self.fork_vote_obj = ForkVote(float(d('fork_min_h', 20.0).value), int(d('fork_vote_window', 8).value),
-                                      int(d('fork_vote_need', 7).value))
+                                      int(d('fork_vote_need', 7).value),
+                                      int(d('fork_vote_unanimous', 0).value))
         # 표지는 봤는데 아직 확정 전이면 이 속도 상한 (/mux/speed_cap). 가까이서 확정할 시간을 범. 0 = 끔
         self.fork_undecided_speed = float(d('fork_undecided_speed', 0.0).value)
         self.fork_seen_t = float('-inf')
@@ -150,6 +165,23 @@ class ObjAvoidNode(Node):
         self.cam_max_range = float(d('cam_max_range', 2.0).value)
         self.cam_timeout = float(d('cam_timeout', 0.3).value)
         self.obstacle_idx = int(d('obstacle_class', OBSTACLE_IDX).value)
+        # LiDAR 로 카메라 박스 거리 보정 (core.lidar_refine). 카메라는 방향은 정확하지만 거리는 멀수록 틀림.
+        # LiDAR 장착값은 cone.yaml 과 같게 (12-14 부터 바뀐 위치)
+        self.use_lidar = bool(d('use_lidar', False).value)
+        self.lidar_cfg = dict(lidar_x=float(d('lidar_x', 0.26).value), lidar_yaw=float(d('lidar_yaw', 3.14159265).value),
+                              flip=bool(d('lidar_flip', False).value), range_min=float(d('lidar_range_min', 0.05).value),
+                              range_max=float(d('lidar_range_max', 3.0).value),
+                              body=(float(d('body_x_min', -0.10).value), float(d('body_x_max', 0.34).value),
+                                    float(d('body_half_width', 0.12).value)))
+        self.lidar_refine_cfg = dict(gap=float(d('lidar_gap', 0.08).value),
+                                     min_points=int(d('lidar_min_points', 3).value),
+                                     bearing_margin=float(d('lidar_bearing_margin', 0.04).value),
+                                     min_ratio=float(d('lidar_min_ratio', 0.35).value),
+                                     max_ratio=float(d('lidar_max_ratio', 1.3).value))
+        self.lidar_timeout = float(d('lidar_timeout', 0.25).value)
+        self.lidar_pts = np.zeros((0, 2))
+        self.lidar_t = float('-inf')
+        self.lidar_stats = [0, 0]   # 카메라 박스 수, LiDAR 로 거리 맞춘 수 (로그용)
         rate = float(d('rate', 30.0).value)
 
         # 카메라 → 지면 (lane_ws). lane.yaml 의 /** 블록과 같은 이름
@@ -177,8 +209,13 @@ class ObjAvoidNode(Node):
         self.change_t = float('-inf')
         self.lat = None
         self.heading = None
+        # 차선 변경 중 lane 이 한두 프레임씩 놓치면(valid 0) 마지막 횡오차를 이 시간(s) 동안 유지.
+        # (12-14 bag 141201 42.8~46 초: valid 가 0/1 을 번갈아 → 변경 중 v=0 과 0.2 를 0.1 초마다 오가며 거의 못 감) 0 = 끔
+        self.lat_hold_sec = float(self.declare_parameter('lat_hold_sec', 0.0).value)
+        self.lat_t = float('-inf')
         self.awaiting_lane = False
         self.cam_obs = np.zeros((0, 3))
+        self.lidar_obs = np.zeros((0, 3))   # 이번 카메라 프레임 박스 중 LiDAR 로 맞춘 것
         self.cam_t = -1e9
         self.fork_frame = None
         self.cone_active = False
@@ -194,6 +231,8 @@ class ObjAvoidNode(Node):
         self.fork_pub = self.create_publisher(Int8, '/fork/side', 10)
         self.cap_pub = self.create_publisher(Float32, '/mux/speed_cap', 10)
         self.create_subscription(Float32MultiArray, '/yolo/detections', self.on_dets, 10)
+        if self.use_lidar:
+            self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.create_subscription(AckermannDriveStamped, '/mission/lane', self.on_lane, 10)
         self.create_subscription(Bool, '/yolo/fixed_obstacle', self.on_yolo, 10)
         self.create_subscription(Float32MultiArray, '/lane/target', self.on_target, 10)
@@ -258,8 +297,11 @@ class ObjAvoidNode(Node):
             self.right_tracked = valid and t[T_RIGHT] > 0.5
             self.left_dashed = t[T_LEFT_DASHED] > self.dashed_threshold
             self.right_dashed = t[T_RIGHT_DASHED] > self.dashed_threshold
-            self.lat = float(t[T_LAT]) if t[T_VALID] > 0.5 else None
-            self.heading = float(t[T_HEADING]) if self.lat is not None else None
+            now = time.monotonic()
+            if t[T_VALID] > 0.5:
+                self.lat, self.heading, self.lat_t = float(t[T_LAT]), float(t[T_HEADING]), now
+            elif now - self.lat_t > self.lat_hold_sec:
+                self.lat = self.heading = None
 
     def on_path(self, msg):
         self.path = np.array([[p.pose.position.x, p.pose.position.y] for p in msg.poses]).reshape(-1, 2)
@@ -270,16 +312,46 @@ class ObjAvoidNode(Node):
             self.awaiting_lane = False
             self.on_target(msg)
 
+    def on_scan(self, msg):
+        if self.stage >= 0 and self.stage not in self.stages:
+            return
+        self.lidar_pts = scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar_cfg)
+        self.lidar_t = time.monotonic()
+        if self.lidar_slow_speed > 0 and len(self.lidar_pts):
+            x, y = self.lidar_pts[:, 0], self.lidar_pts[:, 1]
+            near = (x > self.lidar_cfg["body"][1]) & (x < self.lidar_slow_range) & (np.abs(y) <= self.lidar_slow_half_width)
+            if int(near.sum()) >= self.lidar_slow_points:
+                self.lidar_near_t = self.lidar_t
+
     def on_dets(self, msg):
         self.fork_vote(msg.data)
         if sees_obstacle(msg.data, self.obstacle_idx, self.cam_conf):
             self.seen_t = time.monotonic()
         if self.ground is None:
             return
+        lidar_ok = self.use_lidar and time.monotonic() - self.lidar_t < self.lidar_timeout
+        # LiDAR 로 보정할 땐 카메라 거리 제한을 늦게 건다 (카메라가 멀게 잡은 박스도 LiDAR 거리로 다시 잼)
         fp = boxes_to_footprints(msg.data, self.obstacle_idx, self.ground.width,
                                  self.ground.height, self.ground, self.cam_conf,
-                                 self.cam_max_range, box_width=self.box_width,
+                                 self.cam_max_range * (2.0 if lidar_ok else 1.0), box_width=self.box_width,
                                  merge_ratio=self.merge_ratio)
+        if lidar_ok and len(fp):
+            cam_d = fp[:, 0].copy()
+            fp, matched = lidar_refine(fp, self.lidar_pts, cam_x=float(self.get_parameter('cam_x').value),
+                                       **self.lidar_refine_cfg)
+            self.lidar_stats[0] += len(fp)
+            self.lidar_stats[1] += int(matched.sum())
+            if matched.any():
+                self.get_logger().info(
+                    f'LiDAR 거리 보정 (누적 {self.lidar_stats[1]}/{self.lidar_stats[0]}): ' + ' '.join(
+                        f'{c:.2f}→{x:.2f}' for c, x, k in zip(cam_d, fp[:, 0], matched) if k),
+                    throttle_duration_sec=1.0)
+            mid = 0.5 * (fp[:, 1] + fp[:, 2])
+            keep = np.hypot(fp[:, 0], mid) < self.cam_max_range
+            fp, matched = fp[keep], matched[keep]
+            self.lidar_obs = fp[matched]
+        else:
+            self.lidar_obs = np.zeros((0, 3))
         self.cam_obs = filter_far(fp, self.cam_near_range, self.far_max_steer, self.steer)
         self.cam_t = time.monotonic()
         self.fork_frame = None
@@ -349,6 +421,7 @@ class ObjAvoidNode(Node):
         else:
             cam = self.cam_obs if camera_fresh else np.zeros((0, 3))
             self.cam_obs = np.zeros((0, 3))   # 같은 관측을 지도에 두 번 넣지 않게
+        lidar_obs = self.lidar_obs if camera_fresh else np.zeros((0, 3))
         allowed = self.stage < 0 or self.stage in self.stages
         target_fresh = now - self.target_t < self.lane_timeout and self.target_t > self.change_t
         target_new = target_fresh and self.target_t != self.last_target_t
@@ -368,14 +441,16 @@ class ObjAvoidNode(Node):
             change_confirm_sec=self.change_confirm_sec if self.stage in self.center_stages else 0.0,
             fork_zone=self.stage in self.fork_commit_stages,
             fork_frame=self.fork_frame if camera_fresh and path_fresh else None,
-            fork_visible=self.fork_corridor_visible)
+            fork_visible=self.fork_corridor_visible, lidar_obs=lidar_obs)
         if self.core.info.get('reset_lane'):
             self.change_t = now
+            self.lat_t = float('-inf')   # 변경 전 차로의 횡오차는 유지하지 않음
             self.awaiting_lane = True
             self.get_logger().info('갈림길 바깥 차로 확인 → 이전 차선 변경 취소, 현재 차선 재획득')
             self.change_pub.publish(Int8(data=0))
         elif change:
             self.change_t = now
+            self.lat_t = float('-inf')   # 변경 전 차로의 횡오차는 유지하지 않음
             self.get_logger().info(f'차선 변경 {"왼쪽" if change > 0 else "오른쪽"} {abs(change)}칸 ({self.core.reason})')
             self.change_pub.publish(Int8(data=change))
         active = v is not None
@@ -392,6 +467,8 @@ class ObjAvoidNode(Node):
             v = min(self.search_speed if self.search_speed > 0.0 else self.slow_speed, v_lane)
         if fixed_speed:
             v = seen_cap(v, now, self.seen_t, self.seen_hold_sec, self.seen_slow_speed)
+            if self.use_lidar:
+                v = seen_cap(v, now, self.lidar_near_t, self.lidar_slow_sec, self.lidar_slow_speed)
         if active != self.was_active:
             self.get_logger().info(f'objavoid {"시작" if active else "종료"} ({self.core.reason}, 구간 {self.stage})')
             self.was_active = active

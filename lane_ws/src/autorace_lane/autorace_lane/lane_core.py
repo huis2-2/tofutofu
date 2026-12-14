@@ -164,6 +164,7 @@ class LaneEstimator:
 
     def __init__(self, params=None):
         self.p = params or LaneParams()
+        self.swap_hold = 0
         self.side_swap_enabled = True  # 노드가 장애물·갈림길·라바콘 구간에서 끈다 (side_swap_skip_stages)
         self.ever_valid = False      # 켠 뒤 한 번이라도 차선을 잡았는지 (start_window_initial). reset() 에서도 유지
         self.prev_left = None
@@ -193,6 +194,7 @@ class LaneEstimator:
                 _shift_poly(self.prev_left, -w))
             self.prev_left = base
             self.prev_right = _shift_poly(base, -w)
+        self.swap_hold = 60          # 차선 변경 뒤 ~2 초는 옛 선이 반대편에 있는 게 정상 → 좌우 바꿈 안 함
         self.prev_lat = None         # 차선 변경은 횡오차가 차선 폭만큼 바뀌는 게 정상 → 급변 검사 건너뜀
 
     def reset(self):
@@ -433,6 +435,9 @@ class LaneEstimator:
     def _fix_side(self, left, right):
         """한쪽 선만 보일 때 그 선이 차의 반대편에 있으면 (오른쪽 선이 차 왼쪽 / 왼쪽 선이 차 오른쪽) 좌우를 바꾼다."""
         m = self.p.side_swap_margin
+        if self.swap_hold > 0:
+            self.swap_hold -= 1
+            return left, right, False
         if m <= 0 or not self.side_swap_enabled or (left.poly is None) == (right.poly is None):
             return left, right, False
         one = right if right.poly is not None else left

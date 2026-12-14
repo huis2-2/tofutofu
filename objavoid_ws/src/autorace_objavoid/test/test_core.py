@@ -1,7 +1,7 @@
 import numpy as np
 
 from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ForkVote, ObjAvoid, ObstacleMap, change_steer,
-                                    filter_far,
+                                    filter_far, lidar_refine,
                                     boxes_to_footprints)
 
 
@@ -852,18 +852,25 @@ def test_lane_recovery_turns_back_toward_lane_when_skewed_and_lane_gave_up():
     assert oa.state == oa.CHANGING
     v, _ = oa.step(0.15, True, True, 0.0, cam_obs=cam(), steer=-0.10, allow_lane_recovery=True, now=1.2)
     assert v > 0.0 and oa.reason == 'lane_recovery'
-    assert oa.info['recover_steer'] > 0.3              # 왼쪽 끝까지
-    # 왼쪽으로 꺾으며 0.3 m 가면 방향 오차가 거의 없어짐 → 조향 풀기
+    # (12-14 bag 142921) 목표 차로가 아직 0.19 m 남음 → 반대쪽(왼쪽)으로 되돌리지 않고 직진
+    assert oa.info['recover_steer'] == 0.0 and oa.info.get('recover_hold')
     s, t = 0.15, 1.2
+    while oa.info['recover_steer'] == 0.0:
+        s += 0.03
+        t += 0.1
+        oa.step(s, True, True, 0.0, cam_obs=cam(), steer=0.0, allow_lane_recovery=True, now=t)
+    assert s < 0.30                                    # 0.12 m 쯤 가면 남은 횡거리 0.15 m 이하
+    assert oa.info['recover_steer'] > 0.3              # 그다음 왼쪽 끝까지
+    # 왼쪽으로 꺾으며 0.3 m 가면 방향 오차가 거의 없어짐 → 조향 풀기
     for _ in range(10):
         s += 0.03
-        t += 0.15
+        t += 0.1
         v, _ = oa.step(s, True, True, 0.0, cam_obs=cam(), steer=oa.info.get('recover_steer', 0.0),
                        allow_lane_recovery=True, now=t)
     assert abs(oa._heading_error()) < 0.1 and v > 0.0
     assert abs(oa.info['recover_steer']) < 0.15
     # 거리 제한 (0.6 m)
-    v, _ = oa.step(0.8, True, True, 0.0, cam_obs=cam(), steer=0.0, allow_lane_recovery=True, now=t + 0.1)
+    v, _ = oa.step(0.9, True, True, 0.0, cam_obs=cam(), steer=0.0, allow_lane_recovery=True, now=t + 0.1)
     assert v == 0.0 and oa.reason == 'lane_recovery_limit'
 
 
@@ -1137,3 +1144,138 @@ def test_occupied_right_edge_is_not_selected_from_middle_on_close_approach():
                         course_known=True, lane_path=STRAIGHT, lat=0.0)
     assert (v, change) == (oa.blocked_approach_speed, 0)
     assert oa.info['rejected'][-1] == 'lane_blocked 1.08'
+
+
+def _face(x, y0, y1, n=15):
+    """LiDAR 가 본 박스 앞면 점들."""
+    return np.column_stack([np.full(n, x), np.linspace(y0, y1, n)])
+
+
+def test_lidar_refine_replaces_far_camera_distance():
+    """12-14 bag 133919: 카메라 2.0 m 박스가 LiDAR 로는 1.3 m."""
+    fp = cam((2.0, 0.0, 0.15))
+    out, ok = lidar_refine(fp, _face(1.3, -0.1, 0.1))
+    assert ok[0] and abs(out[0, 0] - 1.3) < 1e-6
+    assert out[0, 1] <= -0.1 and out[0, 2] >= 0.1 and out[0, 2] - out[0, 1] < 0.3   # 폭도 거리 비율만큼 줄어듦
+
+
+def test_lidar_refine_keeps_camera_when_occluded_or_no_points():
+    fp = cam((1.9, -0.2, 0.15))
+    # 같은 방향 0.4 m 에 가까운 박스가 가림 → 비율 너무 작음 → 카메라 값 그대로
+    out, ok = lidar_refine(fp, _face(0.4, -0.3, 0.1))
+    assert not ok[0] and out[0, 0] == 1.9
+    out, ok = lidar_refine(fp, np.zeros((0, 2)))
+    assert not ok[0] and out[0, 0] == 1.9
+
+
+def test_fork_block_during_change_releases_after_time():
+    """12-14 bag 133919 62.6 초~: 오른쪽 회피 중 A 확정 → 서 있어서 s 가 안 늘어 fork_until 에 못 가고 26 초 정지."""
+    oa = ObjAvoid(fork_block_sec=1.5)
+    oa.state = oa.CHANGING
+    oa.change_side = -1
+    oa.on_fork(1, 0.0)   # 왼쪽(표지 쪽)은 점선이 아니라 지금은 못 감 → 기다림
+    kw = dict(course_known=True, fork_zone=True, cam_obs=cam())
+    v, _ = oa.step(0.0, False, True, 0.5, now=0.0, **kw)
+    assert v == 0.0 and oa.reason == 'fork_block'
+    v, _ = oa.step(0.0, False, True, 0.5, now=1.0, **kw)
+    assert v == 0.0 and oa.reason == 'fork_block'
+    v, _ = oa.step(0.0, False, True, 0.5, now=1.6, **kw)
+    assert v > 0.0 and oa.info.get('fork_block_released')   # 하던 회피를 마저 함
+
+
+def test_best_effort_side_only_for_lane_blocked_far_enough():
+    oa = ObjAvoid(best_effort_margin=0.15)
+    oa.info['rejected'] = {0: 'blocked 0.42', 1: 'solid', -1: 'lane_blocked 0.67'}
+    assert oa._best_effort_side(0.42) == -1 and oa.info['best_effort'] == 0.67
+    oa.info['rejected'] = {0: 'blocked 0.42', 1: 'solid', -1: 'lane_blocked 0.50'}   # 0.15 넘게 멀지 않음
+    assert oa._best_effort_side(0.42) is None
+    oa.info['rejected'] = {0: 'blocked 0.42', 1: 'occupied', -1: 'solid'}             # 바로 옆 박스·실선은 X
+    assert oa._best_effort_side(0.42) is None
+    oa.info['rejected'] = {0: 'blocked 0.42', -1: 'lane_blocked 0.67'}
+    assert oa._best_effort_side(0.42, fork_direction=1) is None                       # 갈림길 반대쪽 X
+
+
+def test_fork_vote_unanimous_few_frames():
+    """12-14 bag 135218: B 가 5 프레임만 (33,24,22,39,44 px) → 4 번째에 확정."""
+    v = ForkVote(20, 8, 7, unanimous=4)
+    assert [v.add(-1, h) for h in (33, 24, 22, 39)] == [0, 0, 0, -1]
+    # 12-10 bag 141146 56.3~58.2 초: B B B A B B A B B B A → 반대 표가 섞이면 확정 안 함
+    v = ForkVote(20, 8, 7, unanimous=4)
+    for s in (-1, -1, -1, 1, -1, -1, 1, -1, -1, -1, 1):
+        assert v.add(s, 22) == 0
+
+
+def test_wall_two_lane_change_skips_occupied_side():
+    """12-14 bag 135218 49.9 초: 1차로, 1·2차로 박스가 나란히 0.76 m, 3차로 빔 → 두 칸 오른쪽."""
+    oa = _known_lane(1)
+    oa.wall_x2_gap = 0.7
+    oa.stuck_sec = 0.0
+    wall = cam((1.02, 0.0), (1.02, -0.52))
+    _, change = run(oa, 0.0, wall, left=False, right=True, course_known=True, center=True, now=0.0,
+                    change_confirm_sec=0.35)
+    assert change == -2 and oa.info.get('wall') is not None
+    # 너무 가까우면 두 칸 못 빠짐 → 안 함
+    oa = _known_lane(1)
+    oa.wall_x2_gap = 0.7
+    _, change = run(oa, 0.0, cam((0.86, 0.0), (0.86, -0.52)), left=False, right=True, course_known=True,
+                    center=True, now=0.0)
+    assert change != -2
+    # 옆 차로 박스가 나란히가 아니면 (훨씬 뒤) 벽 아님
+    oa = _known_lane(1)
+    oa.wall_x2_gap = 0.7
+    _, change = run(oa, 0.0, cam((1.02, 0.0), (1.6, -0.52)), left=False, right=True, course_known=True,
+                    center=True, now=0.0)
+    assert oa.info.get('wall') is None
+
+
+def test_lidar_box_beyond_solid_edge_fixes_lane_index():
+    """12-14 bag 141201: LiDAR 박스가 '실선' 너머 옆 차로 가운데에 3 프레임 연속 → 그 선은 점선, 차로 번호 고침."""
+    oa = _known_lane(1)
+    oa.lidar_lane_fix = 0.15
+    oa.lidar_fix_frames = 3
+    oa.state = oa.ACTIVE
+    box = cam((1.2, 0.52))            # 왼쪽 차로 가운데 (1차로라면 트랙 밖)
+    oa.lidar_obs = box
+    for _ in range(2):
+        oa._lidar_lane_fix(0.0)
+    assert oa.lane_idx == 1           # 2 프레임은 아직
+    oa._lidar_lane_fix(0.0)
+    assert oa.lane_idx == 2 and oa.idx_from_lidar
+    assert oa.edge_fix[1] >= 0.0
+
+
+def test_lane_recovery_never_turns_back_against_fork_change():
+    """12-14 bag 142921 87.6 초: 갈림길 A 좌변경 중 차선을 놓치자 예전 차로 방향으로 우 최대 0.3 초 → 표지판 쪽 직진.
+    갈림길 쪽 변경이면 목표까지 남은 거리와 상관없이 반대쪽으로 되돌리지 않는다."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.heading_recovery_min = 0.15
+    _, change = oa.step(0.0, False, True, 0.45, cam_obs=cam((1.1, 0.0)), course_known=True, center=True, now=0.0)
+    assert change == -1
+    oa.fork_side, oa.fork_until = -1, 10.0
+    oa.map.reset()
+    oa.step(0.1, True, True, 0.30, cam_obs=cam(), lat=-0.02, heading=0.42, steer=-0.10, now=1.0)
+    v, _ = oa.step(0.15, True, True, 0.0, cam_obs=cam(), steer=-0.10, allow_lane_recovery=True, now=1.2)
+    assert v > 0.0 and oa.reason == 'lane_recovery'
+    assert oa.info['recover_steer'] == 0.0
+    # 갈림길이 아니면 남은 거리 0.02 m 라 차선 방향으로 되돌림 (기존 동작)
+    oa.fork_side = 0
+    oa.recovery_start = None
+    oa.step(0.18, True, True, 0.0, cam_obs=cam(), steer=0.0, allow_lane_recovery=True, now=1.3)
+    assert oa.info['recover_steer'] > 0.3
+
+
+def test_align_creep_skipped_when_box_already_close():
+    """12-14 bag 142921 40.2~41.7 초: 커브 출구에서 0.98 m 에 처음 본 박스를 똑바로 설 때까지 1.5 초 기다리다 0.83 m 에서
+    두 칸 변경 → 못 비킴. align_max_gap 안이면 기다리지 않고 바로 판단."""
+    path = np.array([[x, -0.25 * x] for x in np.linspace(0.45, 1.5, 12)])   # 1.2 m 에서 0.30 m 휨
+    box = cam((1.25, -0.31))
+    for gap, want in ((0.0, 'align_creep'), (1.1, None)):
+        oa = ObjAvoid(lane_width=0.62, check_dist=1.6, corridor_half=0.12, align_bend=0.15, align_max_gap=gap,
+                      creep_decide_gap=0.8, blocked_approach_speed=0.2)
+        run(oa, 0.0, box, course_known=True, lane_path=path)
+        assert oa.info['blocked'] is not None
+        if want:
+            assert oa.reason == want
+        else:
+            assert oa.reason != 'align_creep'

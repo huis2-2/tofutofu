@@ -461,9 +461,9 @@ class ConeCourse:
                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
                  steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
-                 lock_sides=False, entry_left_dist=0.0, body=None, min_target_x=0.0,
+                 lock_sides=False, entry_left_dist=0.0, entry_left_max_y=0.0, body=None, min_target_x=0.0,
                  min_row_sep=0.0, row_tol=0.12, pair_max=0.0, lidar_create=False,
-                 lidar_create_max_x=1.2, seen_max_y=0.0, blind_exit_distance=0.0,
+                 lidar_create_max_x=1.2, seen_max_y=0.0, lidar_create_max_y=0.0, blind_exit_distance=0.0,
                  collision_horizon=0.0, cone_clearance=0.06, require_entry_target=False,
                  collision_stop_horizon=0.0, collision_crawl_speed=0.10, max_steer_left=None):
         self.L = wheelbase
@@ -479,6 +479,10 @@ class ConeCourse:
         # 코스: 통로 첫 줄은 왼쪽 줄이 먼저 보이고 오른쪽 줄은 가려지거나 멀다. 그 줄이 차 오른쪽에 있으면
         # 예전엔 오른쪽 줄로 보고 그 왼쪽(통로 바깥)으로 갔다 (12-08 bag 184830 90 초)
         self.entry_left_dist = entry_left_dist
+        # entry_left 는 그 줄의 가장 가까운 콘이 차 오른쪽 이 안(|y| m)일 때만. 더 오른쪽이면 진짜 오른쪽 줄. 0 = 제한 없음
+        # (12-14 bag 141201 86.8 초: 오른쪽 줄 첫 콘 (1.31, -0.50) 을 왼쪽 줄로 보고 바로 오른쪽 최대 조향 → 콘 앞에서 너무 일찍 꺾음.
+        #  맞았던 경우: 132325 -0.09, 135651 -0.38, 135218 -0.39)
+        self.entry_left_max_y = entry_left_max_y
         # 경로 목표점이 이보다 가까우면(차 바로 앞) 경로 없음으로 본다. 12-09 bag 235735 89.1~90.2 초: 마지막 콘 옆에서
         # 목표가 (0.07, +0.03) 까지 줄어 조향이 −0.43 → +0.34 로 튐 (우회전해야 할 곳에서 왼쪽)
         self.min_target_x = min_target_x
@@ -493,6 +497,10 @@ class ConeCourse:
         # LiDAR 새 콘은 이 거리(뒷바퀴 기준 x) 안에서만. 종료 판단(앞에 콘 보임)에는 카메라 확인 콘만 쓴다.
         # 12-10 bag 134340 104~110 초: 콘 끝난 뒤 앞쪽 물체를 LiDAR 콘으로 계속 등록 → 종료 안 하고 직진, 우커브 놓침
         self.lidar_create_max_x = lidar_create_max_x
+        # LiDAR 만으로 새 콘을 만드는 좌우 범위 (|y| m). 0 = 제한 없음.
+        # (12-14 bag 135218 138.1 초: 콘 줄 끝에서 왼쪽 0.67~1.0 m 의 벽 쪽 물체를 콘으로 등록 → 왼쪽 줄이 왼쪽으로 꺾여
+        #  경로가 왼쪽 → 우회전해야 할 곳에서 좌회전)
+        self.lidar_create_max_y = lidar_create_max_y
         # 종료 판단에 세는 콘의 좌우 범위 (0 = 제한 없음). 12-10 bag 134340 105~108.5 초: 통로 밖 왼쪽 0.6 m 콘 하나 때문에
         # 3.5 초 더 콘 모드로 직진 → 우커브 놓침
         self.seen_max_y = seen_max_y
@@ -544,6 +552,12 @@ class ConeCourse:
                 (np.abs(pts[:, 1]) < self.roi_y)
             pts = pts[m]
         return pts
+
+    @staticmethod
+    def _row_near_y(cones, idx):
+        """줄(idx)에서 가장 가까운(x 최소) 콘의 y."""
+        row = np.asarray(cones)[list(idx)]
+        return float(row[np.argmin(row[:, 0]), 1])
 
     def _sweeps_cone(self, steer, cones, horizon=None):
         horizon = self.collision_horizon if horizon is None else horizon
@@ -622,6 +636,8 @@ class ConeCourse:
         # 미확인 군집은 기존 콘 위치 갱신에만 사용
         if len(extra):
             near = extra[:, 0] <= self.lidar_create_max_x
+            if self.lidar_create_max_y > 0:
+                near &= np.abs(extra[:, 1]) <= self.lidar_create_max_y
             if self.lidar_create:
                 self.map.add(extra[near], create=True, cam=False)
                 self.map.add(extra[~near], create=False, cam=False)
@@ -655,7 +671,8 @@ class ConeCourse:
                                                      sides=sides, return_idx=True,
                                                      min_row_sep=self.min_row_sep, row_tol=self.row_tol)
         self.reason = 'follow'
-        if s - self.start_s < self.entry_left_dist and not len(li) and len(ri):
+        if (s - self.start_s < self.entry_left_dist and not len(li) and len(ri)
+                and (self.entry_left_max_y <= 0 or self._row_near_y(known, ri) > -self.entry_left_max_y)):
             # 시작 직후 오른쪽 줄만 잡힘 = 사실은 통로 왼쪽 줄 → 그 줄을 왼쪽으로 고정하고,
             # 그 오른쪽에 있는 나머지 콘으로 오른쪽 줄을 다시 찾는다
             fix = np.zeros(len(known), int) if sides is None else np.array(sides, int)
