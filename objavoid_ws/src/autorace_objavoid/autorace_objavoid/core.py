@@ -88,6 +88,24 @@ def _segments(pts, gap):
     return np.split(pts, np.nonzero(d > gap)[0] + 1)
 
 
+def lidar_boxes(pts, x_min=-0.2, x_max=2.4, half_w=1.3, gap=0.10, min_points=3, max_size=0.55):
+    """LiDAR 점만으로 박스 후보 (M,3) [x 앞면, y_min, y_max]. 카메라 없이도 박스 위치를 안다.
+    벽·트랙 가장자리처럼 긴 덩어리(가로·세로 max_size 넘음)는 뺀다."""
+    pts = np.asarray(pts, np.float64).reshape(-1, 2) if pts is not None else np.zeros((0, 2))
+    if not len(pts):
+        return np.zeros((0, 3))
+    pts = pts[(pts[:, 0] > x_min) & (pts[:, 0] < x_max) & (np.abs(pts[:, 1]) < half_w)]
+    out = []
+    for seg in _segments(pts, gap):
+        if len(seg) < min_points:
+            continue
+        dx, dy = np.ptp(seg[:, 0]), np.ptp(seg[:, 1])
+        if dx > max_size or dy > max_size:
+            continue
+        out.append((seg[:, 0].min(), seg[:, 1].min(), seg[:, 1].max()))
+    return np.asarray(out, np.float64).reshape(-1, 3)
+
+
 def lidar_refine(footprints, pts, cam_x=0.33, gap=0.08, min_points=3, bearing_margin=0.04,
                  min_ratio=0.35, max_ratio=1.3):
     """카메라 바닥 자국 (M,3) [x, y_right, y_left] 의 거리를 LiDAR 로 다시 잰다. 반환: (고친 자국, 맞춘 여부 (M,) bool).
@@ -180,7 +198,7 @@ def sweep_clear(steer, scan, wheelbase, front, rear, half_width, horizon=0.30):
 
 
 def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.15, max_yaw=0.6,
-                 align=False, entry_clear=True):
+                 align=False, entry_clear=True, settle_gain=1.3, settle_look=0.50, settle_min=0.08):
     """차선 변경 중 조향: 목표 차로가 아직 min_lat 넘게 남았고 차가 그쪽으로 max_yaw 보다 덜 틀어졌으면
     그 방향 최대 조향, 아니면 차선 추종 조향(lane_steer) 그대로. 회피는 빨리 옆으로 빠질수록 유리
     (12-10 bag 141146 40.9~41.6 초: Pure Pursuit 가 최대의 50~70 % 만 써서 0.66 m 앞 박스를 못 비킴).
@@ -198,15 +216,20 @@ def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.
         return _limit(lane_steer), False
     if align:
         # Maintain the merge angle until the rear clears the entry boundary.
-        desired_yaw = (float(np.clip(math.atan2(lat, 0.50), -max_yaw, max_yaw))
+        desired_yaw = (float(np.clip(math.atan2(lat, 0.40), -max_yaw, max_yaw))
                        if entry_clear else math.copysign(max_yaw, side))
-        steer = float(np.clip(1.55 * (desired_yaw + heading), -max_right, max_left))
+        steer = float(np.clip(max(1.55, settle_gain) * (desired_yaw + heading), -max_right, max_left))
         return steer, steer == (max_left if side > 0 else -max_right)
     sgn = 1.0 if side > 0 else -1.0
     remaining = lat * sgn          # 목표가 변경 방향으로 남은 거리
     yaw = -heading * sgn           # 차가 변경 방향으로 틀어진 각
     if remaining > min_lat and yaw < max_yaw:
         return (max_left if sgn > 0 else -max_right), True
+    if entry_clear and settle_gain > 0 and abs(lat) > settle_min:
+        # 정렬: 차선 추종(Pure Pursuit)보다 세게 목표 차로 가운데로 (12-14 bag 175846: 변경 후 9 초 동안 정렬 못 함)
+        fb = float(np.clip(settle_gain * (math.atan2(lat, settle_look) + heading), -max_right, max_left))
+        if fb * lane_steer >= 0 and abs(fb) > abs(lane_steer):
+            return fb, False
     return _limit(lane_steer), False
 
 
@@ -403,7 +426,8 @@ class ObjAvoid:
                  wait_lane_idx=False, fork_wait_speed=0.0, prior_fix_frames=0,
                  change_block_sec=0.0, fork_block_sec=0.0, change_review_sec=0.0,
                  side_occupancy_hold_sec=0.0, best_effort_margin=0.0, wall_x2_gap=0.0, wall_tol=0.3,
-                 lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3, merge_trigger_gap=0.0):
+                 lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3, merge_trigger_gap=0.0,
+                 lidar_box_range=0.0, change_target_gap=0.0, fork_finish_change=False):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -510,6 +534,14 @@ class ObjAvoid:
         self.lidar_lane_fix = lidar_lane_fix
         self.lidar_fix_hold = lidar_fix_hold
         self.lidar_obs = np.zeros((0, 3))
+        # LiDAR 점만으로 만든 박스 후보로도 옆 차로 점유를 본다 (범퍼에서 이 거리까지). 0 = 끔
+        self.lidar_box_range = lidar_box_range
+        self.lidar_raw = np.zeros((0, 3))
+        # 변경 중 목표 차로 앞 박스(카메라·LiDAR)가 이보다 가까우면 변경을 멈추고 다시 판단. 0 = 끔
+        self.change_target_gap = change_target_gap
+        # 갈림길 구간에 들어오면 남은 회피 변경을 완료 처리하고 차선 주행으로 넘김
+        self.fork_finish_change = fork_finish_change
+        self.change_kind = ''
         self.scan_points = None
         self.edge_fix = {1: -math.inf, -1: -math.inf}   # side → 이 s 까지 그쪽 경계는 점선으로 봄
         self.idx_from_lidar = False
@@ -663,6 +695,8 @@ class ObjAvoid:
         x1 = None if clearance is None else self.front + clearance
         if self.cam_gap(obs, side, x0=-self.car_rear, x1=x1) is not None:
             return 'occupied'
+        if len(self.lidar_raw) and self.cam_gap(self.lidar_raw, side, x0=-self.car_rear, x1=x1) is not None:
+            return 'lidar_occupied'   # 카메라가 놓친 박스도 LiDAR 로 (12-14 bag 175846 50.1 초: 2차로 박스 못 보고 그쪽으로)
         return None
 
     def _observed_lane_idx(self, s):
@@ -952,6 +986,7 @@ class ObjAvoid:
         self.merge_frames = 0
         self.state = self.CHANGING
         self.reason = reason
+        self.change_kind = reason
         self.change_side = side
         self.change_replanned = False
         self.idx_cand = None
@@ -1151,6 +1186,8 @@ class ObjAvoid:
             now = time.monotonic()
         self.lidar_obs = np.zeros((0, 3)) if lidar_obs is None else np.asarray(lidar_obs, np.float64).reshape(-1, 3)
         self.scan_points = scan_points
+        self.lidar_raw = (lidar_boxes(scan_points, x_max=self.front + self.lidar_box_range)
+                          if self.lidar_box_range > 0 and scan_points is not None else np.zeros((0, 3)))
         self.sweep_boxes = cam_obs if fresh_box_footprints is None else fresh_box_footprints
         if camera_fresh and cam_obs is not None and len(cam_obs):
             self.cam_seen_t = now
@@ -1340,6 +1377,30 @@ class ObjAvoid:
                 else:
                     self.fork_override = False
                     change = self._request(s, self.fork_side, 'fork_override')
+        if (self.fork_finish_change and fork_zone and self.state == self.CHANGING and not change
+                and not getattr(self, 'fork_override', False) and not str(self.change_kind).startswith('fork')
+                and not danger and blocked_gap is None):
+            # 갈림길 구간엔 남은 회피 변경을 완료 처리 → 차선 주행이 커브를 돈다
+            # (12-14 bag 175846 79.7~116 초: 변경이 안 끝나 objavoid 가 갈림길 커브까지 잡고 있다 차선 놓쳐 12 초 정지)
+            if self.change_target_idx is not None:
+                self.lane_idx = self.change_target_idx
+            self.state = self.IDLE
+            self.last_change_s = s
+            self.reason = 'fork_change_done'
+            return None, 0
+        if (self.change_target_gap > 0 and self.state == self.CHANGING and not change
+                and not getattr(self, 'fork_override', False) and lane_ok and lat is not None
+                and self.lane_ref is not None and s - self.last_change_s > 0.15):
+            gaps = [g for g in (blocked_gap, self.cam_gap(self.lidar_raw, 0, x0=self.front - 0.05,
+                                                          near_min=self.front - 0.05) if len(self.lidar_raw) else None)
+                    if g is not None]
+            if gaps and min(gaps) < self.change_target_gap:
+                # 넘어간 차로 앞도 막힘 → 정렬 기다리지 않고 바로 다시 판단 (12-14 bag 175846 51~59 초: 박스로 9 초 기어감)
+                if self.change_target_idx is not None:
+                    self.lane_idx = self.change_target_idx
+                self.state = self.ACTIVE
+                self.last_seen_s = s
+                self.info['change_target_blocked'] = round(min(gaps), 2)
         if (fork_zone and self.state == self.CHANGING and s < self.fork_until
                 and self.change_side * self.fork_side < 0 and not self.fork_change_released):
             # 서 있으면 s 가 안 늘어 fork_until 에 영영 못 감 (12-14 bag 133919 62.6~88 초: 오른쪽 회피 중 A 확정 → 26 초 정지).

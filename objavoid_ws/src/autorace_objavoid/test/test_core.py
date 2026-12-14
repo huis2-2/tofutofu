@@ -1065,7 +1065,10 @@ def test_change_steer_full_lock_until_yaw_or_lat():
     # 왼쪽으로 0.7 rad 틀어짐 (차로가 차 기준 오른쪽 → heading -0.7) → Pure Pursuit 그대로
     assert change_steer(1, 0.5, -0.7, -0.1, 0.349, 0.447) == (-0.1, False)
     # 거의 도착 → Pure Pursuit
-    assert change_steer(1, 0.1, 0.0, 0.05, 0.349, 0.447) == (0.05, False)
+    assert change_steer(1, 0.05, 0.0, 0.05, 0.349, 0.447) == (0.05, False)
+    # 진입 뒤 아직 0.1 m 남음 → Pure Pursuit 보다 세게 정렬 (12-14 bag 175846)
+    st, full = change_steer(1, 0.1, 0.0, 0.05, 0.349, 0.447)
+    assert 0.2 < st < 0.349 and not full
     # 차선 모름 / 끔 → 그대로
     assert change_steer(1, None, None, 0.1, 0.349, 0.447) == (0.1, False)
     assert change_steer(1, 0.6, 0.0, 0.1, 0.349, 0.447, max_yaw=0.0) == (0.1, False)
@@ -1452,3 +1455,41 @@ def test_align_creep_skipped_when_box_already_close():
             assert oa.reason == want
         else:
             assert oa.reason != 'align_creep'
+
+
+def test_lidar_boxes_keep_box_and_drop_wall():
+    from autorace_objavoid.core import lidar_boxes
+    box = np.array([[1.0, y] for y in np.linspace(0.40, 0.70, 8)])
+    wall = np.array([[x, -0.9] for x in np.linspace(0.2, 2.2, 40)])
+    out = lidar_boxes(np.vstack([box, wall]))
+    assert len(out) == 1 and abs(out[0, 0] - 1.0) < 1e-6 and out[0, 1] >= 0.39
+
+
+def test_lidar_box_blocks_side_camera_missed():
+    """12-14 bag 175846 50.1 초: 카메라가 왼쪽 차로 박스를 못 넣어 그쪽으로 변경 → LiDAR 박스로 거부."""
+    oa = _known_lane(2)
+    oa.lidar_box_range = 2.0
+    for i in range(3):
+        oa.step(0.05 * i, True, True, 0.45, cam_obs=cam(), course_known=True, center=True, now=0.1 * i)
+    side_pts = np.array([[1.2, y] for y in np.linspace(oa.w - 0.15, oa.w + 0.15, 8)])
+    oa.lidar_raw = lidar_boxes_of(side_pts)
+    assert oa._reject(1, 0.0, np.zeros((0, 3))) == 'lidar_occupied'
+    assert oa._reject(-1, 0.0, np.zeros((0, 3))) is None
+
+
+def lidar_boxes_of(pts):
+    from autorace_objavoid.core import lidar_boxes
+    return lidar_boxes(pts)
+
+
+def test_fork_zone_finishes_avoid_change():
+    """12-14 bag 175846 84~116 초: 회피 변경이 안 끝난 채 갈림길 → objavoid 가 커브까지 잡다 정지. 완료 처리하고 넘김."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.fork_finish_change = True
+    _, change = oa.step(0.0, False, True, 0.45, cam_obs=cam((1.1, 0.0)), course_known=True, center=True, now=0.0)
+    assert change == -1 and oa.state == oa.CHANGING
+    oa.map.reset()
+    v, change = oa.step(0.3, True, True, 0.45, cam_obs=cam(), lat=-0.2, heading=0.1, fork_zone=True, now=1.0)
+    assert v is None and change == 0 and oa.state == oa.IDLE and oa.reason == 'fork_change_done'
+    assert oa.lane_idx == 2
