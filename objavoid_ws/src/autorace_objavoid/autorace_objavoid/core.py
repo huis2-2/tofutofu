@@ -435,7 +435,7 @@ class ObjAvoid:
                  two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
                  wait_lane_idx=False, fork_wait_speed=0.0, prior_fix_frames=0,
                  change_block_sec=0.0, fork_block_sec=0.0, change_review_sec=0.0,
-                 recover_block_gap=None, change_stall_sec=0.0,
+                 recover_block_gap=None, change_stall_sec=0.0, recover_wait_sec=0.0,
                  side_occupancy_hold_sec=0.0, best_effort_margin=0.0, wall_x2_gap=0.0, wall_tol=0.3,
                  lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3, merge_trigger_gap=0.0,
                  lidar_box_range=0.0, change_target_gap=0.0, fork_finish_change=False, merge_extra=0.0,
@@ -525,6 +525,12 @@ class ObjAvoid:
         # 변경 중 obstacle_close / 재탐색 대기로 이 시간(s) 넘게 서 있으면 변경을 포기하고 ACTIVE 로 (0 = 끔)
         self.change_stall_sec = change_stall_sec
         self.change_stall_t = None
+        # 변경 직후 새 차선을 한 번도 못 봐(재탐색 대기) 이 시간(s) 넘게 서 있으면 LiDAR 로 비는 쪽을 확인하고
+        # 변경 방향으로 기어가며 재탐색 (0 = 끔). 서 있으면 카메라 화면이 안 바뀌어 차선이 영영 안 잡힘
+        # (12-14 bag 204850 58.6~69.9 초: 오른쪽 변경 요청 직후 차선 놓침 → 대기 3 초 → change_stalled → no_path →
+        #  같은 변경 → 대기 … 11 초 정지)
+        self.recover_wait_sec = recover_wait_sec
+        self.recovery_wait_t = None
         self.change_review_sec = change_review_sec
         self.change_review_until = -math.inf
         self.side_occupancy_hold_sec = side_occupancy_hold_sec
@@ -617,6 +623,7 @@ class ObjAvoid:
         self.change_replanned = False
         self.settled = 0
         self.recovery_start = None
+        self.recovery_wait_t = None
         self.last_straight_path_t = float('-inf')
         self.last_change_path_t = float('-inf')
         self.changes = 0
@@ -1065,6 +1072,7 @@ class ObjAvoid:
         self.last_change_s = s
         self.settled = 0
         self.recovery_start = None
+        self.recovery_wait_t = None
         self.last_straight_path_t = float('-inf')
         self.last_change_path_t = float('-inf')
         self.lane_hd = None
@@ -1116,6 +1124,7 @@ class ObjAvoid:
         if lat is not None and heading is not None:
             self.lane_hd, self.yaw_since_hd = heading, 0.0
             self.recovery_start = None
+            self.recovery_wait_t = None
             self.lat_est = lat
         elif self.lane_hd is not None:
             self.yaw_since_hd += ds * math.tan(steer) / self.map.L
@@ -1137,14 +1146,27 @@ class ObjAvoid:
             return 0.0
         err = self._heading_error()
         turn = self.heading_recovery_min > 0 and err is not None and abs(err) >= self.heading_recovery_min
+        side_steer = None
         if self.recovery_start is None:
             if not turn and now - self.last_straight_path_t > 0.5:
-                self.reason = 'lane_recovery_wait'
+                if self.recovery_wait_t is None:
+                    self.recovery_wait_t = now
+                side_steer = self._recover_side_steer() if (
+                    self.recover_wait_sec > 0 and now - self.recovery_wait_t >= self.recover_wait_sec) else None
+                if side_steer is None:
+                    self.reason = 'lane_recovery_wait'
+                    return 0.0
+            self.recovery_wait_t = None
+            self.recovery_start = (s, now, turn) if side_steer is None else (s, now, False, side_steer)
+        start_s, start_t, turned = self.recovery_start[:3]
+        if side_steer is None and len(self.recovery_start) > 3:
+            side_steer = self.recovery_start[3]
+            if self.scan_points is not None and len(self.scan_points) and not sweep_clear(
+                    side_steer, self.scan_points, self.map.L, self.front, self.car_rear, self.corridor_half, 0.15):
+                self.reason = 'obstacle_close'   # 기어가는 중 LiDAR 로 막히면 멈춤 (대기 → change_stalled 로 재판단)
                 return 0.0
-            self.recovery_start = (s, now, turn)
-        start_s, start_t, turned = self.recovery_start
         if turn and not turned:
-            self.recovery_start = (start_s, start_t, True)
+            self.recovery_start = (start_s, start_t, True) + tuple(self.recovery_start[3:])
         # 한 번 방향 되돌리기로 시작했으면 오차가 줄어도 거리 제한을 줄이지 않음 (되돌린 직후 0.35 m 에 걸려 정지하던 것)
         limit = max(self.lane_recovery_distance, self.heading_recovery_distance if (turn or turned) else 0.0)
         if s - start_s >= limit or now - start_t >= self.lane_recovery_timeout:
@@ -1166,9 +1188,25 @@ class ObjAvoid:
                 if fork or remaining is None or remaining > self.recover_min_lat:
                     steer = 0.0
                     self.info['recover_hold'] = True
+        if side_steer is not None and not (turn or turned):
+            steer = side_steer
+            self.info['recover_side'] = True
         self.info.update(lane_recovery=True, creep=True, recover_steer=steer, heading_err=err)
         return min(v_lane, self.avoid_speed, self.lane_recovery_speed) if v_lane > 0 else \
             min(self.avoid_speed, self.lane_recovery_speed)
+
+    def _recover_side_steer(self):
+        """재탐색 대기가 길어질 때 쓸 조향: 변경 방향 최대 → 절반 → 직진 중 LiDAR 로 짧게(0.15 m) 비는 첫 조향.
+        변경 중이 아니거나 스캔이 없거나 다 막히면 None (계속 대기)."""
+        if self.state != self.CHANGING or not self.change_side or self.scan_points is None \
+                or not len(self.scan_points):
+            return None
+        full = self.max_left if self.change_side > 0 else -self.max_right
+        for steer in (full, 0.5 * full, 0.0):
+            if sweep_clear(steer, self.scan_points, self.map.L, self.front, self.car_rear,
+                           self.corridor_half, 0.15):
+                return steer
+        return None
 
     def _replan_toward_center(self, s, obs, blocked_gap, lat):
         """바깥 차로 진입 중 앞이 막히면 확인된 점선 너머 가운데 차로를 다시 본다."""

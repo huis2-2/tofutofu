@@ -110,6 +110,7 @@ objavoid_node:
     recover_block_gap: 0.15 # m. 변경 중 차선을 놓쳐 재탐색할 때 정면 박스가 앞 범퍼 기준 이 거리 안일 때만 멈춤 (-1 = blocked_approach_gap 그대로).
                             #   (12-14 bag 184302 63.5~70.5 초: 박스 0.47 m 에서 재탐색이 안 움직여 차선도 못 찾고 7 초 교착)
     change_stall_sec: 3.0   # 변경 중 obstacle_close/재탐색 대기로 이 시간 넘게 서면 변경 포기하고 ACTIVE 로 (0 = 끔)
+    recover_wait_sec: 1.0  # (12-14 bag 204850 58.6~69.9 초) 변경 직후 새 차선을 못 봐 이 시간 넘게 서 있으면 LiDAR 로 빈 쪽 확인 후 변경 방향으로 기어가며 재탐색 (0 = 끔)
     change_max_lat: 0.95    # m/칸. 한 칸 변경인데 횡오차가 이보다 크면 차선 오인식 → 최대 조향 안 씀 (bag 184302 61~63 초 횡오차 -1.1 m). 0 = 끔
     change_steer_taper: 0.15 # rad. 진입각이 change_max_yaw 에 이만큼 가까워지면 최대 조향을 서서히 풀음 (bag 184302 heading 0.7~0.9 rad 넘침). 0 = 끔
     change_block_sec: 0.35  # 변경 중 목표 차로가 막히면 이 시간 뒤 다른 경로를 다시 판단. 0 = 끔

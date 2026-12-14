@@ -122,6 +122,7 @@ class ObjAvoidNode(Node):
             change_block_sec=float(d('change_block_sec', 0.0).value),
             recover_block_gap=(lambda g: None if g < 0 else g)(float(d('recover_block_gap', -1.0).value)),
             change_stall_sec=float(d('change_stall_sec', 0.0).value),
+            recover_wait_sec=float(d('recover_wait_sec', 0.0).value),
             fork_block_sec=float(d('fork_block_sec', 0.0).value),
             change_review_sec=float(d('change_review_sec', 0.0).value),
             side_occupancy_hold_sec=float(d('side_occupancy_hold_sec', 0.0).value),

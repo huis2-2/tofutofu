@@ -1680,3 +1680,44 @@ def test_change_target_blocked_uses_observed_lane_idx():
                 lane_path=path, left_tracked=True, right_tracked=True, course_known=True, center=True, now=t)
     assert oa.info.get('change_target_blocked') is not None or oa.state == oa.ACTIVE
     assert oa.lane_idx == 2
+
+
+def _recover_wait_start(wait_sec):
+    """오른쪽 변경 요청 직후 새 차선을 한 번도 못 본 상태 (lane_recovery_wait)."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    _, change = oa.step(0.0, False, True, 0.45, cam_obs=cam((1.1, 0.0)),
+                        course_known=True, center=True, now=0.0)
+    assert change == -1
+    oa.map.reset()
+    oa.recover_wait_sec = wait_sec
+    return oa
+
+
+def test_recover_wait_creeps_toward_change_side_when_lidar_clear():
+    """bag 204850 58.6~69.9 초: 변경 요청 직후 차선을 놓쳐 서 있으니 화면이 안 바뀌어 11 초 교착.
+    recover_wait_sec 지나면 LiDAR 로 빈 쪽을 확인하고 변경 방향(오른쪽)으로 기어간다."""
+    scan = np.array([[0.35, y] for y in np.linspace(0.30, 0.45, 6)] +    # 왼쪽 옆 박스
+                    [[2.5, y] for y in np.linspace(-1.0, 1.0, 20)])
+    oa = _recover_wait_start(1.0)
+    v, _ = oa.step(0.0, True, True, 0.0, cam_obs=cam(), allow_lane_recovery=True, scan_points=scan, now=0.5)
+    assert v == 0.0 and oa.reason == 'lane_recovery_wait'
+    v, _ = oa.step(0.0, True, True, 0.0, cam_obs=cam(), allow_lane_recovery=True, scan_points=scan, now=1.6)
+    assert v > 0.0 and oa.reason == 'lane_recovery'
+    assert oa.info['recover_steer'] < 0 and oa.info.get('recover_side')
+    # 같은 재탐색이 이어지는 동안 오른쪽 조향 유지
+    v, _ = oa.step(0.05, True, True, 0.0, cam_obs=cam(), allow_lane_recovery=True, scan_points=scan, now=1.7)
+    assert v > 0.0 and oa.info['recover_steer'] < 0
+
+
+def test_recover_wait_keeps_waiting_when_lidar_blocked_or_off():
+    blocked = np.array([[0.30, y] for y in np.linspace(-0.4, 0.4, 30)])   # 범퍼 바로 앞 벽
+    oa = _recover_wait_start(1.0)
+    oa.step(0.0, True, True, 0.0, cam_obs=cam(), allow_lane_recovery=True, scan_points=blocked, now=0.5)
+    v, _ = oa.step(0.0, True, True, 0.0, cam_obs=cam(), allow_lane_recovery=True, scan_points=blocked, now=2.0)
+    assert v == 0.0 and oa.reason == 'lane_recovery_wait'
+    oa = _recover_wait_start(0.0)   # 끄면 예전처럼 대기
+    clear = np.array([[2.5, y] for y in np.linspace(-1.0, 1.0, 20)])
+    for t in (0.5, 2.0, 5.0):
+        v, _ = oa.step(0.0, True, True, 0.0, cam_obs=cam(), allow_lane_recovery=True, scan_points=clear, now=t)
+    assert v == 0.0 and oa.reason == 'lane_recovery_wait'
