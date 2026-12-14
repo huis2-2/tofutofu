@@ -1549,3 +1549,69 @@ def test_change_not_cut_while_avoided_box_still_in_front():
     oa.step(0.3, True, True, 0.45, cam_obs=front_box, lat=-0.25, heading=0.1, course_known=True,
             center=True, now=1.0)
     assert oa.state == oa.CHANGING and 'change_target_blocked' not in oa.info
+
+
+# ----- 12-14 bag 184302: 변경 중 정지 교착 -----
+
+def test_recover_block_gap_lets_lane_recovery_move_with_box_beyond_it():
+    """bag 184302 63.5~70.5 초: 정면 박스 0.39 m(앞 범퍼 기준)에서 재탐색이 안 움직여 7 초 교착.
+    recover_block_gap 을 줄이면 박스가 그 안이 아닌 한 저속으로 움직인다."""
+    oa = _lane_recovery_start()
+    oa.recover_block_gap = 0.15
+    v, _ = oa.step(0.1, True, True, 0.30, cam_obs=cam((0.65, 0.0)), allow_lane_recovery=True, now=1.1)
+    assert v == 0.20 and oa.reason == 'lane_recovery'
+    # 정말 코앞이면 여전히 멈춤
+    oa = _lane_recovery_start()
+    oa.recover_block_gap = 0.15
+    v, _ = oa.step(0.1, True, True, 0.30, cam_obs=cam((0.36, 0.0)), allow_lane_recovery=True, now=1.1)
+    assert v == 0.0 and oa.reason == 'obstacle_close'
+
+
+def test_change_stall_aborts_change_after_timeout():
+    oa = _lane_recovery_start()
+    oa.change_stall_sec = 3.0
+    box = cam((0.65, 0.0))
+    for t in (1.1, 2.0, 3.0, 3.9):
+        v, _ = oa.step(0.1, True, True, 0.30, cam_obs=box, allow_lane_recovery=True, now=t)
+        assert v == 0.0 and oa.state == oa.CHANGING
+    v, _ = oa.step(0.1, True, True, 0.30, cam_obs=box, allow_lane_recovery=True, now=4.2)
+    assert oa.state == oa.ACTIVE and oa.reason == 'change_stalled'
+    assert oa.info.get('change_stalled')
+
+
+def test_change_stall_timer_resets_when_car_moves():
+    oa = _lane_recovery_start()
+    oa.change_stall_sec = 3.0
+    box = cam((0.65, 0.0))
+    oa.step(0.1, True, True, 0.30, cam_obs=box, allow_lane_recovery=True, now=1.1)
+    assert oa.change_stall_t is not None
+    oa.recover_block_gap = 0.15
+    v, _ = oa.step(0.1, True, True, 0.30, cam_obs=box, allow_lane_recovery=True, now=1.3)
+    assert v > 0.0 and oa.change_stall_t is None
+
+
+def test_change_stall_off_by_default():
+    oa = _lane_recovery_start()
+    box = cam((0.65, 0.0))
+    for t in (1.1, 5.0, 9.0):
+        oa.step(0.1, True, True, 0.30, cam_obs=box, allow_lane_recovery=True, now=t)
+    assert oa.state == oa.CHANGING
+
+
+def test_change_steer_ignores_implausible_lateral_error():
+    """bag 184302 61~63 초: 한 칸 변경인데 횡오차 -1.1 m → 계속 최대 조향으로 40~50° 틀어짐."""
+    assert change_steer(-1, -1.1, 0.0, -0.2, 0.349, 0.447) == (-0.447, True)             # 예전 동작
+    assert change_steer(-1, -1.1, 0.0, -0.2, 0.349, 0.447, max_lat=0.95) == (-0.2, False)
+    assert change_steer(-1, -0.6, 0.0, -0.2, 0.349, 0.447, max_lat=0.95) == (-0.447, True)
+    # 두 칸 변경은 한계가 두 배
+    assert change_steer(-2, -1.5, 0.0, -0.2, 0.349, 0.447, max_lat=0.95) == (-0.447, True)
+
+
+def test_change_steer_taper_releases_lock_near_max_yaw():
+    # yaw = -heading × sgn. 오른쪽 변경(sgn -1)이면 yaw = heading
+    far, _ = change_steer(-1, -0.6, 0.1, -0.1, 0.349, 0.447, max_yaw=0.53, taper=0.15)
+    assert far == -0.447
+    mid, full = change_steer(-1, -0.6, 0.455, -0.1, 0.349, 0.447, max_yaw=0.53, taper=0.15)
+    assert -0.447 < mid < -0.1 and not full
+    over, full = change_steer(-1, -0.6, 0.6, -0.1, 0.349, 0.447, max_yaw=0.53, taper=0.15)
+    assert not full and abs(over) < 0.447      # max_yaw 를 넘으면 최대 조향 대신 정렬 조향

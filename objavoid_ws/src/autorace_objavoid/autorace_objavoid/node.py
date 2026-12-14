@@ -118,6 +118,8 @@ class ObjAvoidNode(Node):
             wait_lane_idx=bool(d('wait_lane_idx', False).value),
             fork_wait_speed=float(d('fork_wait_speed', 0.0).value),
             change_block_sec=float(d('change_block_sec', 0.0).value),
+            recover_block_gap=(lambda g: None if g < 0 else g)(float(d('recover_block_gap', -1.0).value)),
+            change_stall_sec=float(d('change_stall_sec', 0.0).value),
             fork_block_sec=float(d('fork_block_sec', 0.0).value),
             change_review_sec=float(d('change_review_sec', 0.0).value),
             side_occupancy_hold_sec=float(d('side_occupancy_hold_sec', 0.0).value),
@@ -158,6 +160,8 @@ class ObjAvoidNode(Node):
         self.fork_seen_t = float('-inf')
         # 차선 변경(회피·갈림길) 중 목표 쪽 최대 조향 (core.change_steer). max_yaw 0 = 끔 (Pure Pursuit 그대로)
         self.change_max_yaw = float(d('change_max_yaw', 0.0).value)
+        self.change_max_lat = float(d('change_max_lat', 0.0).value)       # m/칸. 이보다 큰 횡오차는 차선 오인식으로 보고 최대 조향 안 씀. 0 = 끔
+        self.change_steer_taper = float(d('change_steer_taper', 0.0).value)  # rad. 진입각이 max_yaw 에 이만큼 가까우면 최대 조향을 서서히 풀음. 0 = 끔
         self.change_min_lat = float(d('change_min_lat', 0.15).value)
         self.steer_max_left = float(self.get_parameter('recovery_max_left').value)    # core 생성 때 선언됨
         self.steer_max_right = float(self.get_parameter('recovery_max_right').value)
@@ -561,7 +565,8 @@ class ObjAvoidNode(Node):
                                         self.steer_max_left, self.steer_max_right,
                                         self.change_min_lat, self.change_max_yaw if single_lane else 0.60,
                                         align=self.stage in self.center_stages,
-                                        entry_clear=self.core.change_entry_clear)
+                                        entry_clear=self.core.change_entry_clear,
+                                        max_lat=self.change_max_lat, taper=self.change_steer_taper)
                 m.drive.steering_angle = float(st)
             if full != self.full_lock:
                 self.get_logger().info('차선 변경 최대 조향 ' + ('시작' if full else f'끝 (횡오차 {self.lat}, 방향 {self.heading})'))

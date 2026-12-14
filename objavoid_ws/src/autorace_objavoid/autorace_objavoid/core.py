@@ -198,12 +198,16 @@ def sweep_clear(steer, scan, wheelbase, front, rear, half_width, horizon=0.30):
 
 
 def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.15, max_yaw=0.6,
-                 align=False, entry_clear=True, settle_gain=1.3, settle_look=0.50, settle_min=0.08):
+                 align=False, entry_clear=True, settle_gain=1.3, settle_look=0.50, settle_min=0.08,
+                 max_lat=0.0, taper=0.0):
     """차선 변경 중 조향: 목표 차로가 아직 min_lat 넘게 남았고 차가 그쪽으로 max_yaw 보다 덜 틀어졌으면
     그 방향 최대 조향, 아니면 차선 추종 조향(lane_steer) 그대로. 회피는 빨리 옆으로 빠질수록 유리
     (12-10 bag 141146 40.9~41.6 초: Pure Pursuit 가 최대의 50~70 % 만 써서 0.66 m 앞 박스를 못 비킴).
     lat: 목표 경로 횡오차 (+ 왼쪽), heading: 차로 방향 (+ = 차로가 차 기준 왼쪽 → 차는 오른쪽으로 틀어짐).
-    lat/heading 을 모르면 lane_steer. 반환: (조향, 최대 조향을 썼는지)."""
+    lat/heading 을 모르면 lane_steer. 반환: (조향, 최대 조향을 썼는지).
+    max_lat > 0: 횡오차가 max_lat × |side| 보다 크면 차선 인식이 엉뚱한 선을 잡은 것으로 보고 lane_steer
+    (12-14 bag 184302 61~63 초: 한 칸 변경인데 횡오차 -1.1 m → 끝까지 최대 조향, 차가 40~50° 틀어져 차선 놓침).
+    taper > 0: 진입각이 max_yaw 에 taper 만큼 가까워지면 최대 조향을 lane_steer 쪽으로 서서히 풀어 지연으로 인한 넘침을 줄임."""
     def _limit(steer):
         # 진입(합류) 전에는 변경 반대 방향으로 틀지 않는다 (12-14 bag 142921: 회피 중 반대 조향 → 박스 쪽으로 밀림)
         if not entry_clear and side and steer * side < 0:
@@ -213,6 +217,8 @@ def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.
     if not side:
         return lane_steer, False
     if lat is None or heading is None or max_yaw <= 0:
+        return _limit(lane_steer), False
+    if max_lat > 0 and abs(lat) > max_lat * abs(side):
         return _limit(lane_steer), False
     if align:
         # Maintain the merge angle until the rear clears the entry boundary.
@@ -224,7 +230,11 @@ def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.
     remaining = lat * sgn          # 목표가 변경 방향으로 남은 거리
     yaw = -heading * sgn           # 차가 변경 방향으로 틀어진 각
     if remaining > min_lat and yaw < max_yaw:
-        return (max_left if sgn > 0 else -max_right), True
+        full = max_left if sgn > 0 else -max_right
+        if taper > 0 and yaw > max_yaw - taper:
+            k = max(0.0, (max_yaw - yaw) / taper)
+            return _limit(k * full + (1.0 - k) * lane_steer), False
+        return full, True
     if entry_clear and settle_gain > 0 and abs(lat) > settle_min:
         # 정렬: 차선 추종(Pure Pursuit)보다 세게 목표 차로 가운데로 (12-14 bag 175846: 변경 후 9 초 동안 정렬 못 함)
         fb = float(np.clip(settle_gain * (math.atan2(lat, settle_look) + heading), -max_right, max_left))
@@ -425,6 +435,7 @@ class ObjAvoid:
                  two_lane_side_gap=1.6, solid_confirm=3, entry_lane_idx=0, stuck_sec=0.0, idx_confirm_frames=0,
                  wait_lane_idx=False, fork_wait_speed=0.0, prior_fix_frames=0,
                  change_block_sec=0.0, fork_block_sec=0.0, change_review_sec=0.0,
+                 recover_block_gap=None, change_stall_sec=0.0,
                  side_occupancy_hold_sec=0.0, best_effort_margin=0.0, wall_x2_gap=0.0, wall_tol=0.3,
                  lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3, merge_trigger_gap=0.0,
                  lidar_box_range=0.0, change_target_gap=0.0, fork_finish_change=False, merge_extra=0.0,
@@ -508,6 +519,12 @@ class ObjAvoid:
         # 차선 변경 중 목표 차로 앞도 막혀 이 시간(s) 넘게 서 있으면 변경을 끝내고(ACTIVE) 다시 판단. 0 = 끔
         # (12-10 bag 142834 58.3~74 초: 오른쪽 변경한 차로에 세 번째 박스 → CHANGING 이라 다시 판단을 안 해 16 초 정지)
         self.change_block_sec = change_block_sec
+        # 차선 변경 중 차선을 놓쳐 재탐색할 때 정면 박스가 이 거리(앞 범퍼 기준) 안이면 멈춤. None = blocked_approach_gap
+        # (12-14 bag 184302 63.5~70.5 초: 박스 0.47 m < 0.5 m 라 재탐색이 안 움직이고, 안 움직이니 차선도 못 찾아 7 초 교착)
+        self.recover_block_gap = recover_block_gap
+        # 변경 중 obstacle_close / 재탐색 대기로 이 시간(s) 넘게 서 있으면 변경을 포기하고 ACTIVE 로 (0 = 끔)
+        self.change_stall_sec = change_stall_sec
+        self.change_stall_t = None
         self.change_review_sec = change_review_sec
         self.change_review_until = -math.inf
         self.side_occupancy_hold_sec = side_occupancy_hold_sec
@@ -1106,8 +1123,8 @@ class ObjAvoid:
         차가 차선에 비스듬하면(heading_recovery_min 이상) 차선 방향으로 되돌리며 (12-10 bag 001327)."""
         if min(self.lane_recovery_speed, self.lane_recovery_distance, self.lane_recovery_timeout) <= 0:
             return 0.0
-        if self.cam_gap(obs, 0, x0=self.front - 0.05, x1=self.front + self.blocked_approach_gap,
-                        lane_relative=False) is not None:
+        gap = self.blocked_approach_gap if self.recover_block_gap is None else self.recover_block_gap
+        if self.cam_gap(obs, 0, x0=self.front - 0.05, x1=self.front + gap, lane_relative=False) is not None:
             self.reason = 'obstacle_close'
             return 0.0
         err = self._heading_error()
@@ -1255,6 +1272,7 @@ class ObjAvoid:
                                change_confirm_sec, fork_zone, fork_frame, fork_visible, lane_steer, merge_yaw)
         if not self.info.get('confirming_change'):
             self.clear_side = self.clear_side_since = None
+        self._track_change_stall(s, v, change, now)
         if v is not None and v <= 0.0:
             if self.stopped_since is None:
                 self.stopped_since = now
@@ -1263,6 +1281,28 @@ class ObjAvoid:
         if self._cleared_now:
             self.info['stale_clear'] = True
         return v, change
+
+    _STALL_REASONS = ('obstacle_close', 'lane_recovery_wait', 'lane_recovery_limit')
+
+    def _track_change_stall(self, s, v, change, now):
+        """변경 중 정면 박스·재탐색 한계로 change_stall_sec 넘게 서 있으면 변경을 포기하고 ACTIVE 로 돌려
+        차로를 다시 판단하게 한다 (12-14 bag 184302 63.5~70.5 초 교착)."""
+        if (self.change_stall_sec <= 0 or self.state != self.CHANGING or change or v is None or v > 0.0
+                or self.reason not in self._STALL_REASONS):
+            self.change_stall_t = None
+            return
+        if self.change_stall_t is None:
+            self.change_stall_t = now
+            return
+        if now - self.change_stall_t < self.change_stall_sec:
+            return
+        self.change_stall_t = None
+        self.change_block_t = None
+        self.state = self.ACTIVE
+        self.lane_idx = self._observed_lane_idx(s) or self.change_origin_idx or self.lane_idx
+        self.info['lane_idx'] = self.lane_idx
+        self.reason = 'change_stalled'
+        self.info['change_stalled'] = True
 
     def _clear_stale_memory(self, now, camera_fresh, cam_obs, lane_ok, lat):
         """정지한 채 stale_clear_sec 동안 카메라가 박스를 하나도 못 봤으면 기억을 지운다.
