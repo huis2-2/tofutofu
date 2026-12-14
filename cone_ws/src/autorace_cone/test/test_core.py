@@ -490,6 +490,19 @@ def test_cone_handoff_drops_steering_toward_wrong_row(monkeypatch):
     assert speed > 0.0 and steer < 0.0
 
 
+def test_a_branch_keeps_the_first_right_row_on_the_right():
+    cones = np.array([[0.65, -0.25], [0.95, -0.31]])
+    options = dict(entry_left_dist=1.5, entry_left_max_y=0.49)
+    usual = ConeCourse(**options)
+    usual.step(0.0, cones, course_known=True)
+    assert usual.reason == 'entry_left'
+
+    branch_a = ConeCourse(**options)
+    branch_a.step(0.0, cones, course_known=True, allow_entry_left=False)
+    assert branch_a.reason == 'follow'
+    assert len(branch_a.right) > 0 and len(branch_a.left) == 0
+
+
 def test_far_cone_conflict_crawls_but_near_conflict_stops(monkeypatch):
     import autorace_cone.core as core
 

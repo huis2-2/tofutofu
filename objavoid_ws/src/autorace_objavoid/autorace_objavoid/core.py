@@ -190,7 +190,7 @@ def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.
         return lane_steer, False
     if align:
         # Maintain the merge angle until the rear clears the entry boundary.
-        desired_yaw = (float(np.clip(math.atan2(lat, 0.60), -max_yaw, max_yaw))
+        desired_yaw = (float(np.clip(math.atan2(lat, 0.50), -max_yaw, max_yaw))
                        if entry_clear else math.copysign(max_yaw, side))
         steer = float(np.clip(1.55 * (desired_yaw + heading), -max_right, max_left))
         return steer, steer == (max_left if side > 0 else -max_right)
@@ -1353,7 +1353,7 @@ class ObjAvoid:
                 self.merged = 0
             elif target_new:
                 self.merged += 1
-            if self.merged >= 3 or (self.settled >= self.settle_frames and (not center or self.change_entry_clear)):
+            if self.settled >= self.settle_frames and (not center or self.change_entry_clear):
                 self.state = self.ACTIVE
                 if self.change_target_idx is not None:
                     self.lane_idx = self.change_target_idx

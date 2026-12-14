@@ -587,7 +587,7 @@ class ConeCourse:
                            & (np.abs(local_y) <= half_width + margin)))
 
     def step(self, s, cones, steer_cmd=None, allowed=True, course_known=False, cam_count=None,
-             lidar_only=None, fork_ok=True):
+             lidar_only=None, fork_ok=True, allow_entry_left=True):
         """YOLO 확인 콘 신규 등록, LiDAR 단독 군집은 기존 콘 갱신.
         cam_count: 이번 프레임 카메라 콘 수 (None = 검사 안 함, 단독 시험용).
         fork_ok: 갈림길을 지났는지. False 면 시작하지 않는다 (이미 주행 중이면 영향 없음)."""
@@ -674,7 +674,7 @@ class ConeCourse:
                                                      sides=sides, return_idx=True,
                                                      min_row_sep=self.min_row_sep, row_tol=self.row_tol)
         self.reason = 'follow'
-        if (s - self.start_s < self.entry_left_dist and not len(li) and len(ri)
+        if (allow_entry_left and s - self.start_s < self.entry_left_dist and not len(li) and len(ri)
                 and (self.entry_left_max_y <= 0 or self._row_near_y(known, ri) > -self.entry_left_max_y)):
             # 시작 직후 오른쪽 줄만 잡힘 = 사실은 통로 왼쪽 줄 → 그 줄을 왼쪽으로 고정하고,
             # 그 오른쪽에 있는 나머지 콘으로 오른쪽 줄을 다시 찾는다

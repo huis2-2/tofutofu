@@ -154,6 +154,7 @@ class ConeNode(Node):
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
         self.create_subscription(Int8, '/course/stage', self.on_stage, 10)
         self.create_subscription(Int8, '/yolo/LR_sign', self.on_fork_sign, 10)
+        self.create_subscription(Int8, '/fork/side', self.on_fork_side, 10)
         self.create_subscription(AckermannDriveStamped, '/drive/cmd',
                                  lambda m: setattr(self, 'steer_cmd', m.drive.steering_angle), 10)
         self.create_timer(1.0 / 30.0, self.tick)
@@ -162,6 +163,7 @@ class ConeNode(Node):
         self.last_reason_t = 0.0
         self.fork_sign_s = None     # 갈림길 표지를 마지막으로 본 거리
         self.fork_passed = False    # 한 번 지나면 고정
+        self.fork_side = 0
 
     def on_stage(self, msg):
         st = int(msg.data)
@@ -174,6 +176,9 @@ class ConeNode(Node):
             return
         if self.stage < 0 or self.stage in self.fork_stages:
             self.fork_sign_s = self.s   # 표지가 계속 보이는 동안 갱신 → 마지막으로 본 곳 기준
+
+    def on_fork_side(self, msg):
+        self.fork_side = int(msg.data)
 
     def fork_ok(self):
         if not self.require_fork or self.fork_passed or self.stage < 0:
@@ -242,7 +247,7 @@ class ConeNode(Node):
         self.fork_passed_pub.publish(Bool(data=self.fork_passed))
         out = self.core.step(self.s, cones, self.steer_cmd, allowed, course_known=known,
                              cam_count=n_cam if n_cam is not None else 0, lidar_only=extra,
-                             fork_ok=fork_ok)
+                             fork_ok=fork_ok, allow_entry_left=self.fork_side != 1)
         active = out is not None
         just_ended = self.was_active and not active
         if just_ended:
