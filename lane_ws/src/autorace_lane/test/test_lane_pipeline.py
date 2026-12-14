@@ -70,6 +70,17 @@ def test_fork_can_follow_inside_dashed_line_when_outer_line_is_missing():
         assert side * result.lateral_error > 0.10
 
 
+def test_fork_b_centers_between_inside_dash_and_adjacent_yellow():
+    x = np.repeat(np.linspace(0.32, 1.8, 160), 3)
+    inside, right, far_right = (np.column_stack((x, np.full(len(x), y)))
+                                for y in (0.10, -0.40, -0.90))
+    points = np.vstack((inside, right, far_right))
+    classes = np.repeat([DASHED, YELLOW, YELLOW], len(x))
+    result = LaneEstimator(LaneParams()).update(points, classes, bias=-1, fork_zone=True)
+    assert result.valid and result.left.poly is not None and result.right.poly is not None
+    assert abs(result.lateral_error + 0.15) < 0.06
+
+
 def test_straight_offset():
     m = model()
     est = LaneEstimator(LaneParams())

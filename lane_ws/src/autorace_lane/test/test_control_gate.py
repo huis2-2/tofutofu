@@ -677,6 +677,20 @@ def test_fork_a_exit_ignores_a_turn_only_in_the_far_path():
     assert abs(info['want']) < 1e-6
 
 
+def test_fork_b_confirms_right_facing_near_path_without_fitted_curvature():
+    import numpy as np
+
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    x = np.linspace(0.52, 1.0, 20)
+    path = np.column_stack((x, 0.19 - 0.7 * (x - 0.52)))
+    ctrl = LaneController(ControlParams(fork_b_turn_gain=1.0, fork_b_turn_dead=0.15))
+    for frame in range(3):
+        _, _, info = ctrl.step(frame * 0.03, 0.03, True, path, -0.52, 0.25,
+                               fork_b=True, fork_exit=True, free_lr=True)
+        assert (info['want'] <= -0.30) == (frame == 2)
+
+
 def test_fork_a_single_left_line_needs_confirmation_for_sharp_right_turn():
     import numpy as np
     from autorace_lane.control_core import ControlParams, LaneController

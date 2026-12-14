@@ -540,7 +540,6 @@ class ObjAvoid:
         self.change_entry_clear = False
         self.change_replanned = False
         self.settled = 0
-        self.merged = 0
         self.recovery_start = None
         self.last_straight_path_t = float('-inf')
         self.last_change_path_t = float('-inf')
@@ -895,6 +894,16 @@ class ObjAvoid:
         # Cover both straight travel and a short steering correction.
         return not np.any(ahead & (np.abs(y) <= self.corridor_half + 0.12))
 
+    def _short_path_clear(self, steer, cam_obs):
+        if self.scan_points is None or not len(self.scan_points):
+            return False
+        points = self.scan_points
+        for x, x_end, ymin, ymax in self._bounds(cam_obs):
+            px, py = np.meshgrid(np.linspace(x, x_end, 9), np.linspace(ymin, ymax, 9))
+            points = np.vstack((points, np.column_stack((px.ravel(), py.ravel()))))
+        return sweep_clear(steer, points, self.map.L, self.front, self.car_rear,
+                           self.corridor_half + 0.02, horizon=0.18)
+
     def _center_change(self, s, obs, center):
         if not center or self.lane_idx not in (1, 3) or not self._straight():
             return 0
@@ -937,7 +946,6 @@ class ObjAvoid:
         self.idx_cand = None
         self.last_change_s = s
         self.settled = 0
-        self.merged = 0
         self.recovery_start = None
         self.last_straight_path_t = float('-inf')
         self.last_change_path_t = float('-inf')
@@ -968,9 +976,8 @@ class ObjAvoid:
         side = math.copysign(1.0, self.change_side)
         slope = math.tan(heading)
         rear_offset = lat - (self.lat_x_ref + self.car_rear) * slope
-        front_offset = lat + (self.front - self.lat_x_ref) * slope
         inside = self.w / 2 - self.corridor_half
-        if rear_offset * side <= inside or front_offset * side <= -inside:
+        if rear_offset * side <= inside:
             self.change_entry_clear = True
 
     def _track_heading(self, s, lat, heading, steer):
@@ -1122,19 +1129,20 @@ class ObjAvoid:
              right_tracked=True, lane_path=None, center=False, heading=None,
              camera_fresh=True, target_new=True, allow_lane_recovery=False, now=None,
              change_confirm_sec=0.0, fork_zone=False, fork_frame=None, fork_visible=None, lidar_obs=None,
-             scan_points=None):
+             scan_points=None, lane_steer=0.0, merge_yaw=0.0, fresh_box_footprints=None):
         """lidar_obs: 이번 프레임 카메라 박스 중 LiDAR 로 거리까지 맞춘 것 (M,3), 차로 판단·빠른 결정에 우선 사용."""
         if now is None:
             now = time.monotonic()
         self.lidar_obs = np.zeros((0, 3)) if lidar_obs is None else np.asarray(lidar_obs, np.float64).reshape(-1, 3)
         self.scan_points = scan_points
+        self.sweep_boxes = cam_obs if fresh_box_footprints is None else fresh_box_footprints
         if camera_fresh and cam_obs is not None and len(cam_obs):
             self.cam_seen_t = now
         self._clear_stale_memory(now, camera_fresh, cam_obs, lane_ok, lat)
         v, change = self._step(s, left, right, v_lane, allowed, course_known, cam_obs, lat, lane_ok, steer,
                                cone_active, left_tracked, right_tracked, lane_path, center, heading,
                                camera_fresh, target_new, allow_lane_recovery, now,
-                               change_confirm_sec, fork_zone, fork_frame, fork_visible)
+                               change_confirm_sec, fork_zone, fork_frame, fork_visible, lane_steer, merge_yaw)
         if not self.info.get('confirming_change'):
             self.clear_side = self.clear_side_since = None
         if v is not None and v <= 0.0:
@@ -1196,7 +1204,7 @@ class ObjAvoid:
     def _step(self, s, left, right, v_lane, allowed, course_known, cam_obs, lat, lane_ok, steer,
               cone_active, left_tracked, right_tracked, lane_path, center, heading,
               camera_fresh, target_new, allow_lane_recovery, now, change_confirm_sec, fork_zone,
-              fork_frame, fork_visible):
+              fork_frame, fork_visible, lane_steer, merge_yaw):
         """cam_obs: 카메라 fixed_obstacle 바닥 자국 (M,3) [x, y_right, y_left].
         left/right: 경계가 점선인지 (bool). *_tracked: 그 경계를 이번 프레임에 추적했는지.
         lat: 횡오차 (차선 변경 완료 확인, 가장자리 보호). heading: 차선 경로 방향 (lat 와 같은 x_ref, rad). cone_active: 라바콘 미션 활성 → 양보.
@@ -1335,6 +1343,7 @@ class ObjAvoid:
                 self.last_change_path_t = now
                 if center and not change:
                     self._advance_merge_phase(lat, heading)
+        merge_aligned = False
         if self.state == self.CHANGING and not change:
             if now is None:
                 now = time.monotonic()
@@ -1344,15 +1353,11 @@ class ObjAvoid:
                 self.last_straight_path_t = now
             aligned = (lane_ok and lat is not None and abs(lat) < self.settle_lat and
                        (heading is None or abs(heading) < 0.15))
-            inside = center and lane_ok and self._inside_target_lane(s, lat, heading)
+            merge_aligned = (aligned and self.change_entry_clear and self._inside_target_lane(s, lat, heading))
             if not aligned:
                 self.settled = 0
             elif target_new:
                 self.settled += 1
-            if not inside:
-                self.merged = 0
-            elif target_new:
-                self.merged += 1
             if self.settled >= self.settle_frames and (not center or self.change_entry_clear):
                 self.state = self.ACTIVE
                 if self.change_target_idx is not None:
@@ -1365,7 +1370,7 @@ class ObjAvoid:
                 finished_change = True
                 if center and self.change_review_sec > 0:
                     self.change_review_until = now + self.change_review_sec
-            elif center:
+            elif center and (merge_yaw <= 0 or merge_aligned):
                 change = self._replan_toward_center(s, obs, blocked_gap, lat)
 
         if center and self.state == self.ACTIVE and now < self.change_review_until:
@@ -1473,8 +1478,20 @@ class ObjAvoid:
             target_close = blocked_gap is not None and blocked_gap < max(self.stop_gap, self.change_stop_gap)
             front_close = front_gap is not None and front_gap < self.change_front_stop_gap
             if target_close or front_close:
+                pending_merge = center and merge_yaw > 0 and not merge_aligned
+                if (pending_merge and not change and not front_close
+                        and self.lane_ref is not None and lat is not None and heading is not None):
+                    turn, _ = change_steer(self.change_side, lat, heading, lane_steer,
+                                           self.max_left, self.max_right,
+                                           max_yaw=merge_yaw if abs(self.change_side) == 1 else 0.60,
+                                           align=True, entry_clear=self.change_entry_clear)
+                    if self._short_path_clear(turn, self.sweep_boxes):
+                        self.change_block_t = None
+                        self.reason = 'finish_merge_creep'
+                        self.info.update(creep=True, merge_steer=turn)
+                        return min(v_lane, self.blocked_approach_speed, 0.12), change
                 self.reason = 'obstacle_close'
-                if self.change_block_sec > 0 and not change:
+                if self.change_block_sec > 0 and not change and (front_close or not pending_merge):
                     if self.change_block_t is None:
                         self.change_block_t = now
                     elif now - self.change_block_t >= self.change_block_sec:
@@ -1487,6 +1504,8 @@ class ObjAvoid:
                             self.lane_idx = idx or self.change_target_idx or self.lane_idx
                         self.info['lane_idx'] = self.lane_idx
                         self.reason = 'change_blocked'
+                else:
+                    self.change_block_t = None
                 return 0.0, change
             self.change_block_t = None
             if allow_lane_recovery and not change and (self.lane_ref is None or lat is None):
@@ -1502,6 +1521,12 @@ class ObjAvoid:
             return min(v_lane, self.avoid_speed), change
         if danger:
             if blocked_gap is None:
+                if (center and not change and self.lane_ref is not None and self._straight()
+                        and front_gap >= max(0.10, self.change_front_stop_gap)
+                        and self._short_path_clear(lane_steer, self.sweep_boxes)):
+                    self.reason = 'pass_side_box_creep'
+                    self.info['creep'] = True
+                    return min(v_lane, self.blocked_approach_speed, 0.12), change
                 self.reason = 'obstacle_close'
             return 0.0, change
         if blocked_gap is not None:

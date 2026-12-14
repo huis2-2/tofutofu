@@ -217,6 +217,7 @@ class ObjAvoidNode(Node):
         self.lat_t = float('-inf')
         self.awaiting_lane = False
         self.cam_obs = np.zeros((0, 3))
+        self.latest_cam_obs = self.cam_obs
         self.lidar_obs = np.zeros((0, 3))   # 이번 카메라 프레임 박스 중 LiDAR 로 맞춘 것
         self.lidar_obs_t = float('-inf')
         self.cam_t = -1e9
@@ -363,6 +364,7 @@ class ObjAvoidNode(Node):
         else:
             self.lidar_obs = np.zeros((0, 3))
         self.cam_obs = filter_far(fp, self.cam_near_range, self.far_max_steer, self.steer)
+        self.latest_cam_obs = self.cam_obs
         self.cam_t = time.monotonic()
         self.fork_frame = None
         if self.stage in self.fork_commit_stages and self.core.fork_side == -1 and self.core.fork_override:
@@ -459,7 +461,10 @@ class ObjAvoidNode(Node):
             fork_zone=self.stage in self.fork_commit_stages,
             fork_frame=self.fork_frame if camera_fresh and path_fresh else None,
             fork_visible=self.fork_corridor_visible, lidar_obs=lidar_obs,
-            scan_points=self.lidar_pts if lidar_fresh else None)
+            scan_points=self.lidar_pts if lidar_fresh else None,
+            lane_steer=self.lane.drive.steering_angle if lane_ok else 0.0,
+            merge_yaw=self.change_max_yaw,
+            fresh_box_footprints=self.latest_cam_obs if camera_fresh else None)
         if self.core.info.get('reset_lane'):
             self.change_t = now
             self.lat_t = float('-inf')   # 변경 전 차로의 횡오차는 유지하지 않음
@@ -479,7 +484,8 @@ class ObjAvoidNode(Node):
         sign_visible = now - self.fork_sign_t <= 0.35 and self.s - self.fork_sign_s <= 0.12
         path_missing = not path_fresh or v_lane <= 0.0
         if (self.stage in self.fork_commit_stages and not self.cone_active and not change
-                and not self.core.info.get('reset_lane') and camera_fresh and lidar_fresh
+                and not self.core.info.get('reset_lane') and 'merge_steer' not in self.core.info
+                and camera_fresh and lidar_fresh
                 and not self.camera_box_visible and self.core.reason != 'obstacle_close'
                 and sign_visible and self.core.fork_side
                 and (self.fork_sign_start is None or self.s - self.fork_sign_start < (0.65 if path_missing else 1.0))):
@@ -532,7 +538,9 @@ class ObjAvoidNode(Node):
         m.header.stamp = self.get_clock().now().to_msg()
         m.header.frame_id = 'base_link'
         m.drive.speed = float(v)
-        if recovering:
+        if 'merge_steer' in self.core.info:
+            m.drive.steering_angle = float(self.core.info['merge_steer'])
+        elif recovering:
             m.drive.steering_angle = float(self.core.info.get('recover_steer', 0.0))
         else:
             m.drive.steering_angle = float(self.lane.drive.steering_angle) if lane_ok else 0.0

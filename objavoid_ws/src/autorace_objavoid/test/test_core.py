@@ -35,6 +35,16 @@ def cam(*items):
     return np.array([obs(*i) for i in items]).reshape(-1, 3)
 
 
+def test_short_merge_path_requires_scan_and_checks_current_box_geometry():
+    oa = ObjAvoid()
+    assert not oa._short_path_clear(0.0, cam())
+    oa.scan_points = np.array([[oa.front + 0.10, 0.60]])
+    assert oa._short_path_clear(0.0, cam((oa.front + 0.08, 0.40)))
+    assert not oa._short_path_clear(0.0, cam((oa.front + 0.08, 0.0)))
+    oa.scan_points = np.array([[oa.front + 0.10, 0.0]])
+    assert not oa._short_path_clear(0.0, cam())
+
+
 def run(oa, s, cam_obs, left=True, right=True, v_lane=1.0, **kw):
     """카메라 장애물은 min_hits 번 봐야 쓰므로 같은 위치에서 두 번 넣는다."""
     oa.step(s, left, right, v_lane, cam_obs=cam_obs, **kw)
@@ -337,7 +347,7 @@ def test_steers_into_middle_lane_then_waits_for_fork_stage():
 
     for s in np.linspace(0.6, 1.7, 12):
         _, change = oa.step(s, True, True, 1.0, cam_obs=cam(), course_known=True,
-                            center=True, lat=0.0, heading=0.0)
+                            center=True, lat=0.0, heading=0.0, lane_path=STRAIGHT)
         assert change == 0
     assert oa.lane_idx == 2
 
@@ -491,6 +501,34 @@ def test_replans_right_when_left_outer_lane_becomes_blocked():
     assert (v, change) == (oa.blocked_approach_speed, 0)
 
 
+def test_finishes_merge_before_replanning_unless_immediate_path_is_blocked():
+    oa = _known_lane(2)
+    oa.map.min_hits = 1
+    oa._request(0.0, 1, 'change left')
+    scan = np.array([[0.80, -0.70]])
+    next_box = cam((oa.front + 0.23, 0.0))
+    v, change = oa.step(0.8, False, True, 0.45, cam_obs=next_box,
+                        course_known=True, center=True, lat=0.12, heading=-0.25,
+                        lane_path=STRAIGHT, merge_yaw=0.53, scan_points=scan)
+    assert (v, change) == (0.12, 0)
+    assert oa.reason == 'finish_merge_creep'
+    assert oa.info['merge_steer'] > 0.0 and not oa.change_entry_clear
+
+    immediate_box = cam((oa.front + 0.04, 0.0))
+    v, change = oa.step(0.8, False, True, 0.45, cam_obs=immediate_box,
+                        course_known=True, center=True, lat=0.12, heading=-0.25,
+                        lane_path=STRAIGHT, merge_yaw=0.53, scan_points=scan)
+    assert (v, change) == (0.0, 0)
+    assert oa.reason == 'obstacle_close'
+
+    oa.map.reset()
+    v, change = oa.step(0.8, False, True, 0.45, cam_obs=next_box,
+                        course_known=True, center=True, lat=0.0, heading=0.0,
+                        lane_path=STRAIGHT, merge_yaw=0.53, scan_points=scan)
+    assert (v, change) == (0.0, -1)
+    assert oa.reason == 'replan right'
+
+
 def test_does_not_replan_into_occupied_right_lane():
     oa = _known_lane(2)
     oa.map.min_hits = 1
@@ -518,7 +556,7 @@ def test_stopped_vehicle_can_request_verified_dashed_exit():
     assert (v, change) == (oa.blocked_approach_speed, 0)
 
 
-def test_merge_completes_before_heading_is_fully_aligned_when_body_is_inside():
+def test_merge_waits_for_center_and_heading_alignment_after_body_is_inside():
     oa = _known_lane(2)
     oa.map.min_hits = 1
     _, change = oa.step(0.0, True, True, 0.45, cam_obs=cam((1.20, 0.0)),
@@ -537,6 +575,11 @@ def test_merge_completes_before_heading_is_fully_aligned_when_body_is_inside():
                 oa.step(s, False, True, 0.45, cam_obs=cam(), course_known=True,
                         center=True, lat=lat, heading=heading, lane_path=STRAIGHT, target_new=False)
             assert oa.state == oa.CHANGING
+
+    assert oa.state == oa.CHANGING
+    for frame in range(oa.settle_frames):
+        oa.step(0.70 + frame * 0.01, False, True, 0.45, cam_obs=old_lane_box,
+                course_known=True, center=True, lat=0.02, heading=0.02, lane_path=STRAIGHT)
 
     assert oa.state == oa.ACTIVE
     assert oa.lane_idx == 1

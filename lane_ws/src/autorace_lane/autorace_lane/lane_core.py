@@ -342,21 +342,34 @@ class LaneEstimator:
             # The divider can be yellow too. Check one lane width farther out
             # for the outer boundary of the selected branch.
             chosen = left if bias > 0 else right
-            yellow = cls == YELLOW
-            seed = (None if chosen.poly is None else _shift_poly(chosen.poly, bias * self.width))
-            outer = self._track(xy[yellow], cls[yellow], seed, bias * self.width)
-            if outer.poly is not None and chosen.poly is not None:
-                xs = np.linspace(outer.x_near, outer.x_far, 5)
-                separation = bias * (_polyval(outer.poly, xs) - _polyval(chosen.poly, xs))
-                if np.min(separation) < 0.5 * self.width:
-                    outer = Side()
-            if outer.poly is not None:
-                chosen = outer
-            elif chosen.dashed_ratio >= 0.5:
-                chosen = Side()
             inside = right if bias > 0 else left
-            if chosen.poly is not None or inside.dashed_ratio < 0.5:
-                inside = Side()
+            yellow = cls == YELLOW
+            paired = Side()
+            if bias < 0 and inside.poly is not None and not inside.virtual and inside.dashed_ratio >= 0.5:
+                expected = _shift_poly(inside.poly, -self.width)
+                outer = self._track(xy[yellow], cls[yellow], expected, 0.0, other_poly=inside.poly)
+                lo, hi = max(inside.x_near, outer.x_near), min(inside.x_far, outer.x_far)
+                if outer.poly is not None and hi - lo >= 0.12:
+                    xs = np.linspace(lo, hi, 5)
+                    gap = _polyval(inside.poly, xs) - _polyval(outer.poly, xs)
+                    if np.all((gap >= 0.70 * self.width) & (gap <= 1.30 * self.width)):
+                        paired = outer
+            if paired.poly is not None:
+                chosen = paired
+            else:
+                seed = None if chosen.poly is None else _shift_poly(chosen.poly, bias * self.width)
+                outer = self._track(xy[yellow], cls[yellow], seed, bias * self.width)
+                if outer.poly is not None and chosen.poly is not None:
+                    xs = np.linspace(outer.x_near, outer.x_far, 5)
+                    separation = bias * (_polyval(outer.poly, xs) - _polyval(chosen.poly, xs))
+                    if np.min(separation) < 0.5 * self.width:
+                        outer = Side()
+                if outer.poly is not None:
+                    chosen = outer
+                elif chosen.dashed_ratio >= 0.5:
+                    chosen = Side()
+                if chosen.poly is not None or inside.dashed_ratio < 0.5:
+                    inside = Side()
             left, right = (chosen, inside) if bias > 0 else (inside, chosen)
         elif bias > 0 and left.poly is not None:
             right = Side()

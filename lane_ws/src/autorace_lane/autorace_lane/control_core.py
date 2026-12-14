@@ -408,6 +408,11 @@ class LaneController:
         near = fork_near_path(path) if fork_exit and path_valid else None
         near_k = path_curvature_ahead(near, p)
         direction = int(math.copysign(1, near_k)) if abs(near_k) >= p.curv_ff_min and near_k else 0
+        tangent = near[-1] - near[0] if near is not None else None
+        if fork_b and direction == 0 and tangent is not None and heading is not None:
+            near_heading = math.atan2(tangent[1], tangent[0])
+            if near_heading < -p.fork_b_turn_dead and heading < -p.fork_b_turn_dead:
+                direction = -1
         if direction and direction == self.fork_near_direction:
             self.fork_near_frames += 1
         else:
@@ -512,14 +517,13 @@ class LaneController:
                 kc = curve_ahead(path, p)
                 if want * kc < 0 and (p.curv_block_max <= 0 or abs(want) < p.curv_block_max):
                     want = 0.0
-            # B 출구 보조는 가까운 경로에서 연속으로 우커브를 확인한 뒤에만 사용한다.
+            # A short right-facing path can confirm the B exit even if its fitted curvature is nearly zero.
             if (fork_b and p.fork_b_turn_gain > 0 and heading < -p.fork_b_turn_dead
                     and fork_turn < 0):
                 turn = min(0.30, p.fork_b_turn_gain * (-heading - p.fork_b_turn_dead))
                 want = min(want, -turn)
             if near is not None and (not fork_turn or want * fork_turn < 0.0):
                 # Follow the near tangent until the turn reaches the car.
-                tangent = near[-1] - near[0]
                 tangent_path = np.vstack((near[0], near[0] + 4.0 * tangent))
                 want, target, ld = pure_pursuit(tangent_path, measured_speed, p)
                 want = float(np.clip(want, -0.12, 0.12))
