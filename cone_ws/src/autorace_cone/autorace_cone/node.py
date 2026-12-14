@@ -80,6 +80,7 @@ class ConeNode(Node):
             exit_distance=float(d('exit_distance', 0.6).value), seen_x=float(d('seen_x', -0.05).value), speed=float(d('speed', 0.5).value),
             entry_speed=float(d('entry_speed', 0.0).value),
             entry_speed_distance=float(d('entry_speed_distance', 0.0).value),
+            entry_straight=float(d('entry_straight', 0.0).value),
             max_steer=float(d('max_steer', 0.349).value),
             max_steer_left=float(d('max_steer_left', 0.349).value),
             steer_filter=float(d('steer_filter', 0.5).value),

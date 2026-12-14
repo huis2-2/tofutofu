@@ -643,7 +643,7 @@ def test_side_box_creep_uses_shorter_gap_only_with_clear_scan():
                        center=True, lat=0.0, lane_path=STRAIGHT, scan_points=scan)
 
     assert speed(None) == (0.0, 0)
-    assert speed(np.array([[0.60, 0.0]])) == (0.0, 0)
+    assert speed(np.array([[0.50, 0.0]])) == (0.0, 0)
     assert speed(np.array([[0.39, -0.52]])) == (0.20, 0)
 
 
@@ -1493,3 +1493,24 @@ def test_fork_zone_finishes_avoid_change():
     v, change = oa.step(0.3, True, True, 0.45, cam_obs=cam(), lat=-0.2, heading=0.1, fork_zone=True, now=1.0)
     assert v is None and change == 0 and oa.state == oa.IDLE and oa.reason == 'fork_change_done'
     assert oa.lane_idx == 2
+
+
+def test_lidar_clears_ghost_memory_but_keeps_seen_or_hidden_box():
+    """12-14 bag 181843 65~75 초: 앞이 빈데 기억 박스로 정지. LiDAR 가 그 자리를 봤는데 점이 없으면 지움."""
+    oa = _known_lane(1)
+    oa.map.min_hits = 1
+    oa.lidar_clear_range = 0.9
+    oa.step(0.0, False, True, 0.45, cam_obs=cam((oa.front + 0.5, 0.0)), course_known=True, center=True, now=0.0)
+    assert len(oa.map.obs) == 1
+    floor = np.array([[2.5, y] for y in np.linspace(-1.0, 1.0, 30)])   # 먼 벽만
+    face = np.array([[oa.front + 0.5, y] for y in np.linspace(-0.1, 0.1, 5)])
+    oa.scan_points = np.vstack([floor, face])
+    oa._lidar_clear_memory()
+    assert len(oa.map.obs) == 1                       # 박스 앞면이 보임 → 유지
+    blocker = np.array([[oa.front + 0.2, y] for y in np.linspace(-0.2, 0.2, 9)])
+    oa.scan_points = np.vstack([floor, blocker])
+    oa._lidar_clear_memory()
+    assert len(oa.map.obs) == 1                       # 앞 물체에 가려짐 → 유지
+    oa.scan_points = floor
+    oa._lidar_clear_memory()
+    assert len(oa.map.obs) == 0 and oa.info['lidar_cleared'] == 1

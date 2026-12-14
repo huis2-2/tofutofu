@@ -427,7 +427,8 @@ class ObjAvoid:
                  change_block_sec=0.0, fork_block_sec=0.0, change_review_sec=0.0,
                  side_occupancy_hold_sec=0.0, best_effort_margin=0.0, wall_x2_gap=0.0, wall_tol=0.3,
                  lidar_lane_fix=0.0, lidar_fix_hold=1.0, lidar_fix_frames=3, merge_trigger_gap=0.0,
-                 lidar_box_range=0.0, change_target_gap=0.0, fork_finish_change=False):
+                 lidar_box_range=0.0, change_target_gap=0.0, fork_finish_change=False, merge_extra=0.0,
+                 lidar_veto_gap=0.0, lidar_clear_range=0.0, lidar_x=0.35):
         self.w = lane_width
         self.front = front
         self.check_dist = check_dist
@@ -542,6 +543,14 @@ class ObjAvoid:
         # 갈림길 구간에 들어오면 남은 회피 변경을 완료 처리하고 차선 주행으로 넘김
         self.fork_finish_change = fork_finish_change
         self.change_kind = ''
+        self.merge_extra = merge_extra    # 합류 확인 뒤 이 거리(m) 더 간 다음 정렬
+        self.merge_in_s = None
+        self.cur_s = 0.0
+        # LiDAR 박스는 이 거리(범퍼 기준) 안일 때만 그 차로를 '못 감'으로. 더 멀면 lane_blocked 로 넘겨 best_effort 가능. 0 = 항상
+        self.lidar_veto_gap = lidar_veto_gap
+        # 범퍼 앞 이 거리 안 기억 박스는 LiDAR 점이 없으면 지움. 0 = 끔
+        self.lidar_clear_range = lidar_clear_range
+        self.lidar_x = lidar_x
         self.scan_points = None
         self.edge_fix = {1: -math.inf, -1: -math.inf}   # side → 이 s 까지 그쪽 경계는 점선으로 봄
         self.idx_from_lidar = False
@@ -695,8 +704,13 @@ class ObjAvoid:
         x1 = None if clearance is None else self.front + clearance
         if self.cam_gap(obs, side, x0=-self.car_rear, x1=x1) is not None:
             return 'occupied'
-        if len(self.lidar_raw) and self.cam_gap(self.lidar_raw, side, x0=-self.car_rear, x1=x1) is not None:
-            return 'lidar_occupied'   # 카메라가 놓친 박스도 LiDAR 로 (12-14 bag 175846 50.1 초: 2차로 박스 못 보고 그쪽으로)
+        lg = self.cam_gap(self.lidar_raw, side, x0=-self.car_rear, x1=x1) if len(self.lidar_raw) else None
+        if lg is not None:
+            # 카메라가 놓친 박스도 LiDAR 로 (12-14 bag 175846 50.1 초: 2차로 박스 못 보고 그쪽으로)
+            # 먼 LiDAR 박스는 lane_blocked 로 (12-14 bag 181303 63~80 초: 0.74 m 박스로 막혀 15 초 정지)
+            if self.lidar_veto_gap > 0 and lg > self.lidar_veto_gap:
+                return f'lane_blocked {lg:.2f}'
+            return 'lidar_occupied'
         return None
 
     def _observed_lane_idx(self, s):
@@ -908,7 +922,7 @@ class ObjAvoid:
     def _can_advance_past_side_box(self, s, obs, blocked_gap):
         """옆 차로의 가까운 박스를 지나갈 공간이 있으면 현재 차로에서만 조금 더 전진한다."""
         gap = max(self.blocked_approach_gap, self.stop_gap)
-        short_gap = max(gap - 0.10, self.stop_gap + 0.10)
+        short_gap = max(gap - 0.20, self.stop_gap + 0.05)   # (12-14 bag 181303 52~59 초: 0.40 m 에서 7 초 정지)
         if short_gap < gap and self._lidar_front_clear(short_gap):
             gap = short_gap
         if self.blocked_approach_speed <= 0 or self.lane_ref is None or blocked_gap <= gap:
@@ -984,6 +998,7 @@ class ObjAvoid:
         self.change_target_idx = target if target in (1, 2, 3) else None
         self.change_entry_clear = False
         self.merge_frames = 0
+        self.merge_in_s = None
         self.state = self.CHANGING
         self.reason = reason
         self.change_kind = reason
@@ -1027,9 +1042,15 @@ class ObjAvoid:
         if rear_offset * side <= inside:
             self.merge_frames += 1
             if self.merge_frames >= self.merge_confirm_frames:
-                self.change_entry_clear = True
+                # 들어온 뒤 merge_extra 만큼 더 가서 정렬 시작 (12-14 bag 181303: 너무 일찍 꺾어 정렬)
+                s = getattr(self, 'cur_s', 0.0)
+                if self.merge_in_s is None:
+                    self.merge_in_s = s
+                if s - self.merge_in_s >= self.merge_extra:
+                    self.change_entry_clear = True
         else:
             self.merge_frames = 0
+            self.merge_in_s = None
 
     def _track_heading(self, s, lat, heading, steer):
         """차선 방향 기억: 보이면 갱신, 안 보이면 그 뒤 돈 양을 조향·거리로 적분."""
@@ -1184,14 +1205,18 @@ class ObjAvoid:
         """lidar_obs: 이번 프레임 카메라 박스 중 LiDAR 로 거리까지 맞춘 것 (M,3), 차로 판단·빠른 결정에 우선 사용."""
         if now is None:
             now = time.monotonic()
+        self.cur_s = s
         self.lidar_obs = np.zeros((0, 3)) if lidar_obs is None else np.asarray(lidar_obs, np.float64).reshape(-1, 3)
         self.scan_points = scan_points
-        self.lidar_raw = (lidar_boxes(scan_points, x_max=self.front + self.lidar_box_range)
+        # x_min: 차 옆 점은 빼고 범퍼 앞만 (12-14 bag 181843 54~64 초: 차 오른쪽 (0.1, -0.4) 에 늘 찍히는 차체 부품을
+        #  박스로 봐서 오른쪽 차로 lidar_occupied → 10 초 정지)
+        self.lidar_raw = (lidar_boxes(scan_points, x_min=self.front - 0.02, x_max=self.front + self.lidar_box_range)
                           if self.lidar_box_range > 0 and scan_points is not None else np.zeros((0, 3)))
         self.sweep_boxes = cam_obs if fresh_box_footprints is None else fresh_box_footprints
         if camera_fresh and cam_obs is not None and len(cam_obs):
             self.cam_seen_t = now
         self._clear_stale_memory(now, camera_fresh, cam_obs, lane_ok, lat)
+        self._lidar_clear_memory()
         v, change = self._step(s, left, right, v_lane, allowed, course_known, cam_obs, lat, lane_ok, steer,
                                cone_active, left_tracked, right_tracked, lane_path, center, heading,
                                camera_fresh, target_new, allow_lane_recovery, now,
@@ -1229,6 +1254,41 @@ class ObjAvoid:
         self.map.obs = kept
         self.stale_clears += 1
         self._cleared_now = True
+
+    def _lidar_clear_memory(self):
+        """LiDAR 가 확실히 봐야 할 자리(앞 lidar_clear_range 안, 가려지지 않음)에 점이 하나도 없는 기억 박스는 지운다.
+        (12-14 bag 181843 65~71 초·72.5~75 초: 앞이 비었는데 기억 박스 0.53 m / 0.30 m 로 1·2차로 막힘 → 정지)"""
+        pts = self.scan_points
+        if self.lidar_clear_range <= 0 or pts is None or len(pts) < 20 or not self.map.obs:
+            return
+        pts = np.asarray(pts, np.float64)
+        ang, rng = np.arctan2(pts[:, 1], pts[:, 0] - self.lidar_x), np.hypot(pts[:, 0] - self.lidar_x, pts[:, 1])
+        kept, dropped = [], 0
+        for o in self.map.obs:
+            vx, vy = self.map._to_vehicle(o[0], o[1], self.map.yaw)
+            half = o[2]
+            x0, x1 = vx, vx + self.map.box_depth
+            y0, y1 = vy - half, vy + half
+            if not (self.front + 0.05 < x0 < self.front + self.lidar_clear_range) or abs(vy) > 0.9:
+                kept.append(o)
+                continue
+            m = 0.08
+            inside = ((pts[:, 0] > x0 - m) & (pts[:, 0] < x1 + m) & (pts[:, 1] > y0 - m) & (pts[:, 1] < y1 + m))
+            if inside.any():
+                kept.append(o)
+                continue
+            # 다른 물체에 가려졌으면(같은 방향에 더 가까운 점) 모른다 → 유지
+            a0 = math.atan2(y0, x0 - self.lidar_x)
+            a1 = math.atan2(y1, x0 - self.lidar_x)
+            near = math.hypot(x0 - self.lidar_x, vy) - 0.05
+            shadow = (ang > min(a0, a1)) & (ang < max(a0, a1)) & (rng < near)
+            if shadow.any():
+                kept.append(o)
+                continue
+            dropped += 1
+        if dropped:
+            self.map.obs = kept
+            self.info['lidar_cleared'] = dropped
 
     def _clear_unconfirmed(self, now):
         """다른 박스는 보이지만, 정지한 채 stale_clear_sec 동안 카메라로 다시 확인되지 않은 기억 박스만 지운다.

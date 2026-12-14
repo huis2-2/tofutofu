@@ -466,7 +466,7 @@ class ConeCourse:
                  lidar_create_max_x=1.2, seen_max_y=0.0, lidar_create_max_y=0.0, blind_exit_distance=0.0,
                  collision_horizon=0.0, cone_clearance=0.06, require_entry_target=False,
                  collision_stop_horizon=0.0, collision_crawl_speed=0.10, max_steer_left=None,
-                 entry_speed=0.0, entry_speed_distance=0.0):
+                 entry_speed=0.0, entry_speed_distance=0.0, entry_straight=0.0):
         self.L = wheelbase
         self.body = body   # (x_min, x_max, half_w) 차 몸통. 그 안의 콘은 무시 (drop_body)
         self.collision_horizon = collision_horizon
@@ -525,6 +525,8 @@ class ConeCourse:
         self.speed = speed
         self.entry_speed = entry_speed
         self.entry_speed_distance = entry_speed_distance
+        # 콘 시작 뒤 이 거리(m)는 조향을 작게(직진 위주) → 조금 더 들어가서 회전 (12-14 bag 181303). 0 = 끔
+        self.entry_straight = entry_straight
         self.max_steer = max_steer
         self.max_steer_left = max_steer if max_steer_left is None else max_steer_left
         self.steer_filter = steer_filter
@@ -736,6 +738,8 @@ class ConeCourse:
             self.blind_s = None
             # S 가 완만해서 PP 그대로면 과하게 꺾음 → gain 으로 줄이고 max_steer 로 자름
             delta = max(-self.max_steer, min(self.max_steer_left, delta * self.steer_gain))
+            if self.entry_straight > 0 and s - self.start_s < self.entry_straight:
+                delta *= 0.3
 
         step = self.steer_filter * (delta - self.steer)
         if self.max_steer_step > 0:

@@ -78,7 +78,7 @@ objavoid_node:
                            #   1차로 박스를 0.13 m 앞에서야 판단해 no_path 정지. 먼 박스는 위치는 부정확해도 '있다'는 확실. 0 = 끔
     seen_hold_sec: 1.5     # 마지막으로 본 뒤 이 시간 동안 유지
     lidar_slow_speed: 0.30 # (12-14 bag 142921) LiDAR 가 앞 통로(아래 범위)에서 물체를 보면 카메라보다 먼저 이 속도 이하. 0 = 끔
-    lidar_slow_range: 1.6  # m. 차 앞 범위 (LiDAR 기준 아님, 차 중심 기준 x)
+    lidar_slow_range: 1.1  # (1.6 → 1.1, 12-14 bag 181303: 먼 박스로 감속·정지) m. 차 앞 범위 (LiDAR 기준 아님, 차 중심 기준 x)
     lidar_slow_half_width: 0.5  # m. 좌우 범위 (내 차로 + 옆 차로 절반)
     lidar_slow_points: 4   # 이 개수 이상 점이 있어야 (잡음 제외)
     lidar_slow_sec: 0.5    # 마지막으로 본 뒤 유지 시간
@@ -126,8 +126,11 @@ objavoid_node:
     # (12-14) LiDAR 로 카메라 박스 거리 보정. 카메라는 방향은 정확한데 멀수록 거리가 틀림
     #   (bag 133919: 카메라 1.9~2.5 m ↔ LiDAR 1.2~1.4 m, 0.8 m 안쪽은 0.1 m 차이). 박스 방향 안의 LiDAR 덩어리 앞면으로 거리를 바꿈
     use_lidar: true
-    lidar_box_range: 2.0   # (12-14 bag 175846) LiDAR 점만으로 박스 후보를 만들어 옆 차로 점유(회피 방향)에도 씀. 범퍼에서 m. 0 = 끔
+    lidar_box_range: 1.3   # (2.0 → 1.3, 12-14 bag 181303: 먼 박스로 멈춤) (12-14 bag 175846) LiDAR 점만으로 박스 후보를 만들어 옆 차로 점유(회피 방향)에도 씀. 범퍼에서 m. 0 = 끔
     change_target_gap: 0.9 # (12-14 bag 175846) 변경 중 넘어간 차로 앞 박스(카메라·LiDAR)가 이보다 가까우면 바로 다시 판단. 0 = 끔
+    lidar_veto_gap: 0.6    # (12-14 bag 181303) LiDAR 박스가 이보다 멀면 '못 감' 대신 lane_blocked (best_effort 로 갈 수 있게)
+    lidar_clear_range: 0.9 # (12-14 bag 181843) 범퍼 앞 이 거리 안 기억 박스 자리에 LiDAR 점이 없으면(가려짐 제외) 지움. 0 = 끔
+    merge_extra: 0.12      # (12-14 bag 181303) 합류 확인 뒤 이만큼(m) 더 가서 정렬 시작
     fork_finish_change: true  # (12-14 bag 175846) 갈림길 구간 진입 시 남은 회피 변경 완료 → 차선 주행이 커브
     lidar_x: 0.35          # (0.26 → 0.35, 12-14 실측: 뒷바퀴 축에서 앞으로 35 cm. bag 135218 가까운 박스 역산 0.30~0.37 과 맞음) cone.yaml 과 같게
     lidar_yaw: 3.14159265  # 12-14 bag 133919 에서 180° 가 박스와 99% 맞음

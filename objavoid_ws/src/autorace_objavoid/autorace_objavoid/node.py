@@ -64,6 +64,10 @@ class ObjAvoidNode(Node):
             lidar_box_range=float(d('lidar_box_range', 0.0).value),
             change_target_gap=float(d('change_target_gap', 0.0).value),
             fork_finish_change=bool(d('fork_finish_change', False).value),
+            merge_extra=float(d('merge_extra', 0.0).value),
+            lidar_veto_gap=float(d('lidar_veto_gap', 0.0).value),
+            lidar_clear_range=float(d('lidar_clear_range', 0.0).value),
+            lidar_x=float(d('lidar_x', 0.26).value),
             corridor_half=float(d('corridor_half', 0.17).value),
             change_cooldown=float(d('change_cooldown', 0.6).value),
             exit_distance=float(d('exit_distance', 0.8).value),
@@ -173,7 +177,7 @@ class ObjAvoidNode(Node):
         # LiDAR 로 카메라 박스 거리 보정 (core.lidar_refine). 카메라는 방향은 정확하지만 거리는 멀수록 틀림.
         # LiDAR 장착값은 cone.yaml 과 같게 (12-14 부터 바뀐 위치)
         self.use_lidar = bool(d('use_lidar', False).value)
-        self.lidar_cfg = dict(lidar_x=float(d('lidar_x', 0.26).value), lidar_yaw=float(d('lidar_yaw', 3.14159265).value),
+        self.lidar_cfg = dict(lidar_x=float(self.get_parameter('lidar_x').value), lidar_yaw=float(d('lidar_yaw', 3.14159265).value),
                               flip=bool(d('lidar_flip', False).value), range_min=float(d('lidar_range_min', 0.05).value),
                               range_max=float(d('lidar_range_max', 3.0).value),
                               body=(float(d('body_x_min', -0.10).value), float(d('body_x_max', 0.34).value),
