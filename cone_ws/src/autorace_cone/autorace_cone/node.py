@@ -13,6 +13,7 @@
 카메라 설정은 lane.yaml 의 /** 블록을 같이 읽는다 (launch 에서 lane.yaml + cone.yaml).
 """
 
+import json
 import time
 
 import numpy as np
@@ -20,11 +21,12 @@ import rclpy
 from ackermann_msgs.msg import AckermannDriveStamped
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, Float32MultiArray, Float64, Int8
+from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8, String
 
-from .core import ConeCourse, ConeMap, boxes_to_pixels, clusters, scan_to_points, split_fuse
+from .core import (ConeCourse, ConeMap, boxes_to_pixels, clusters, debug_dict, drop_body, scan_to_points,
+                   split_fuse)
 
 try:
     from autorace_yolo.classes import SIGN_NAMES
@@ -63,14 +65,24 @@ class ConeNode(Node):
         self.fork_stages = [int(x) for x in d('fork_stages', [6, 7]).value]
         self.fork_entry_stage = int(d('fork_entry_stage', 7).value)
         self.passed_stages = [int(x) for x in d('fork_passed_stages', [8]).value]
+        # 갈림길 표지를 못 본 채(코스가 6번에 머묾) 콘에 닿으면 이 구간에서도 시작 허용 (12-10 bag 002518)
+        self.sign_fallback_stages = [int(x) for x in d('sign_fallback_stages', [-9]).value]
         wheelbase = float(d('wheelbase', 0.26).value)
+        # 차 몸통 (뒷바퀴 원점): 이 안의 LiDAR 점·콘은 무시
+        self.body = (float(d('body_x_min', -0.10).value), float(d('body_x_max', 0.34).value),
+                     float(d('body_half_width', 0.12).value))
         self.core = ConeCourse(
+            body=self.body,
             wheelbase=wheelbase,
             roi_x=(float(d('roi_x_min', -0.3).value), float(d('roi_x_max', 2.0).value)),
             roi_y=float(d('roi_y', 1.2).value), lookahead=float(d('lookahead', 0.5).value),
             half_gap=float(d('half_gap', 0.25).value), min_cones=int(d('min_cones', 1).value),
-            exit_distance=float(d('exit_distance', 0.6).value), speed=float(d('speed', 0.5).value),
+            exit_distance=float(d('exit_distance', 0.6).value), seen_x=float(d('seen_x', -0.05).value), speed=float(d('speed', 0.5).value),
+            entry_speed=float(d('entry_speed', 0.0).value),
+            entry_speed_distance=float(d('entry_speed_distance', 0.0).value),
+            entry_straight=float(d('entry_straight', 0.0).value),
             max_steer=float(d('max_steer', 0.349).value),
+            max_steer_left=float(d('max_steer_left', 0.349).value),
             steer_filter=float(d('steer_filter', 0.5).value),
             steer_gain=float(d('steer_gain', 1.0).value),
             max_steer_step=float(d('max_steer_step', 0.0).value),
@@ -78,6 +90,21 @@ class ConeNode(Node):
             start_dist=float(d('start_dist', 0.8).value),
             start_max_y=float(d('start_max_y', 0.6).value),
             entry_left_dist=float(d('entry_left_dist', 0.0).value),
+            min_target_x=float(d('min_target_x', 0.0).value),
+            min_row_sep=float(d('min_row_sep', 0.0).value),
+            row_tol=float(d('row_tol', 0.12).value),
+            pair_max=float(d('pair_max', 0.0).value),
+            lidar_create=bool(d('lidar_create', False).value),
+            lidar_create_max_x=float(d('lidar_create_max_x', 1.2).value),
+            lidar_create_max_y=float(d('lidar_create_max_y', 0.0).value),
+            entry_left_max_y=float(d('entry_left_max_y', 0.0).value),
+            seen_max_y=float(d('seen_max_y', 0.0).value),
+            blind_exit_distance=float(d('blind_exit_distance', 0.0).value),
+            collision_horizon=float(d('collision_horizon', 0.0).value),
+            collision_stop_horizon=float(d('collision_stop_horizon', 0.0).value),
+            collision_crawl_speed=float(d('collision_crawl_speed', 0.10).value),
+            cone_clearance=float(d('cone_clearance', 0.06).value),
+            require_entry_target=bool(d('require_entry_target', False).value),
             arm_distance=float(d('arm_distance', 3.0).value),
             require_yolo=bool(d('require_yolo', True).value),
             link_max=float(d('link_max', 0.7).value),
@@ -97,7 +124,7 @@ class ConeNode(Node):
                     int(d('image_width', 640).value), int(d('image_height', 480).value),
                     d('calib_file', '').value, float(d('cam_x', 0.33).value), 0.0,
                     float(d('cam_h', 0.115).value), float(d('pitch_deg', 40.0).value),
-                    float(d('hfov_deg', 100.0).value))
+                    float(d('hfov_deg', 100.0).value), float(d('pitch_trim_deg', 0.0).value))
             except ImportError:
                 self.get_logger().error('autorace_lane 없음 (lane_ws source) → 카메라 콘 사용 안 함')
 
@@ -110,12 +137,25 @@ class ConeNode(Node):
         self.lidar_t = 0.0
         self.pub = self.create_publisher(AckermannDriveStamped, '/mission/cone/command_06', 10)
         self.active_pub = self.create_publisher(Bool, '/cone/active', 10)
+        # 콘 입구 전 미리 감속: 갈림길 지난 뒤 YOLO 가 콘을 보면(arm_distance 안) 콘 주행 시작 전부터 mux 최종 속도를 approach_speed 로.
+        # 12-10 bag 135651 70.6~76.1 초: YOLO 는 5.5 초 전부터 콘을 봤는데 바닥 좌표 콘이 없어 대기, 그동안 objavoid watch_speed
+        # 0.5 m/s 로 와서 B 길 입구 첫 콘(오른쪽 35°, 0.82 m)을 최대 조향으로도 못 돌아 충돌. 0 = 끔
+        self.approach_speed = float(self.declare_parameter('approach_speed', 0.0).value)
+        self.cap_pub = self.create_publisher(Float32, '/mux/speed_cap', 10)
+        self.fork_passed_pub = self.create_publisher(Bool, '/cone/fork_passed', 10)
+        self.cone_done = False      # 콘 주행을 한 번 마치면 다시 상한 걸지 않음
+        # 콘 구간 동안 판단 진단 (JSON): 왼/오 줄, 경로, 목표점, 조향, 입력 콘 (로스백 분석용)
+        self.debug_pub = self.create_publisher(String, '/cone/debug', 10)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        # lane_node 가 추정한 카메라 각도 보정 (transient local: 늦게 떠도 마지막 값을 받음)
+        self.create_subscription(Float32, '/camera/pitch_trim', self.on_pitch_trim, QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(Float32MultiArray, '/yolo/detections', self.on_dets, 10)
         self.create_subscription(Bool, '/yolo/cone', self.on_yolo, 10)
         self.create_subscription(Float64, '/encoder/distance', lambda m: setattr(self, 's', m.data), 10)
         self.create_subscription(Int8, '/course/stage', self.on_stage, 10)
         self.create_subscription(Int8, '/yolo/LR_sign', self.on_fork_sign, 10)
+        self.create_subscription(Int8, '/fork/side', self.on_fork_side, 10)
         self.create_subscription(AckermannDriveStamped, '/drive/cmd',
                                  lambda m: setattr(self, 'steer_cmd', m.drive.steering_angle), 10)
         self.create_timer(1.0 / 30.0, self.tick)
@@ -124,6 +164,7 @@ class ConeNode(Node):
         self.last_reason_t = 0.0
         self.fork_sign_s = None     # 갈림길 표지를 마지막으로 본 거리
         self.fork_passed = False    # 한 번 지나면 고정
+        self.fork_side = 0
 
     def on_stage(self, msg):
         st = int(msg.data)
@@ -137,11 +178,16 @@ class ConeNode(Node):
         if self.stage < 0 or self.stage in self.fork_stages:
             self.fork_sign_s = self.s   # 표지가 계속 보이는 동안 갱신 → 마지막으로 본 곳 기준
 
+    def on_fork_side(self, msg):
+        self.fork_side = int(msg.data)
+
     def fork_ok(self):
         if not self.require_fork or self.fork_passed or self.stage < 0:
             return True   # stage -1 = 코스 노드 없이 콘만 단독 시험
         if self.stage in self.passed_stages:
             self.fork_passed = True
+        elif self.stage in self.sign_fallback_stages and self.fork_sign_s is None:
+            return True
         elif self.fork_sign_s is not None and self.s - self.fork_sign_s >= self.fork_pass_distance:
             self.fork_passed = True
             self.get_logger().info(f'갈림길 통과 (표지 뒤 {self.s - self.fork_sign_s:.2f} m) → 콘 시작 허용')
@@ -169,9 +215,17 @@ class ConeNode(Node):
     def on_scan(self, msg):
         if not self.use_lidar:
             return
-        pts = scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar)
+        pts = drop_body(scan_to_points(np.array(msg.ranges), msg.angle_min, msg.angle_increment, **self.lidar),
+                        self.body)
         self.lidar_cones = clusters(pts, self.cluster_gap, self.max_size)
         self.lidar_t = time.monotonic()
+
+    def on_pitch_trim(self, msg):
+        if self.ground is not None and hasattr(self.ground, 'trimmed_H') and \
+                abs(float(msg.data) - self.ground.pitch_trim_deg) >= 0.01:
+            self.get_logger().info(f'카메라 각도 보정 {self.ground.pitch_trim_deg:+.2f}° → {msg.data:+.2f}°')
+            self.ground.H = self.ground.trimmed_H(float(msg.data))
+            self.ground.pitch_trim_deg = float(msg.data)
 
     def tick(self):
         now = time.monotonic()
@@ -190,10 +244,20 @@ class ConeNode(Node):
         # 시작: 카메라 콘 필수 (기둥 같은 작은 LiDAR 물체로 시작하지 않게).
         # 코스 8번이면 YOLO cone 이벤트 없이도, 6·7번이면 YOLO cone 확인이 있어야
         known = self.stage in self.known_stages
+        fork_ok = self.fork_ok()
+        self.fork_passed_pub.publish(Bool(data=self.fork_passed))
         out = self.core.step(self.s, cones, self.steer_cmd, allowed, course_known=known,
                              cam_count=n_cam if n_cam is not None else 0, lidar_only=extra,
-                             fork_ok=self.fork_ok())
+                             fork_ok=fork_ok, allow_entry_left=self.fork_side != 1)
         active = out is not None
+        just_ended = self.was_active and not active
+        if just_ended:
+            self.cone_done = True
+        if allowed and self.core.entry_blocked:
+            self.cap_pub.publish(Float32(data=0.0))
+        elif self.approach_speed > 0 and allowed and not self.cone_done and (
+                self.core.active or (self.s < self.core.armed_until and fork_ok)):
+            self.cap_pub.publish(Float32(data=self.approach_speed))
         if active != self.was_active:
             self.get_logger().info(
                 f'cone {"시작" if active else "종료"} ({self.core.reason}, 구간 {self.stage}, '
@@ -207,6 +271,9 @@ class ConeNode(Node):
                 f'cone 대기: {self.core.reason} (구간 {self.stage}, 갈림길 {fork}, 카메라 콘 {n_cam}, '
                 f'LiDAR 군집 {len(lid)}, YOLO cone {"봄" if self.yolo_seen else "못 봄"})')
         self.active_pub.publish(Bool(data=active))
+        if self.core.active or just_ended:
+            self.debug_pub.publish(String(data=json.dumps(
+                debug_dict(self.core, self.s, out[0] if active else None, cam, lid), ensure_ascii=False)))
         if not active:
             return
         m = AckermannDriveStamped()

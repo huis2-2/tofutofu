@@ -9,6 +9,10 @@ import numpy as np
 @dataclass
 class ControlParams:
     wheelbase: float = 0.26
+    straight_lookahead: float = 0.0   # m. 직선(경로 방향 변화 < straight_max_turn, 앞 곡률 0, 지도 코너 아님)이고
+                                      #   straight_min_speed 이상이면 Ld 를 이만큼 이상으로. 0 = 끔
+    straight_max_turn: float = 0.12   # rad
+    straight_min_speed: float = 0.5   # m/s
     lookahead_min: float = 0.35
     lookahead_max: float = 1.20
     lookahead_base: float = 0.25   # Ld = base + gain * v
@@ -35,6 +39,9 @@ class ControlParams:
     head_floor_gain: float = 0.0   # 오른쪽(안쪽) 선만 보이고 경로 방향(heading)이 오른쪽으로 head_floor_dead 보다 크면
                                    #   최소 이만큼 × (|heading| − dead) 오른쪽 조향 (PP 는 가까운 점만 봐서 0 일 때). 0 = 끔
     head_floor_dead: float = 0.10  # rad. 이보다 작은 heading 은 무시 (직선 흔들림)
+    fork_a_right_limit: float = 0.0  # A 구간 단일 왼쪽 선에서 허용하는 우조향 (0 = 보호 끔)
+    fork_b_turn_gain: float = 0.0  # B 출구에서 우커브가 확인될 때 경로 방향에 비례하는 최소 우조향
+    fork_b_turn_dead: float = 0.10  # B 출구 우조향 보조를 시작할 경로 방향 오차
     outer_far_x: float = 0.0       # m. 왼쪽(우커브 바깥) 선만 보이고 경로가 이보다 멀리서 시작하면 = 우커브 한가운데서
                                    #   바깥을 향함 → 오른쪽으로 최소 outer_far_steer. 0 = 끔 (curve_right_only 일 때만)
     outer_far_steer: float = 0.25  # rad. 그때 오른쪽 최소 조향
@@ -43,6 +50,10 @@ class ControlParams:
                                    #   → 오른쪽 최소 outer_head_steer. 0 = 끔. 경로가 짧고 휘어 PP 가 직진만 겨눌 때
                                    #   (12-07 bag 140237 라바콘 전 우커브: heading −0.6~−1.2 인데 조향 −0.07 → 바깥으로)
     outer_head_steer: float = 0.35 # rad. 그때 오른쪽 최소 조향
+    map_corner_gain: float = 0.0   # 지도상 코너 안(/map/hint lost_steer)인데 바깥 선만 보이면 지도 조향 × 이 값을 최소 조향으로. 0 = 끔
+    map_corner_min: float = 0.2    # rad. 지도 조향이 이보다 클 때만 (코너 안)
+    map_corner_min_head: float = 0.0  # rad. 카메라 경로 방향 |heading| 이 이보다 클 때만 (바깥 선이 앞을 가로지름). 0 = 검사 안 함
+    head_floor_map_gate: float = 0.0  # 1 = 지도(/map/hint)가 있으면 코너 감속 거리(speed_cap < 99) 안에서만 head_floor. 0 = 지도 무시
     outer_head_frames: float = 3.0 # 연속 프레임 수
     curv_ff_hold: float = 0.0      # s. ff 가 약해지거나 꺼지면 바로 떨어뜨리지 않고 이 시간에 걸쳐 줄임 (0 = 바로).
                                    #   선이 깜빡여(바깥 선만 ↔ 양쪽) ff 가 −20° ↔ 0 으로 튀며 와리가리하는 것 방지
@@ -82,6 +93,7 @@ class ControlParams:
     lost_search_dist: float = 0.0  # m. 놓친 뒤 이 거리까지만 찾고 그래도 없으면 정지. 0 = 끔
     lost_search_speed: float = 0.3  # m/s
     lost_search_curve_sec: float = 1.0  # s. 놓치기 전 이 시간 안에 커브가 보였어야 그쪽으로 찾음
+    lost_search_dir_sec: float = 2.0    # s. 찾는 방향 = 이 시간 동안 본 커브 곡률 합의 부호 (마지막 한 프레임 X)
     lost_creep_dist: float = 0.0   # m. 놓치고 찾기·유지까지 끝나도 못 찾으면 서지 않고 조향 0 으로 이 거리까지 천천히 직진하며
                                    #   다시 찾기 (선이 1 m 앞에만 보이면 서 있어서는 영영 못 잡음). 0 = 끔
     lost_creep_speed: float = 0.3  # m/s
@@ -136,9 +148,21 @@ def lookahead_point(path, ld):
     return p0 + t * (p1 - p0)
 
 
-def pure_pursuit(path, speed, p: ControlParams):
+def path_is_straight(path, p: ControlParams):
+    """경로 첫 구간과 끝 구간 방향 차이가 straight_max_turn 보다 작고 길이가 0.4 m 이상이면 직선."""
+    if path is None or len(path) < 4:
+        return False
+    if float(np.hypot(*(path[-1] - path[0]))) < 0.4:
+        return False
+    a0 = math.atan2(*(path[1] - path[0])[::-1])
+    a1 = math.atan2(*(path[-1] - path[-2])[::-1])
+    return abs(math.remainder(a1 - a0, 2 * math.pi)) < p.straight_max_turn
+
+
+def pure_pursuit(path, speed, p: ControlParams, ld_floor=0.0):
     ld = float(np.clip(p.lookahead_base + p.lookahead_gain * max(0.0, speed),
                        p.lookahead_min, p.lookahead_max))
+    ld = max(ld, ld_floor)
     tx, ty = lookahead_point(path, ld)
     ld_act = max(1e-3, math.hypot(tx, ty))
     alpha = math.atan2(ty, tx)
@@ -187,6 +211,18 @@ def curve_ahead(path, p: ControlParams, kmax=None):
     if kmax > 0:
         k = float(np.clip(k, -kmax, kmax))
     return k
+
+
+def fork_near_path(path):
+    """Return at most the first 32 cm of a path when it starts near the car."""
+    if len(path) < 3 or path[0, 0] > 0.85:
+        return None
+    distance = np.r_[0.0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
+    if distance[-1] < 0.22:
+        return None
+    end = min(0.32, distance[-1])
+    endpoint = [np.interp(end, distance, axis) for axis in path.T]
+    return np.vstack((path[distance < end], endpoint))
 
 
 def curvature_floor(want, path, p: ControlParams, single=False, heading=None, only_line=0):
@@ -305,6 +341,7 @@ class LaneController:
         self.last_heading = 0.0      # 마지막 유효 프레임의 경로 방향
         self.curve_sign = 0          # 최근에 본 커브 방향 (+1 왼쪽 / -1 오른쪽)
         self.curve_t = None
+        self.curve_hist = []         # (시각, 곡률) 최근 커브 기록 → 찾기 방향은 lost_search_curve_sec 동안의 합
         self.search_dir = 0          # 차선 다시 찾기: 꺾는 방향 (0 = 안 함)
         self.search_odo = None       # 찾기 시작한 엔코더 거리
         self.search_done = False     # 이번 놓침에서 찾기를 끝냈거나 안 하기로 함
@@ -313,6 +350,9 @@ class LaneController:
         self.head_n = 0              # outer_head 연속 프레임 수
         self.ff_mem, self.ff_t = 0.0, None   # curv_ff_hold: 최근 가장 센 ff 와 그 시각
         self.inner_t = None          # inner_slow: 마지막으로 우커브 입구(T_INNER)를 본 시각
+        self.fork_a_guard = False
+        self.fork_near_direction = 0
+        self.fork_near_frames = 0
 
     def _trust(self, lat, heading):
         """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
@@ -327,18 +367,28 @@ class LaneController:
         self.prev_valid, self.prev_lat, self.prev_heading = True, lat, heading
         return self.stable >= p.trust_frames
 
-    def step(self, *args, free_lr=False, head_floor=True, creep=True, **kw):
+    def step(self, *args, free_lr=False, head_floor=True, creep=True, curve_preview=None,
+             first_curve=False, curve_ff_scale=1.0, overrides=None, **kw):
         """free_lr: 왼쪽 조향이 정상인 미션 구간(갈림길 등)이면 True → 우커브 전용 처리
         (curve_right_only, curv_block_counter) 를 끈다. 12-07 bag 134403: 갈림길 B 경로 왼쪽 굽이에서
         PP 가 왼쪽 +0.2~+0.87 을 원했는데 0 으로 묶여 직진 → 경로 밖으로 0.55 m."""
-        if not free_lr and head_floor and creep:
+        if (not free_lr and head_floor and creep and curve_preview is None and not first_curve
+                and curve_ff_scale == 1.0 and not overrides):
             return self._step(*args, **kw)
         base = self.p
         ch = {} if head_floor else {'head_floor_gain': 0.0}   # head_floor_stages 밖이면 heading 바닥 조향 끔
+        if curve_preview is not None:
+            ch['curv_ff_x'] = curve_preview
+        if curve_ff_scale != 1.0:
+            ch.update(curv_ff=base.curv_ff * curve_ff_scale, curv_ff_outer=base.curv_ff_outer * curve_ff_scale)
+        if first_curve:
+            ch['curv_ff_sharp_k'] = 0.8
         if not creep:
             ch['lost_creep_dist'] = 0.0                      # lost_creep_stages 밖이면 직진 재탐색 끔
         if free_lr:
             ch.update(curve_right_only=0.0, curv_block_counter=0.0)
+        if overrides:
+            ch.update(overrides)
         self.p = replace(base, **ch)
         try:
             return self._step(*args, **kw)
@@ -346,7 +396,8 @@ class LaneController:
             self.p = base
 
     def _step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
-              hint=None, odo=None, single=False, only_line=0, bias=0, inner=False):
+              hint=None, odo=None, single=False, only_line=0, bias=0, inner=False, fork_a=False, fork_b=False,
+              fork_exit=False):
         """lat: 횡오차 (m, /lane/target).
         hint: 지도 보조 (map_node /map/hint 를 dict 로, 없으면 None → 예전과 완전히 같음)
               {'speed_cap': m/s, 'lost_steer': rad, 'lost_speed': m/s (0 = 끔), 'lost_dist': m}
@@ -355,12 +406,43 @@ class LaneController:
         p = self.p
         info = {}
         steer_prev = self.steer
-        if valid and path is not None and len(path) >= 2:
+        mapped_right = hint is not None and hint.get('lost_steer', 0.0) < -p.map_corner_min
+        path_valid = valid and path is not None and len(path) >= 2
+        near = fork_near_path(path) if fork_exit and path_valid else None
+        near_k = path_curvature_ahead(near, p)
+        direction = int(math.copysign(1, near_k)) if abs(near_k) >= p.curv_ff_min and near_k else 0
+        tangent = near[-1] - near[0] if near is not None else None
+        if fork_b and direction == 0 and tangent is not None and heading is not None:
+            near_heading = math.atan2(tangent[1], tangent[0])
+            if near_heading < -p.fork_b_turn_dead and heading < -p.fork_b_turn_dead:
+                direction = -1
+        if direction and direction == self.fork_near_direction:
+            self.fork_near_frames += 1
+        else:
+            self.fork_near_frames = int(bool(direction))
+        self.fork_near_direction = direction
+        fork_turn = direction if self.fork_near_frames >= 3 else 0
+        if not fork_a or p.fork_a_right_limit <= 0 or mapped_right:
+            self.fork_a_guard = False
+        elif path_valid:
+            self.fork_a_guard = single and only_line > 0
+        if path_valid:
             self.last_valid_t = t
             trusted = self._trust(lat, heading)
-            want, target, ld = pure_pursuit(path, measured_speed, p)
+            # 12-10 bag 001327 19.5·27.1·28.7 초: 직선 0.85 m/s 에서 Ld 0.46 m → 오른쪽으로 15 cm 밀린 걸 왼쪽 끝까지(+0.34)
+            # 꺾고 (조향 반응 0.2~0.25 초 늦음) 넘어가서 와리가리. 직선에서 빠를 때만 멀리 본다 (커브 입구는 그대로)
+            ld_floor = 0.0
+            if p.straight_lookahead > 0 and measured_speed >= p.straight_min_speed and \
+                    (hint is None or float(hint.get('speed_cap', 99.0)) >= 98.0) and \
+                    curve_ahead(path, p) == 0.0 and path_is_straight(path, p):
+                ld_floor = p.straight_lookahead
+            want, target, ld = pure_pursuit(path, measured_speed, p, ld_floor)
             pp = want
             want, ff = curvature_floor(want, path, p, single, heading, only_line)
+            if self.fork_a_guard and ff < 0.0:
+                want, ff = pp, 0.0
+            if self.fork_a_guard and self.ff_mem < 0.0:
+                self.ff_mem, self.ff_t = 0.0, None
             if p.curv_ff_hold > 0:
                 held = 0.0
                 if self.ff_t is not None and t - self.ff_t < p.curv_ff_hold:
@@ -371,8 +453,15 @@ class LaneController:
                     ff = held                               # 약해짐/꺼짐 → 서서히
                     want = min(want, ff) if ff < 0 else max(want, ff)
             kc_now = curve_ahead(path, p)
+            if self.fork_a_guard:
+                kc_now = max(0.0, kc_now)
+                self.curve_hist = [(tt, k) for tt, k in self.curve_hist if k >= 0.0]
+                if self.curve_sign < 0:
+                    self.curve_sign, self.curve_t = 0, None
             if kc_now != 0.0:
                 self.curve_sign, self.curve_t = (1 if kc_now > 0 else -1), t
+                self.curve_hist.append((t, kc_now))
+            self.curve_hist = [h for h in self.curve_hist if t - h[0] < p.lost_search_dir_sec]
             self.last_heading = heading
             self.search_odo, self.search_done, self.search_dir = None, False, 0
             self.creep_odo = None
@@ -386,8 +475,12 @@ class LaneController:
                 elif abs(pp) >= p.lat_i_steer and p.lat_i_decay > 0:
                     self.lat_i *= max(0.0, 1.0 - p.lat_i_decay * dt)
                 want += self.lat_i
+            # 12-09 bag 193115 36.0 초: 3구간 시작(코너 4.3 m 앞) 오른쪽 선만 멀리 보여 heading −0.47 로 잘못 나옴 →
+            # head_floor 가 −0.37 rad 로 꺾어 와리가리 시작. 지도가 있으면 코너 근처에서만
+            near_corner = (p.head_floor_map_gate <= 0 or hint is None or
+                           float(hint.get('speed_cap', 99.0)) < 98.0)
             if p.head_floor_gain > 0 and heading is not None and bias == 0 and only_line < 0 and \
-                    p.curve_right_only > 0 and heading < -p.head_floor_dead:
+                    p.curve_right_only > 0 and heading < -p.head_floor_dead and near_corner:
                 # 12-08 bag 170521 17.6~18.8 초: 3구간 끝 우커브 입구, 안쪽(오른쪽) 선만 보이고 경로 방향 −0.15~−0.31 rad 인데
                 # 경로 시작이 0.6 m 앞이라 PP 가 그 시작점만 겨눠 −0.02 → 1.3 m/s 로 1.2 초 직진 → 선이 화면 밖 → 정지
                 # 오른쪽(안쪽) 선만 보이고 경로가 오른쪽으로 꺾여 있을 때만 (우커브 입구). 갈림길(bias)·free_lr 구간 제외
@@ -409,12 +502,36 @@ class LaneController:
             outer_head = head_now and self.head_n >= p.outer_head_frames
             if outer_head:
                 want = min(want, -p.outer_head_steer)
-            if p.curv_block_counter > 0:
+            map_corner = False
+            if p.map_corner_gain > 0 and hint is not None and bias == 0:
+                # 12-09 bag 193115 3구간 우커브 40.7~41.8 초: 지도는 코너 안(−0.39 rad)인데 바깥(왼쪽) 선만 보여
+                # 경로가 왼쪽(+0.25~+0.8 rad)을 향함 → 1.3 초 직진하다 바깥 선까지 밀림
+                ms = float(hint.get('lost_steer', 0.0))
+                # 12-10 bag 002518 26.7~27.1 초: 지도가 코너를 0.4 초 일찍 잡음. 경로는 거의 직진(+0.12~−0.15)인데
+                # −0.39 로 미리 꺾음 → 양쪽 선 보이자 풀림 → 실제 코너에서 다시 꺾음. 경로가 크게 틀어져 보일 때만
+                head_ok = p.map_corner_min_head <= 0 or (heading is not None and abs(heading) >= p.map_corner_min_head)
+                if abs(ms) > p.map_corner_min and only_line * ms < 0 and head_ok:
+                    floor = ms * p.map_corner_gain
+                    want = min(want, floor) if floor < 0 else max(want, floor)
+                    map_corner = True
+            if p.curv_block_counter > 0 and not map_corner:
                 # 앞에 커브가 보이는데 반대쪽으로 꺾으려 하면 0 으로 묶음 (커브 직전 2차식 착시로 PP 가 반대쪽을 겨눔.
                 # 12-04 bag 164418: 우커브 직전 0.45 초 왼쪽/직진 → 바깥 선 넘음)
                 kc = curve_ahead(path, p)
                 if want * kc < 0 and (p.curv_block_max <= 0 or abs(want) < p.curv_block_max):
                     want = 0.0
+            # A short right-facing path can confirm the B exit even if its fitted curvature is nearly zero.
+            if (fork_b and p.fork_b_turn_gain > 0 and heading < -p.fork_b_turn_dead
+                    and fork_turn < 0):
+                turn = min(0.30, p.fork_b_turn_gain * (-heading - p.fork_b_turn_dead))
+                want = min(want, -turn)
+            if near is not None and (not fork_turn or want * fork_turn < 0.0):
+                # Follow the near tangent until the turn reaches the car.
+                tangent_path = np.vstack((near[0], near[0] + 4.0 * tangent))
+                want, target, ld = pure_pursuit(tangent_path, measured_speed, p)
+                want = float(np.clip(want, -0.12, 0.12))
+            if self.fork_a_guard:
+                want = max(want, -p.fork_a_right_limit)
             lo, hi = steer_limits(p)
             delta = float(np.clip(want, lo, hi))
             self.steer += p.steer_filter * (delta - self.steer)
@@ -440,7 +557,7 @@ class LaneController:
             if hint is not None:
                 v = min(v, hint['speed_cap'])   # 지도: 코너 전 감속 / 카메라 의심 (낮추기만)
             self.lost_odo = None
-            info = {'outer_far': outer_far, 'outer_head': outer_head, 'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
+            info = {'outer_far': outer_far, 'outer_head': outer_head, 'map_corner': map_corner, 'target': target, 'ld': ld, 'kappa': kappa, 'want': want, 'sat': sat, 'ff': ff, 'lat_i': self.lat_i,
                     'pp': pp, 'delta': delta,
                     'trusted': trusted}
         elif self._map_lost_follow(hint, odo):
@@ -475,6 +592,10 @@ class LaneController:
             self.prev_valid = False
             self.lat_i = 0.0
             v = 0.0
+        if self.fork_a_guard:
+            self.steer = max(self.steer, -p.fork_a_right_limit)
+            if not path_valid and (self.last_valid_t is None or t - self.last_valid_t >= p.lost_hold_sec):
+                v = 0.0
         # 가속만 제한 (감속은 즉시). 출발할 때는 start_speed 까지 바로 (바퀴가 겨우 도는 느린 구간 건너뛰기)
         if v > self.speed_cmd:
             floor = min(v, p.start_speed) if p.start_speed > 0 else 0.0
@@ -500,8 +621,12 @@ class LaneController:
         if p.lost_search_dist <= 0 or odo is None or self.search_done:
             return False
         if self.search_odo is None:
-            d = self.curve_sign if (self.curve_t is not None
-                                    and t - self.curve_t < p.lost_search_curve_sec) else 0
+            # 마지막 한 프레임 방향이 아니라 최근 lost_search_curve_sec 동안 곡률 합의 부호.
+            # 12-09 bag 235735 63.1~63.3 초: 갈림길 뒤 우커브(k −1~−3, 0.6 초) 끝에 2차식 오차로 왼쪽 +0.5~0.8 이
+            # 0.17 초 → 63.76 초 놓치자 왼쪽으로 끝까지 꺾음 (콘 입구에서 왼쪽으로 감)
+            recent = self.curve_t is not None and t - self.curve_t < p.lost_search_curve_sec
+            ksum = sum(k for tt, k in self.curve_hist if t - tt < p.lost_search_dir_sec)
+            d = (1 if ksum > 0 else -1) if (recent and ksum != 0.0) else 0
             if p.curve_right_only > 0:
                 # 커브는 전부 우회전 → 찾는 방향은 오른쪽뿐. 바깥 선만 멀리 가로질러 보이다 놓치면 마지막 경로 방향이
                 # 왼쪽 +49° 같은 착시라 방향 검사는 건너뜀 (12-04 bag 212715 48.8 초: 검사에 걸려 안 찾고 정지)

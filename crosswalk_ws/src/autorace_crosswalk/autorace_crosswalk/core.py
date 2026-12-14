@@ -65,7 +65,8 @@ class CrosswalkMission:
 
     def __init__(self, stop: StopAtLine, trigger_dist=1.0, hold_sec=3.5, stop_speed=0.02,
                  pass_distance=0.8, max_count=1, signal_ignore_sec=4.0, min_trigger=0.15,
-                 arrival_distance=0.05, arrival_frames=3, approach_entry_ratio=0.9):
+                 arrival_distance=0.05, arrival_frames=3, approach_entry_ratio=0.9,
+                 target_lock_distance=0.0, approach_exponent=0.5):
         self.stop = stop
         self.trigger_dist = trigger_dist
         self.min_trigger = min_trigger
@@ -83,8 +84,11 @@ class CrosswalkMission:
         self.arrival_frames = max(1, arrival_frames)
         self.arrival_count = 0
         self.approach_entry_ratio = max(0.0, min(1.0, approach_entry_ratio))
+        self.approach_exponent = max(0.01, approach_exponent)
         self.approach_start_speed = None
         self.approach_start_distance = None
+        self.target_lock_distance = target_lock_distance
+        self.target_locked = False
 
     def _approach_speed(self, s, v_lane):
         remaining = self.stop.remaining(s)
@@ -93,7 +97,7 @@ class CrosswalkMission:
                 self.approach_start_speed = self.approach_entry_ratio * v_lane
                 self.approach_start_distance = remaining
             fraction = min(1.0, remaining / self.approach_start_distance)
-            v_lane = min(v_lane, self.approach_start_speed * math.sqrt(fraction))
+            v_lane = min(v_lane, self.approach_start_speed * fraction ** self.approach_exponent)
         return self.stop.speed(s, v_lane)
 
     def on_signal(self, t):
@@ -112,18 +116,27 @@ class CrosswalkMission:
                 self.stop.reset()
                 self.approach_start_speed = None
                 self.approach_start_distance = None
+                self.target_locked = False
             else:
                 return None
         if self.state == self.APPROACH:
-            if observation_new:
+            remaining = self.stop.remaining(s)
+            if (remaining is not None and self.target_lock_distance > 0
+                    and remaining <= self.target_lock_distance):
+                self.target_locked = True
+            if observation_new and not self.target_locked:
                 self.stop.observe(crosswalk_dist, s)
             v = self._approach_speed(s, v_lane)
             remaining = self.stop.remaining(s)
-            at_target = remaining is not None and abs(remaining) <= self.stop.tolerance
+            if (remaining is not None and self.target_lock_distance > 0
+                    and remaining <= self.target_lock_distance):
+                self.target_locked = True
+            at_target = (remaining is not None and remaining <= self.stop.tolerance
+                         and (self.target_locked or remaining >= -self.stop.tolerance))
             stopped = math.isfinite(v_meas) and abs(v_meas) < self.stop_speed
             # 가까운 선은 감속 목표 갱신의 min_measure보다 작아도 도착 확인에 쓴다.
             # 타이머 재호출로 같은 영상 한 장을 여러 관측으로 세지 않는다.
-            if not stopped or not 0.0 <= crosswalk_dist <= self.arrival_distance:
+            if self.target_locked or not stopped or not 0.0 <= crosswalk_dist <= self.arrival_distance:
                 self.arrival_count = 0
             elif observation_new:
                 self.arrival_count += 1
@@ -137,7 +150,7 @@ class CrosswalkMission:
                 return 0.0
             return v
         if self.state == self.HOLD:
-            if abs(self.stop.remaining(s)) > self.stop.tolerance:
+            if self.stop.remaining(s) > self.stop.tolerance:
                 self.state = self.APPROACH
                 return self._approach_speed(s, v_lane)
             if not math.isfinite(v_meas) or abs(v_meas) >= self.stop_speed:

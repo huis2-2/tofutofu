@@ -188,3 +188,25 @@ def test_speed_offset_raises_slow_target_before_the_lane_cap():
     assert abs(mission.step(0.25, 1.0, 0.8, stage=4) - 0.66) < 1e-6
     assert mission.step(0.35, 0.5, 0.8, stage=4) == 0.5
     assert mission.step(0.45, 0.0, 0.8, stage=4) == 0.0
+
+
+def test_entry_ratio_caps_target_below_half_of_entry_speed():
+    # bag 131343: 진입 0.42 m/s → offset·min_speed 로 목표 0.49 (진입보다 빠름) → 50% 로 자름
+    m = SlowMission(ratio=0.45, min_speed=0.35, max_speed=0.75, speed_offset=0.30, max_entry_ratio=0.5)
+    m.step(0.0, 1.0, 0.42, marker_dist=0.3, line_dist=0.2, stage=1)
+    assert abs(m.step(0.25, 1.0, 0.42, stage=1) - 0.21) < 1e-6
+    m = SlowMission(ratio=0.45, min_speed=0.35, max_speed=0.75, speed_offset=0.30, max_entry_ratio=0.5)
+    m.step(0.0, 1.5, 1.4, marker_dist=0.3, line_dist=0.2, stage=4)
+    assert abs(m.step(0.25, 1.5, 1.4, stage=4) - 0.70) < 1e-6   # 1.4×0.45+0.30=0.93 → 0.70
+
+
+def test_floor_speed_keeps_slow_target_drivable():
+    # bag 133146: 진입 0.33 → 50% = 0.17 → 가다 서다. 하한 0.30
+    m = SlowMission(ratio=0.45, min_speed=0.35, max_speed=0.75, speed_offset=0.30, max_entry_ratio=0.5,
+                    floor_speed=0.30)
+    m.step(0.0, 1.0, 0.33, marker_dist=0.3, line_dist=0.2, stage=1)
+    assert abs(m.step(0.25, 1.0, 0.33, stage=1) - 0.30) < 1e-6
+    m = SlowMission(ratio=0.45, min_speed=0.35, max_speed=0.75, speed_offset=0.30, max_entry_ratio=0.5,
+                    floor_speed=0.30)
+    m.step(0.0, 1.5, 1.2, marker_dist=0.3, line_dist=0.2, stage=1)
+    assert abs(m.step(0.25, 1.5, 1.2, stage=1) - 0.60) < 1e-6    # 빠르게 들어오면 50% 그대로

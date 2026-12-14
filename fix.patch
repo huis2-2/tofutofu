@@ -1,0 +1,345 @@
+diff --git a/cone_ws/src/autorace_cone/autorace_cone/core.py b/cone_ws/src/autorace_cone/autorace_cone/core.py
+--- a/cone_ws/src/autorace_cone/autorace_cone/core.py
++++ b/cone_ws/src/autorace_cone/autorace_cone/core.py
+@@ -352,8 +352,13 @@ class ConeCourse:
+                  steer_filter=0.5, arm_distance=3.0, require_yolo=True, link_max=0.7,
+                  max_turn_deg=75.0, cone_map=None, min_cam_cones=1, blind_speed=0.25,
+                  steer_gain=1.0, start_dist=0.8, start_max_y=0.6, max_steer_step=0.0,
+-                 lock_sides=False):
++                 lock_sides=False, entry_left_dist=0.0):
+         self.L = wheelbase
++        # 시작 뒤 이 거리(m) 안에서 한 줄만 보이면 그 줄을 '왼쪽 줄'로 본다 (0 = 끔).
++        # 코스: 통로 첫 줄은 왼쪽 줄이 먼저 보이고 오른쪽 줄은 가려지거나 멀다. 그 줄이 차 오른쪽에 있으면
++        # 예전엔 오른쪽 줄로 보고 그 왼쪽(통로 바깥)으로 갔다 (12-08 bag 184830 90 초)
++        self.entry_left_dist = entry_left_dist
++        self.start_s = -1e9
+         self.max_steer_step = max_steer_step   # 한 틱 조향 변화 상한 (rad). 0 = 제한 없음
+         self.lock_sides = lock_sides
+         self.roi_x = roi_x
+@@ -432,6 +437,7 @@ class ConeCourse:
+                 # 한 틱 0.03 rad 씩만 돌아와 대각선으로 놓인 첫 콘 줄로 들어감 (12-08 bag 180552 71.2 초 → 73 초 콘 밀고 감)
+                 # → 지금 조향에서 이어서 시작
+                 self.steer = 0.0 if steer_cmd is None else max(-self.max_steer, min(self.max_steer, float(steer_cmd)))
++                self.start_s = s
+                 self.reason = 'start'
+             else:
+                 self.reason = ('no_arm' if not armed else 'no_camera_cone' if not cam_ok
+@@ -461,6 +467,14 @@ class ConeCourse:
+ 
+         self.left, self.right, li, ri = build_chains(known, self.link_max, self.max_turn_deg,
+                                                      sides=sides, return_idx=True)
++        if s - self.start_s < self.entry_left_dist and not len(li) and len(ri):
++            # 시작 직후 오른쪽 줄만 잡힘 = 사실은 통로 왼쪽 줄 → 그 줄을 왼쪽으로 고정하고,
++            # 그 오른쪽에 있는 나머지 콘으로 오른쪽 줄을 다시 찾는다
++            fix = np.zeros(len(known), int) if sides is None else np.array(sides, int)
++            fix[ri] = 1
++            self.left, self.right, li, ri = build_chains(known, self.link_max, self.max_turn_deg,
++                                                         sides=fix, return_idx=True)
++            self.reason = 'entry_left'
+         # 표는 두 줄이 다 2개 이상 보일 때만. 한 줄만 보이면 반대 줄 콘을 끌어와 잘못 고정하기 쉬움
+         if from_map and self.lock_sides and len(li) >= 2 and len(ri) >= 2:
+             vote = np.zeros(len(known), int)
+diff --git a/cone_ws/src/autorace_cone/autorace_cone/node.py b/cone_ws/src/autorace_cone/autorace_cone/node.py
+--- a/cone_ws/src/autorace_cone/autorace_cone/node.py
++++ b/cone_ws/src/autorace_cone/autorace_cone/node.py
+@@ -77,6 +77,7 @@ class ConeNode(Node):
+             lock_sides=bool(d('lock_sides', False).value),
+             start_dist=float(d('start_dist', 0.8).value),
+             start_max_y=float(d('start_max_y', 0.6).value),
++            entry_left_dist=float(d('entry_left_dist', 0.0).value),
+             arm_distance=float(d('arm_distance', 3.0).value),
+             require_yolo=bool(d('require_yolo', True).value),
+             link_max=float(d('link_max', 0.7).value),
+diff --git a/cone_ws/src/autorace_cone/config/cone.yaml b/cone_ws/src/autorace_cone/config/cone.yaml
+--- a/cone_ws/src/autorace_cone/config/cone.yaml
++++ b/cone_ws/src/autorace_cone/config/cone.yaml
+@@ -30,6 +30,8 @@ cone_node:
+     min_cones: 1           # 콘 하나만 보여도 시작 (한 줄만 보이면 그 줄에서 half_gap 안쪽으로)
+     start_dist: 0.8        # 시작할 때 이 거리 안에 콘이 하나는 있어야 함 (코스 7번)
+     start_max_y: 0.6       # 시작할 때 좌우 이 안의 콘만 셈 → 옆 갈래·멀리 있는 콘으로 시작 X
++    entry_left_dist: 1.5   # 시작 뒤 이 거리 안에서 한 줄만 보이면 그 줄을 왼쪽 줄로 보고 오른쪽(통로)으로 들어감. 0 = 끔
++                           # 통로 첫 줄은 왼쪽 줄이 먼저 보임 (12-08 bag 184830: 그 줄이 차 오른쪽에 있어 오른쪽 줄로 보고 통로 밖으로 감)
+     min_cam_cones: 1       # 시작할 때 카메라(YOLO cone 박스) 콘이 이만큼은 보여야 함 (카메라가 주 센서)
+     blind_speed: 0.05      # (0.25 → 0.15 → 0.05, 12-08 전체 -0.2) 콘 경로를 못 만들 때 속도 (m/s). 0 이면 서서 종료도 못 함 → 0 금지
+     exit_distance: 0.6     # 앞쪽 콘이 이 거리 동안 없으면 종료 → 차선 주행
+diff --git a/drive_ws/src/autorace_drive/autorace_drive/core.py b/drive_ws/src/autorace_drive/autorace_drive/core.py
+--- a/drive_ws/src/autorace_drive/autorace_drive/core.py
++++ b/drive_ws/src/autorace_drive/autorace_drive/core.py
+@@ -60,6 +60,13 @@ class SpeedParams:
+     # 선 채 적분이 찰 때까지 1 초 넘게 멈춤 (12-08 bag 162209 42.7 초 코너 앞, 47.4 초 서행). 0 = 끔
+     kick_us: float = 0.0
+     kick_speed: float = 0.08
++    # 브레이크 중 엔코더는 실제보다 빠르게 읽힌다 (12-08 LiDAR 이동량 비교: bag 184830 서행 진입 18.6~19.1 초 실제 0.9→0.4,
++    # 엔코더 1.0~1.7 / bag 143424 12.9~13.6 초 실제 0.8→0.2, 엔코더 1.0~1.6). 그래서 브레이크를 실제로 필요한 것보다
++    # 0.3~0.5 초 더 잡아 서행 구간 안에서 완전히 섰다가 느리게 출발함.
++    # brake_est_decel > 0: 브레이크 중에는 엔코더 대신 '브레이크 시작 때 속도 − brake_est_decel × 시간' 을 속도로 쓰고,
++    # 브레이크를 놓은 뒤 brake_settle 초 동안은 엔코더가 목표보다 빠르게 읽혀도 목표 속도로 본다. 0 = 끔 (예전과 같음)
++    brake_est_decel: float = 0.0   # m/s². LiDAR 실측 브레이크 감속 약 0.85
++    brake_settle: float = 0.3      # s
+ 
+ 
+ class SpeedPID:
+@@ -70,11 +77,34 @@ class SpeedPID:
+         self.prev_err = 0.0
+         self.target = 0.0
+         self.decel = False           # 감속 브레이크 중
++        self.brake_v = None          # (brake_est_decel) 브레이크 중 추정 속도. None = 브레이크 아님
++        self.settle = 0.0            # (brake_est_decel) 브레이크를 놓은 뒤 엔코더를 덜 믿는 남은 시간
++        self.prev_raw = None         # 직전 엔코더 속도 (브레이크 시작 속도 = 이번·직전 중 작은 값, 튀는 값 방지)
++        self._prev = None
+ 
+     def reset(self):
+         self.i = 0.0
+         self.prev_err = 0.0
+ 
++    def _brake(self, us, measured):
++        """감속 브레이크 출력. 처음 걸 때의 속도(아직 전진 중이라 엔코더가 맞음)에서 추정을 시작."""
++        if self.p.brake_est_decel > 0 and self.brake_v is None:
++            self.brake_v = measured if self._prev is None else min(measured, self._prev)
++        return us
++
++    def _estimate(self, measured, target, dt):
++        """brake_est_decel: 브레이크 중·직후에는 엔코더 대신 쓸 속도."""
++        p = self.p
++        if p.brake_est_decel <= 0:
++            return measured
++        if self.brake_v is not None:
++            self.brake_v = max(0.0, self.brake_v - p.brake_est_decel * dt)
++            return self.brake_v
++        if self.settle > 0:
++            self.settle -= dt
++            return min(measured, target)
++        return measured
++
+     def step(self, target, measured, dt, encoder_ok=True):
+         p = self.p
+         # 이 차는 앞으로만 간다 (target >= 0). 엔코더 속도 부호가 틀려도(후진으로 읽어도)
+@@ -91,6 +121,7 @@ class SpeedPID:
+         if target < p.stop_speed:
+             self.reset()
+             self.decel = False
++            self.brake_v, self.settle = None, 0.0
+             if encoder_ok and measured > p.brake_speed:
+                 return p.brake_us
+             return p.neutral_us
+@@ -99,6 +130,9 @@ class SpeedPID:
+         if p.open_loop or not encoder_ok:
+             self.reset()
+             return min(p.max_forward_us, max(forward_floor, ff))
++        raw = measured
++        measured = self._estimate(measured, target, dt)
++        self._prev, self.prev_raw = self.prev_raw, raw
+         err = target - measured
+         if p.decel_trigger > 0.0:
+             if prev_target - target >= p.decel_step and -err > p.decel_trigger:
+@@ -109,13 +143,16 @@ class SpeedPID:
+                 self.i = 0.0
+                 self.prev_err = err
+                 depth = min(p.neutral_us - p.brake_us, p.brake_gain * (-err - p.decel_release) + 20.0)
+-                return p.neutral_us - depth
++                return self._brake(p.neutral_us - depth, raw)
+         if p.brake_margin > 0.0 and err < -p.brake_margin:
+             # 목표가 갑자기 낮아졌는데(서행 선·코너) 중립 + 마찰로만 줄이면 선을 한참 지나서야 느려진다 → 브레이크
+             self.i = 0.0
+             self.prev_err = err
+             depth = min(p.neutral_us - p.brake_us, p.brake_gain * (-err - p.brake_margin) + 20.0)
+-            return p.neutral_us - depth
++            return self._brake(p.neutral_us - depth, raw)
++        if self.brake_v is not None:
++            # 브레이크를 놓음 → 잠깐 엔코더 덜 믿기
++            self.brake_v, self.settle = None, p.brake_settle
+         d = (err - self.prev_err) / dt if dt > 0 else 0.0
+         self.prev_err = err
+         i_new = max(-p.i_limit, min(p.i_limit, self.i + p.ki * err * dt))
+diff --git a/drive_ws/src/autorace_drive/config/drive.yaml b/drive_ws/src/autorace_drive/config/drive.yaml
+--- a/drive_ws/src/autorace_drive/config/drive.yaml
++++ b/drive_ws/src/autorace_drive/config/drive.yaml
+@@ -35,10 +35,16 @@ drive_node:
+     brake_margin: 0.60     # 측정 속도가 목표보다 0.6 m/s 넘게 빠를 때만 감속용 브레이크 (0.3 은 평소 속도 오차·노이즈에도 걸려 가다 서다 함: 12-04 bag 110301 에서 47% 시간 브레이크). 0 = 끔
+     brake_gain: 100.0      # 초과분 1 m/s 당 중립에서 내리는 µs (최대 neutral - brake_us = 100)
+     decel_step: 0.15       # 감속 브레이크: 목표가 한 번에 이만큼 이상 떨어졌고(서행 시작·커브 감속)
+-    decel_trigger: 0.0     # (0.30 → 0, 12-08 끔) 측정 속도가 목표보다 이만큼 넘게 빠르면. bag 143424 서행 진입: 1.3 m/s 에서
+-                           #   1.4 초 브레이크 + 엔코더 지연으로 0.17 m/s 까지 떨어져 서행 전에 거의 멈춤
++    decel_trigger: 0.30    # (0.30 → 0 → 0.30, 12-08) 측정 속도가 목표보다 이만큼 넘게 빠르면. bag 143424 서행 진입: 1.3 m/s 에서
++                           #   1.4 초 브레이크 + 엔코더 지연으로 0.17 m/s 까지 떨어져 서행 전에 거의 멈춤 → 끔.
++                           #   원인은 브레이크 중 엔코더가 빠르게 읽히는 것 → brake_est_decel 로 고치고 다시 켬
+     decel_release: 0.15    #   목표 + 이 값까지 내려올 때까지 브레이크. decel_trigger 0 = 끔
+                            #   (12-04 bag 164418: 서행 시작 후 1.7 → 0.5 m/s 에 2 초 / 1.6 m 걸림)
++    brake_est_decel: 0.85  # (12-08 추가) m/s². 브레이크 중에는 엔코더 대신 '시작 속도 − 이 값 × 시간' 을 속도로 씀. 0 = 끔
++                           #   브레이크를 잡으면 엔코더가 실제보다 0.4~1.2 m/s 빠르게 읽힘 (LiDAR 이동량 비교, bag 184830 18.6~19.1 초:
++                           #   실제 0.9→0.4, 엔코더 1.0~1.7) → 브레이크를 너무 오래 잡아 서행 구간에서 완전히 섰다가 느리게 출발.
++                           #   LiDAR 실측 브레이크 감속 ≈ 0.85 (184830·143424). 아직 서면 1.0, 목표보다 빠른 채 놓으면 0.7
++    brake_settle: 0.3      # (12-08 추가) s. 브레이크를 놓은 뒤 이 시간 동안 엔코더가 목표보다 빠르게 읽혀도 목표로 봄 (다시 브레이크 방지)
+     kick_us: 1770.0        # (12-08 추가) 목표 > kick_speed 인데 측정 속도가 그보다 느리면(사실상 정지) 최소 이 값.
+                            #   0.3 m/s 명령(≈1741 µs)으로는 정지 마찰을 못 넘어 적분이 찰 때까지 1 초 넘게 섬 (bag 162209 42.7 초 코너 앞). 0 = 끔
+     kick_speed: 0.08
+diff --git a/lane_ws/src/autorace_lane/autorace_lane/control_core.py b/lane_ws/src/autorace_lane/autorace_lane/control_core.py
+--- a/lane_ws/src/autorace_lane/autorace_lane/control_core.py
++++ b/lane_ws/src/autorace_lane/autorace_lane/control_core.py
+@@ -82,6 +82,10 @@ class ControlParams:
+     lost_creep_dist: float = 0.0   # m. 놓치고 찾기·유지까지 끝나도 못 찾으면 서지 않고 조향 0 으로 이 거리까지 천천히 직진하며
+                                    #   다시 찾기 (선이 1 m 앞에만 보이면 서 있어서는 영영 못 잡음). 0 = 끔
+     lost_creep_speed: float = 0.3  # m/s
++    # 우커브 입구 미리 감속 (lane_core inner_curve_k → /lane/target T_INNER). 두 선 평균 경로엔 아직 커브가 안 보여도
++    # 안쪽 선이 먼저 휘면 inner_slow_sec 동안 inner_slow_speed 이하로. 0 = 끔
++    inner_slow_speed: float = 0.0  # m/s
++    inner_slow_sec: float = 0.6    # s
+     lost_search_heading: float = 0.26  # rad. 마지막 경로 방향이 커브 반대로 이보다 크면 찾지 않음 (엉뚱한 방향 방지)
+     # 차선 신뢰: 차선을 다시 잡은 직후나 차선 위치가 갑자기 바뀌면 (엉뚱한 선을 잡았을 수 있음)
+     # trust_frames 동안 연속으로 안정될 때까지 trust_speed 이하로 (그 사이 추정이 바로잡힐 시간)
+@@ -305,6 +309,7 @@ class LaneController:
+         self.far_t = None            # outer_far 가 마지막으로 걸린 시각
+         self.head_n = 0              # outer_head 연속 프레임 수
+         self.ff_mem, self.ff_t = 0.0, None   # curv_ff_hold: 최근 가장 센 ff 와 그 시각
++        self.inner_t = None          # inner_slow: 마지막으로 우커브 입구(T_INNER)를 본 시각
+ 
+     def _trust(self, lat, heading):
+         """이번 프레임까지 연속 안정 프레임 수를 갱신. 반환: 신뢰하면 True."""
+@@ -338,7 +343,7 @@ class LaneController:
+             self.p = base
+ 
+     def _step(self, t, dt, valid, path, heading, measured_speed, boost=False, lat=None,
+-              hint=None, odo=None, single=False, only_line=0, bias=0):
++              hint=None, odo=None, single=False, only_line=0, bias=0, inner=False):
+         """lat: 횡오차 (m, /lane/target).
+         hint: 지도 보조 (map_node /map/hint 를 dict 로, 없으면 None → 예전과 완전히 같음)
+               {'speed_cap': m/s, 'lost_steer': rad, 'lost_speed': m/s (0 = 끔), 'lost_dist': m}
+@@ -418,6 +423,11 @@ class LaneController:
+                 v = max(p.v_min, v * sat ** p.sat_slowdown)
+             if not trusted:
+                 v = min(v, p.trust_speed)
++            if inner:
++                self.inner_t = t
++            if p.inner_slow_speed > 0 and self.inner_t is not None and t - self.inner_t < p.inner_slow_sec:
++                # 12-08 bag 184830 26.2 초: 첫 커브 안쪽 선이 휘는 게 보였는데 경로는 곧아서 1.1 m/s 로 들어가 바깥 선까지 감
++                v = min(v, p.inner_slow_speed)
+             if hint is not None:
+                 v = min(v, hint['speed_cap'])   # 지도: 코너 전 감속 / 카메라 의심 (낮추기만)
+             self.lost_odo = None
+diff --git a/lane_ws/src/autorace_lane/autorace_lane/controller_node.py b/lane_ws/src/autorace_lane/autorace_lane/controller_node.py
+--- a/lane_ws/src/autorace_lane/autorace_lane/controller_node.py
++++ b/lane_ws/src/autorace_lane/autorace_lane/controller_node.py
+@@ -28,7 +28,7 @@ from rclpy.node import Node
+ from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, Int8
+ 
+ from .control_core import ControlParams, LaneController, SignGate
+-from .lane_core import T_BIAS, T_HEADING, T_LAT, T_LEFT, T_RIGHT, T_VALID
++from .lane_core import T_BIAS, T_HEADING, T_INNER, T_LAT, T_LEFT, T_RIGHT, T_VALID
+ 
+ 
+ class ControllerNode(Node):
+@@ -123,21 +123,22 @@ class ControllerNode(Node):
+         single = valid and len(msg.data) > T_RIGHT and (msg.data[T_LEFT] > 0.5) != (msg.data[T_RIGHT] > 0.5)
+         only_line = (1 if msg.data[T_LEFT] > 0.5 else -1) if single else 0
+         bias = int(round(msg.data[T_BIAS])) if valid and len(msg.data) > T_BIAS else 0
+-        self.publish(now, valid, heading, lat, single, only_line, bias)
++        inner = valid and len(msg.data) > T_INNER and msg.data[T_INNER] > 0.5
++        self.publish(now, valid, heading, lat, single, only_line, bias, inner)
+ 
+     def watchdog(self):
+         now = time.monotonic()
+         if now - self.last_input > self.input_timeout:
+             self.publish(now, False, 0.0)  # 마스크가 끊기면 정지 쪽으로
+ 
+-    def publish(self, now, valid, heading, lat=None, single=False, only_line=0, bias=0):
++    def publish(self, now, valid, heading, lat=None, single=False, only_line=0, bias=0, inner=False):
+         dt = 0.033 if self.last_t is None else min(0.2, max(1e-3, now - self.last_t))
+         self.last_t = now
+         boost = self.distance < self.boost_until or self.stage in self.boost_stages
+         hint = self.current_hint(now)
+         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
+                                         heading, self.speed, boost, lat, hint, self.distance, single,
+-                                        only_line=only_line, bias=bias,
++                                        only_line=only_line, bias=bias, inner=inner,
+                                         free_lr=self.stage in self.free_lr_stages,
+                                         head_floor=self.stage in self.head_floor_stages,
+                                         creep=self.stage in self.lost_creep_stages)
+diff --git a/lane_ws/src/autorace_lane/autorace_lane/lane_core.py b/lane_ws/src/autorace_lane/autorace_lane/lane_core.py
+--- a/lane_ws/src/autorace_lane/autorace_lane/lane_core.py
++++ b/lane_ws/src/autorace_lane/autorace_lane/lane_core.py
+@@ -23,8 +23,8 @@ BOUNDARY_IDS = (YELLOW, DASHED, ZIGZAG)
+ 
+ # /lane/target (Float32MultiArray) 인덱스
+ T_VALID, T_LAT, T_HEADING, T_CURV, T_STOP, T_CROSS, T_PARK, T_DIAMOND, \
+-    T_LEFT, T_RIGHT, T_LEFT_DASHED, T_RIGHT_DASHED, T_ZIGZAG, T_BIAS, T_WIDTH = range(15)
+-TARGET_LEN = 15
++    T_LEFT, T_RIGHT, T_LEFT_DASHED, T_RIGHT_DASHED, T_ZIGZAG, T_BIAS, T_WIDTH, T_INNER = range(16)
++TARGET_LEN = 16
+ 
+ 
+ @dataclass
+@@ -55,6 +55,12 @@ class LaneParams:
+     # 한쪽 선만 보일 때 횡오차가 한 프레임에 (차선 폭 × 이 값)보다 크게 튀면 그 프레임은 버림 (valid = 0).
+     # 커브에서 안쪽 선을 반대편 선으로 잘못 잡으면 경로가 차선 밖으로 넘어가 탈선한다 (12-04 bag). 0 = 끔
+     flip_jump_ratio: float = 0.5
++    # 우커브 입구 감지: 안쪽(오른쪽) 선은 이미 오른쪽으로 휘는데 바깥(왼쪽) 선은 아직 곧게 보임 (바깥 선이 휘는 곳은 더 멀다).
++    # 두 선 평균 경로에는 커브가 거의 안 나타나 (12-08 bag 184830 26.2 초 첫 커브: 안쪽 곡률 −0.45, 바깥 +0.2, 경로 끝 −0.03 m)
++    # 1.1 m/s 그대로 들어가 바깥 선까지 감. 감지하면 /lane/target T_INNER = 1 → controller 가 inner_slow_speed 로 미리 감속.
++    # 경로는 바꾸지 않는다 (안쪽 선 경로로 바꿔도 PP 는 0.5 m 앞만 봐서 조향이 거의 안 바뀜). 0 = 끔
++    inner_curve_k: float = 0.0       # 1/m. 오른쪽 선의 보인 끝 곡률이 이보다 오른쪽으로 급하고
++    inner_curve_diff: float = 0.4    # 1/m. 왼쪽 선 곡률보다 이만큼 더 오른쪽일 때
+ 
+ 
+ @dataclass
+@@ -81,6 +87,7 @@ class LaneResult:
+     parking: float = -1.0
+     diamond: float = -1.0
+     zigzag: int = 0
++    inner_curve: bool = False    # (inner_curve_k) 우커브 입구: 안쪽 선만 먼저 휨
+     width: float = 0.50
+     flip_rejected: bool = False  # 한쪽 선 횡오차 급변으로 이번 프레임을 버림
+ 
+@@ -101,6 +108,7 @@ class LaneResult:
+         t[T_ZIGZAG] = float(self.zigzag)
+         t[T_BIAS] = float(bias)
+         t[T_WIDTH] = self.width
++        t[T_INNER] = 1.0 if self.inner_curve else 0.0
+         return t
+ 
+ 
+@@ -122,6 +130,13 @@ def curve_hug(path, p):
+     return -math.copysign(mag, k)
+ 
+ 
++def _end_curv(side):
++    """선 다항식의 보인 끝(x_far) 곡률 (1/m, + 왼쪽)."""
++    x = side.x_far
++    d1 = 2.0 * side.poly[0] * x + side.poly[1]
++    return float(2.0 * side.poly[0] / (1.0 + d1 * d1) ** 1.5)
++
++
+ def _shift_poly(poly, dy):
+     if poly is None:
+         return None
+@@ -268,6 +283,9 @@ class LaneEstimator:
+             left = Side()
+ 
+         res.left, res.right = left, right
++        res.inner_curve = (p.inner_curve_k > 0 and bias == 0 and left.poly is not None and right.poly is not None
++                           and _end_curv(right) <= -p.inner_curve_k
++                           and _end_curv(left) - _end_curv(right) >= p.inner_curve_diff)
+         res.zigzag = int(left.zigzag) + int(right.zigzag)
+         res.width = self.width
+ 
+diff --git a/lane_ws/src/autorace_lane/config/lane.yaml b/lane_ws/src/autorace_lane/config/lane.yaml
+--- a/lane_ws/src/autorace_lane/config/lane.yaml
++++ b/lane_ws/src/autorace_lane/config/lane.yaml
+@@ -24,6 +24,9 @@ lane_node:
+     hug_max: 0.0             # 최대 이동 m. 0 = 끔 (12-03 주행: 우커브에서 바깥 선으로 밀려 선을 놓침)
+     hug_filter: 0.3
+     flip_jump_ratio: 0.5     # 한쪽 선만 보일 때 횡오차가 한 프레임에 차선 폭 × 이 값보다 튀면 그 프레임 버림 (0 = 끔)
++    inner_curve_k: 0.35      # (12-08 추가) 1/m. 우커브 입구 감지: 오른쪽(안쪽) 선 끝 곡률이 이보다 오른쪽으로 급하고
++    inner_curve_diff: 0.4    #   왼쪽(바깥) 선보다 이만큼 더 휘면 → controller 가 inner_slow_speed 로 미리 감속. 0 = 끔
++                             #   bag 184830: 첫 커브 26.2 초·횡단보도 뒤 커브 40.5 초에 걸림 (두 선 평균 경로엔 아직 커브가 안 보임)
+                              #   (12-04 bag: 우커브 끝에서 안쪽 선을 왼쪽 선으로 잘못 잡아 경로가 트랙 안쪽 빈 바닥으로 넘어감)
+                              #   버린 프레임은 차선 놓침과 같다 → controller 가 lost_hold_sec 동안 직전 조향 유지
+     publish_debug: false   # /lane/debug BEV 그림
+@@ -128,6 +131,8 @@ controller_node:
+     lost_creep_dist: 1.0   # m. 차선을 놓치고 찾기까지 실패하면 조향 0 으로 이만큼 천천히 직진하며 다시 찾기. bag 174810 87 초:
+                            #   갈림길 B 코너 뒤 선이 1 m 앞에만 남아 놓침 → 그 자리에서 28 초 정지. 0 = 끔
+     lost_creep_speed: 0.3
++    inner_slow_speed: 0.6    # (12-08 추가) m/s. 우커브 입구(위 inner_curve_k) 를 보면 inner_slow_sec 동안 이 속도 이하. 0 = 끔
++    inner_slow_sec: 0.6      #   첫 커브에 1.1 m/s 로 들어가 바깥 선까지 감 (bag 184830 26~28 초). 아직 바깥으로 가면 0.5 / 1.0 초
+     stage_cap_stages: [1]  # (12-08 추가) 이 구간에서는 stage_cap_speed 이하로 (출발 → 첫 커브 → 서행 진입)
+     stage_cap_speed: 1.0   # (0.8 → 1.0, 12-08 bag 174810: 0.8 이면 서행 진입 0.68 m/s → 서행 목표 0.31(× 0.45) → 실제 0.15~0.29 로 기어감)
+                            # m/s. bag 171930 10~12.5 초: 첫 커브에서 선이 바뀔 때마다 '급변' → 0.6 으로 깎였다가 1.3 까지

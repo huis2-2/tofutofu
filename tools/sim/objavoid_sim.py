@@ -39,12 +39,12 @@ def make_core(args):
     P = ros_stubs.Node.PARAMS.get('objavoid_node', {})
     g = lambda k, d: P.get(k, d)  # noqa: E731
     wb = float(g('wheelbase', 0.26))
-    keys = ['lane_width', 'front', 'check_dist', 'corridor_half', 'change_cooldown',
-            'exit_distance', 'avoid_speed', 'require_dashed', 'prefer', 'stop_gap', 'side_near',
-            'boundary_hold', 'settle_lat', 'settle_frames',
-            'car_rear', 'lane_frame', 'center_confirm', 'center_max_bend']
+    # 노드처럼 yaml 의 모든 키 중 ObjAvoid 가 받는 것을 넘긴다 (예전에는 18 개만 넘겨서 나머지가 코드 기본값 =
+    # 실제 차와 다른 설정으로 돌았음: entry_lane_idx, wait_lane_idx, stuck_sec, change_stop_gap, lidar_* 등)
     accepted = inspect.signature(ObjAvoid.__init__).parameters
-    kw = {k: P[k] for k in keys if k in P and k in accepted}
+    kw = {k: v for k, v in P.items() if k in accepted and k not in ('wheelbase', 'obstacle_map')}
+    if kw.get('recover_block_gap', 0) is not None and kw.get('recover_block_gap', 0) < 0:
+        kw['recover_block_gap'] = None          # 노드와 같음: 음수 = blocked_approach_gap 그대로
     core = ObjAvoid(wheelbase=wb, obstacle_map=ObstacleMap(
         wb, assoc_dist=g('assoc_dist', 0.2), min_hits=args.min_hits or g('min_hits', 2),
         box_depth=g('box_depth', 0.2)), **kw)

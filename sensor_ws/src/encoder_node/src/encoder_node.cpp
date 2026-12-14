@@ -71,7 +71,8 @@ namespace
 
 // A, B 두 라인을 양쪽 에지 이벤트로 한 번에 요청하고 request fd 를 반환한다.
 // 한 요청으로 묶어야 두 라인의 이벤트가 하나의 큐에 발생 순서대로 들어온다.
-int request_lines(int chip_fd, unsigned int line_a, unsigned int line_b)
+// bias: "" (그대로), "pull_up", "pull_down", "disabled". 외부 풀업을 달 수 없을 때 내부 풀업 시험용 (12-09).
+int request_lines(int chip_fd, unsigned int line_a, unsigned int line_b, const std::string & bias)
 {
   struct gpio_v2_line_request req;
   std::memset(&req, 0, sizeof(req));
@@ -80,6 +81,13 @@ int request_lines(int chip_fd, unsigned int line_a, unsigned int line_b)
   req.num_lines = 2;
   req.config.flags = GPIO_V2_LINE_FLAG_INPUT |
     GPIO_V2_LINE_FLAG_EDGE_RISING | GPIO_V2_LINE_FLAG_EDGE_FALLING;
+  if (bias == "pull_up") {
+    req.config.flags |= GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
+  } else if (bias == "pull_down") {
+    req.config.flags |= GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN;
+  } else if (bias == "disabled") {
+    req.config.flags |= GPIO_V2_LINE_FLAG_BIAS_DISABLED;
+  }
   req.event_buffer_size = 256;
   std::strncpy(req.consumer, "encoder", sizeof(req.consumer) - 1);
 
@@ -128,6 +136,13 @@ public:
     meters_per_pulse_ = declare_parameter<double>("meters_per_pulse", 0.00412);
     // true: 쿼드러처 카운트로 거리·방향 (떨림 상쇄). false: 예전 방식 (Total Pulses + ESC 명령 방향)
     use_count_ = declare_parameter<bool>("use_count", true);
+    // (use_count: false 일 때) 거리로 셀 에지. "all": A·B 모두 (Total Pulses), "a": A 만, "b": B 만,
+    // "max": 퍼블리시 주기마다 A·B 중 많이 바뀐 쪽 (한 채널 접촉이 끊겼다 붙었다 해도 거리 유지).
+    // 12-09 손 밀기 1 m: A 가 0~283 개로 들쭉날쭉, B 는 551~606 개로 일정 (선이 모터 일체형이라 교체 불가)
+    pulse_source_ = declare_parameter<std::string>("pulse_source", "all");
+    if (pulse_source_ != "all" && pulse_source_ != "a" && pulse_source_ != "b" && pulse_source_ != "max") {
+      throw std::runtime_error("pulse_source 는 all / a / b / max 중 하나: " + pulse_source_);
+    }
     // 카운트 1개당 거리 (m). 차를 1 m 밀고 1.0 / |끝 카운트 - 시작 카운트|로 보정한다.
     meters_per_count_ = declare_parameter<double>("meters_per_count", 0.00412);
     neutral_us_ = declare_parameter<int>("neutral_us", 1680);
@@ -147,8 +162,12 @@ public:
     if (chip_fd_ < 0) {
       throw std::runtime_error(chip + " 열기 실패: " + std::strerror(errno));
     }
+    const auto bias = declare_parameter<std::string>("bias", "");
     request_fd_ = request_lines(
-      chip_fd_, static_cast<unsigned int>(line_a_), static_cast<unsigned int>(line_b_));
+      chip_fd_, static_cast<unsigned int>(line_a_), static_cast<unsigned int>(line_b_), bias);
+    if (!bias.empty()) {
+      RCLCPP_INFO(get_logger(), "GPIO bias: %s", bias.c_str());
+    }
     state_ = read_state(request_fd_);
     if (state_ < 0) {
       throw std::runtime_error(std::string("GPIO 값 읽기 실패: ") + std::strerror(errno));
@@ -156,6 +175,8 @@ public:
 
     count_pub_ = create_publisher<std_msgs::msg::Int64>("encoder/count", 10);
     pulses_pub_ = create_publisher<std_msgs::msg::Int64>("encoder/pulses", 10);
+    a_edges_pub_ = create_publisher<std_msgs::msg::Int64>("encoder/a_edges", 10);
+    b_edges_pub_ = create_publisher<std_msgs::msg::Int64>("encoder/b_edges", 10);
     dir_pub_ = create_publisher<std_msgs::msg::String>("encoder/direction", 10);
     speed_pub_ = create_publisher<std_msgs::msg::Float32>("encoder/speed", 10);
     dist_pub_ = create_publisher<std_msgs::msg::Float64>("encoder/distance", 10);
@@ -195,8 +216,9 @@ public:
     } else {
       RCLCPP_INFO(
         get_logger(), "Encoder start: %s A=line %ld (pin 11), B=line %ld (pin 13), "
-        "%.5f m/pulse, direction from /drive/throttle_us (neutral %ld us)",
-        chip.c_str(), line_a_, line_b_, meters_per_pulse_, neutral_us_);
+        "%.5f m/%s, direction from /drive/throttle_us (neutral %ld us)",
+        chip.c_str(), line_a_, line_b_, meters_per_pulse_,
+        pulse_source_ == "all" ? "pulse" : (pulse_source_ + " channel edge").c_str(), neutral_us_);
     }
   }
 
@@ -240,6 +262,10 @@ private:
         const int bit = events[i].offset == static_cast<unsigned int>(line_a_) ? 0b10 : 0b01;
         const int next = events[i].id == GPIO_V2_LINE_EVENT_RISING_EDGE ?
           (state_ | bit) : (state_ & ~bit);
+        if (next != state_) {
+          // 그 라인 레벨이 실제로 바뀐 에지 (다른 채널 상태와 무관)
+          (bit == 0b10 ? a_edges_ : b_edges_)++;
+        }
         const int delta = kQuadratureTable[state_ * 4 + next];
         state_ = next;
         if (delta == 0) {
@@ -282,10 +308,22 @@ private:
   void publish()
   {
     const int64_t count_now = encoder_count_.load();
-    const int64_t pulses_now = pulse_count_.load();
+    const int64_t a_now = a_edges_.load();
+    const int64_t b_now = b_edges_.load();
+    const int64_t da = a_now - last_a_, db = b_now - last_b_;
+    last_a_ = a_now;
+    last_b_ = b_now;
     const int64_t t = now_ns();
-    const int64_t dp = pulses_now - last_pulses_;
+    const int64_t pulses_now = pulse_count_.load();
+    int64_t dp = pulses_now - last_pulses_;
     last_pulses_ = pulses_now;
+    if (pulse_source_ == "a") {
+      dp = da;
+    } else if (pulse_source_ == "b") {
+      dp = db;
+    } else if (pulse_source_ == "max") {
+      dp = std::max(da, db);
+    }
 
     const int64_t dc = count_now - last_count_;
     double ds;
@@ -345,8 +383,13 @@ private:
     count_pub_->publish(count);
 
     std_msgs::msg::Int64 pulses;
-    pulses.data = pulses_now;
+    pulses.data = pulse_count_.load();   // 항상 A·B 전체 (pulse_source 와 무관, 비교용)
     pulses_pub_->publish(pulses);
+    std_msgs::msg::Int64 edges;
+    edges.data = a_now;
+    a_edges_pub_->publish(edges);
+    edges.data = b_now;
+    b_edges_pub_->publish(edges);
 
     std_msgs::msg::String dir;
     dir.data = direction_name();
@@ -370,9 +413,9 @@ private:
   void print_status()
   {
     RCLCPP_INFO(
-      get_logger(), "Direction: %s | Count: %ld | Total Pulses: %ld | %.3f m/s | %.3f m | "
+      get_logger(), "Direction: %s | Count: %ld | Total Pulses: %ld | A Edges: %ld | B Edges: %ld | %.3f m/s | %.3f m | "
       "Freq: %.1f Hz | Period: %.3f ms | Missed: %ld",
-      direction_name(), encoder_count_.load(), pulse_count_.load(), speed_, distance_,
+      direction_name(), encoder_count_.load(), pulse_count_.load(), a_edges_.load(), b_edges_.load(), speed_, distance_,
       frequency_hz_.load(), period_ms_.load(), missed_edges_.load());
   }
 
@@ -406,6 +449,11 @@ private:
 
   std::atomic<int64_t> encoder_count_{0};
   std::atomic<int64_t> pulse_count_{0};
+  std::atomic<int64_t> a_edges_{0};
+  std::atomic<int64_t> b_edges_{0};
+  int64_t last_a_{0};
+  int64_t last_b_{0};
+  std::string pulse_source_{"all"};
   std::atomic<int64_t> missed_edges_{0};
   std::atomic<int> direction_{0};
   std::atomic<double> frequency_hz_{0.0};
@@ -417,6 +465,8 @@ private:
 
   rclcpp::Publisher<std_msgs::msg::Int64>::SharedPtr count_pub_;
   rclcpp::Publisher<std_msgs::msg::Int64>::SharedPtr pulses_pub_;
+  rclcpp::Publisher<std_msgs::msg::Int64>::SharedPtr a_edges_pub_;
+  rclcpp::Publisher<std_msgs::msg::Int64>::SharedPtr b_edges_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr dir_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr speed_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr dist_pub_;

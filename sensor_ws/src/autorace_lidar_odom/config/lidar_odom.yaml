@@ -1,0 +1,18 @@
+lidar_odom_node:
+  ros__parameters:
+    # 장착 (cone.yaml 과 같게): 앞바퀴 축 위, 뒤집혀 달림 (스캔 180° = 차 앞)
+    lidar_x: 0.26
+    lidar_yaw: 3.14159265
+    lidar_flip: false
+    range_min: 0.15        # 차체 반사 제외
+    range_max: 8.0
+    min_points: 80
+    max_dist: 0.25         # ICP 대응점 최대 거리 m (0.1 s × 2.5 m/s)
+    trim: 0.8              # 가까운 80 % 대응만 사용 (움직이는 사람·새로 보인 면 제외)
+    iters: 25
+    # 유효 판정 (12-09 bag 3개: 99 % 유효, 정차 오차 ±0.03, 벽 접근 실측과 직진 구간 5 % 안)
+    max_rmse: 0.03
+    min_inlier: 0.5
+    min_fwd_info: 0.08     # 진행 방향 면(법선 x 성분²) 평균. 작으면 복도처럼 앞뒤 이동이 안 정해짐
+    max_speed: 3.0
+    max_dt: 0.3

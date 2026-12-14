@@ -189,3 +189,12 @@ def test_margin_brake_has_no_dead_time_or_kick():
     assert us > 1600.0                            # brake_kick_us 아님
     us = pid.step(0.45, 1.5, 0.02)
     assert us > p.neutral_us                      # 한 프레임 튄 값이면 (직전 0.45 기준) 바로 놓음
+
+
+def test_max_forward_override_raises_cap_for_one_call():
+    # (12-09) 장애물 찾는 중에만 스로틀 상한을 올림: 기본 1780 → 1795
+    p = SpeedParams(max_forward_us=1780.0, kp=80.0, ki=0.0, accel=1000.0)
+    pid = SpeedPID(p)
+    assert pid.step(1.0, 0.4, 0.02) == 1780.0
+    pid = SpeedPID(p)
+    assert pid.step(1.0, 0.4, 0.02, max_forward_us=1795.0) == 1795.0

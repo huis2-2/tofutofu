@@ -290,3 +290,244 @@ def test_curving_single_row_is_not_split_into_two_rows():
     two = np.array([[0.5, 0.25], [0.9, 0.25], [0.5, -0.25], [0.9, -0.25]])
     l2, r2 = build_chains(two)
     assert len(l2) == 2 and len(r2) == 2
+
+
+def test_debug_dict_is_json():
+    import json
+
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse, debug_dict
+    core = ConeCourse()
+    d = debug_dict(core, 1.0, 0.3, np.array([[0.5, 0.2]]), np.zeros((0, 2)))
+    out = json.loads(json.dumps(d))
+    assert out['cam'] == [[0.5, 0.2]] and out['lidar'] == [] and out['target'] is None
+    assert out['speed'] == 0.3 and 'left' in out and 'right' in out and 'path' in out
+
+
+def test_drop_body_removes_self_cluster():
+    import numpy as np
+
+    from autorace_cone.core import drop_body
+    pts = np.array([[0.16, 0.0], [0.15, -0.23], [0.6, 0.0], [-0.3, 0.0]])
+    out = drop_body(pts, (-0.10, 0.34, 0.12))
+    assert out.tolist() == [[0.15, -0.23], [0.6, 0.0], [-0.3, 0.0]]   # 옆 콘·앞 콘·뒤 콘은 남김
+    assert len(drop_body(pts, None)) == 4 and len(drop_body(pts, (0, 0, 0))) == 4
+
+
+def test_body_cone_not_in_chain():
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    core = ConeCourse(body=(-0.10, 0.34, 0.12), require_yolo=False)
+    # 통로: 왼쪽 줄 y=+0.27, 오른쪽 줄 y=-0.27, 그리고 차체 가짜 콘 (0.15, 0)
+    left = [[x, 0.27] for x in (0.4, 0.7, 1.0)]
+    right = [[x, -0.27] for x in (0.4, 0.7, 1.0)]
+    cones = np.array(left + right + [[0.15, 0.0]])
+    out = None
+    for k in range(3):
+        out = core.step(0.01 * k, cones, 0.0, True, course_known=True, cam_count=len(cones))
+    assert out is not None
+    allc = np.vstack([core.left, core.right])
+    assert not ((np.abs(allc[:, 0] - 0.15) < 0.05) & (np.abs(allc[:, 1]) < 0.05)).any()
+    assert abs(out[1]) < 0.05   # 가운데로 직진
+
+
+def test_map_cone_drifting_into_body_is_kept():
+    """12-09 bag 235735: 앞에서 본 진짜 콘이 차가 다가가며 몸통 사각형 모서리 (0.33, −0.12) 에 들어오면
+    지도에서 빠지지 않아야 한다 (빠지면 어느 줄에도 없어 경로가 그 콘 쪽으로 감)."""
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    core = ConeCourse(body=(-0.10, 0.34, 0.12), require_yolo=False, min_target_x=0.0)
+    cones = np.array([[0.6, 0.22], [0.9, 0.22], [0.6, -0.20], [0.9, -0.20]])
+    core.step(0.0, cones, 0.0, True, course_known=True, cam_count=4)
+    core.step(0.01, cones, 0.0, True, course_known=True, cam_count=4)
+    # 차가 다가가 (0.6, −0.20) 콘이 몸통 모서리 (0.33, −0.12) 에 온 상황 (지도 좌표를 직접 옮김)
+    for c in core.map.cones:
+        v = core.map.to_vehicle(np.array(c[:2]))
+        if abs(v[0] - 0.6) < 0.05 and abs(v[1] + 0.20) < 0.05:
+            c[0], c[1] = core.map.to_world(np.array([0.33, -0.12]))
+    known = core.map.vehicle_cones()
+    assert ((np.abs(known[:, 0] - 0.33) < 0.02) & (np.abs(known[:, 1] + 0.12) < 0.02)).any()
+    core.step(0.02, np.zeros((0, 2)), 0.0, True, course_known=True, cam_count=0)
+    allc = np.vstack([core.left, core.right])
+    assert ((np.abs(allc[:, 0] - 0.33) < 0.02) & (np.abs(allc[:, 1] + 0.12) < 0.02)).any()
+
+
+def test_near_target_counts_as_no_path():
+    """12-09 bag 235735 89.1~90.2 초: 목표점이 차 바로 앞(x 0.07)이면 그쪽으로 꺾지 않고 직진 쪽으로 푼다."""
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    for mtx, expect_turn in ((0.0, True), (0.2, False)):
+        core = ConeCourse(require_yolo=False, min_target_x=mtx, max_steer_step=0.0, steer_filter=1.0,
+                          seen_x=0.15, exit_distance=0.25)
+        cones = np.array([[0.25, 0.20], [-0.05, -0.15]])
+        out = core.step(0.0, cones, 0.0, True, course_known=True, cam_count=2)
+        assert out is not None
+        assert (abs(out[1]) > 0.05) == expect_turn
+
+
+def test_single_cone_row_split_is_merged():
+    """bag 003359 88.9 초: 대각선 한 줄의 첫 콘만 왼쪽으로 쪼개져 가운데 경로가 줄 위로 감."""
+    import numpy as np
+
+    from autorace_cone.core import build_chains
+    L, R = build_chains(np.array([(0.48, 0.01), (0.78, -0.11), (1.06, -0.23), (1.29, -0.38)]), 0.7, 75)
+    assert len(L) == 4 and len(R) == 0
+    L, R = build_chains(np.array([(0.5, 0.27), (0.5, -0.27), (0.8, 0.27), (0.8, -0.27)]), 0.7, 75)
+    assert len(L) == 2 and len(R) == 2
+
+
+def test_curving_row_crossing_center_stays_one_row():
+    """12-10 bag 132325 103.2 초: 오른쪽으로 휘는 왼쪽 줄의 (0.62,−0.01) 이 오른쪽 줄 첫 콘이 되어 뒤 콘까지 오른쪽 줄
+    → 중앙선이 왼쪽 줄 위 → 조향 0 으로 콘 돌진. min_row_sep 이면 한 줄로 묶고, 경로는 줄 오른쪽."""
+    import numpy as np
+
+    from autorace_cone.core import build_chains, center_path
+    m = np.array([[0.291, 0.144], [0.057, 0.179], [0.447, 0.084], [0.617, -0.012], [1.057, 0.027],
+                  [1.095, -0.145], [1.436, -0.268]])
+    L, R = build_chains(m, 0.7, 75)
+    assert len(R) > 0                                   # 예전: 줄이 둘로 쪼개짐
+    L, R = build_chains(m, 0.7, 75, min_row_sep=0.3)
+    assert len(R) == 0 and any(np.allclose(c, (0.617, -0.012)) for c in L)
+    path = center_path(L, R, 0.25, 0.65)
+    near = path[(path[:, 0] > 0.4) & (path[:, 0] < 0.8)]
+    assert len(near) and (near[:, 1] < -0.15).all()
+    # 진짜 두 줄 (통로 0.44 m, 엇갈림) 은 그대로
+    two = np.array([(0.5, 0.22), (0.67, -0.22), (0.85, 0.22), (1.02, -0.22), (1.2, 0.22)])
+    a, b = build_chains(two, 0.7, 75)
+    c, d = build_chains(two, 0.7, 75, min_row_sep=0.3)
+    assert len(a) == len(c) and len(b) == len(d) and len(d) > 0
+
+
+def test_lidar_only_cluster_creates_cone_while_active():
+    """12-10 bag 132325 100~104 초: 오른쪽 줄이 카메라 화각 밖이라 LiDAR 로만 보임 → lidar_create 면 지도에 등록."""
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    for create, want in ((False, 0), (True, 1)):
+        core = ConeCourse(require_yolo=False, lidar_create=create)
+        cam = np.array([[0.6, 0.22], [0.9, 0.22]])
+        lid = np.array([[0.7, -0.40]])
+        for k in range(3):
+            core.step(0.01 * k, cam, 0.0, True, course_known=True, cam_count=2, lidar_only=lid)
+        assert len(core.right) == want
+    # 시작 전에는 LiDAR 만으로 시작 안 함
+    core = ConeCourse(require_yolo=False, lidar_create=True)
+    assert core.step(0.0, np.zeros((0, 2)), 0.0, True, course_known=True, cam_count=0,
+                     lidar_only=np.array([[0.7, -0.4]])) is None
+
+
+def test_blind_exit_after_last_cones():
+    """12-10 bag 135651 87.1 초: 마지막 콘이 차 옆에 남아 목표점이 차 바로 앞 → +0.45 왼쪽 최대로 트랙 밖.
+    목표점이 min_target_x 보다 가까운 상태가 blind_exit_distance 이어지면 종료. 0.6 m 앞에 콘이 남아 있으면 종료 안 함."""
+    import numpy as np
+
+    from autorace_cone.core import ConeCourse
+    side = np.array([[0.15, 0.30], [0.25, 0.42], [0.10, -0.25]])     # 차 옆 콘만
+    for far, want_exit in ((False, True), (True, False)):
+        core = ConeCourse(require_yolo=False, min_target_x=0.35, blind_exit_distance=0.15, seen_x=0.4,
+                          exit_distance=5.0)
+        core.step(0.0, np.array([[0.6, 0.3], [0.6, -0.3]]), 0.0, True, course_known=True, cam_count=2)
+        core.start_s = -1.0
+        out = 1
+        for k in range(1, 30):
+            cones = np.vstack([side, [[1.2, 0.3]]]) if far else side
+            out = core.step(0.02 * k, cones, 0.0, True, course_known=True, cam_count=len(cones))
+            if out is None:
+                break
+        assert (out is None and core.reason == 'blind_exit') == want_exit, core.reason
+
+
+def test_cone_clearance_reduces_unsafe_turn_and_pauses_for_steering(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.24, np.array([0.55, -0.17])))
+    course = core.ConeCourse(body=(-0.10, 0.34, 0.12), collision_horizon=0.30, steer_filter=1.0)
+    cones = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    obstacle = np.array([[0.28, -0.22]])
+    speed, steer = course.step(0.0, cones, steer_cmd=-0.24, course_known=True, lidar_only=obstacle)
+    assert speed == 0.0 and steer == -0.12
+    speed, steer = course.step(0.0, cones, steer_cmd=steer, course_known=True, lidar_only=obstacle)
+    assert speed > 0.0 and steer == -0.12
+
+
+def test_cone_clearance_stops_when_straight_is_also_blocked(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.24, np.array([0.55, -0.17])))
+    course = core.ConeCourse(body=(-0.10, 0.34, 0.12), collision_horizon=0.30, steer_filter=1.0)
+    cones = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    speed, _ = course.step(0.0, cones, course_known=True, lidar_only=np.array([[0.40, 0.0]]))
+    assert speed == 0.0 and course.reason == 'cone_stop'
+
+
+def test_cone_waits_for_ahead_target_before_taking_steering(monkeypatch):
+    import autorace_cone.core as core
+
+    target = np.array([0.27, -0.48])
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.24, target))
+    course = core.ConeCourse(min_target_x=0.35, require_entry_target=True)
+    cones = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    assert course.step(0.0, cones, steer_cmd=-0.20, course_known=True) is None
+    assert course.reason == 'waiting_entry_target'
+    assert not course.entry_target_acquired
+
+    target[0] = 0.55
+    speed, steer = course.step(0.05, cones, steer_cmd=-0.20, course_known=True)
+    assert course.entry_target_acquired and speed > 0.0 and steer < 0.0
+
+
+def test_cone_handoff_drops_steering_toward_wrong_row(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.24, np.array([0.55, -0.17])))
+    course = core.ConeCourse(require_entry_target=True, max_steer_step=0.03)
+    rows = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    speed, steer = course.step(0.0, rows, steer_cmd=0.349, course_known=True)
+    assert speed > 0.0 and steer < 0.0
+
+
+def test_a_branch_keeps_the_first_right_row_on_the_right():
+    cones = np.array([[0.65, -0.25], [0.95, -0.31]])
+    options = dict(entry_left_dist=1.5, entry_left_max_y=0.49)
+    usual = ConeCourse(**options)
+    usual.step(0.0, cones, course_known=True)
+    assert usual.reason == 'entry_left'
+
+    branch_a = ConeCourse(**options)
+    branch_a.step(0.0, cones, course_known=True, allow_entry_left=False)
+    assert branch_a.reason == 'follow'
+    assert len(branch_a.right) > 0 and len(branch_a.left) == 0
+
+
+def test_far_cone_conflict_crawls_but_near_conflict_stops(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.224, np.array([0.53, -0.14])))
+    course = core.ConeCourse(body=(-0.10, 0.34, 0.12), collision_horizon=0.30,
+                             collision_stop_horizon=0.15, collision_crawl_speed=0.10,
+                             steer_filter=1.0)
+    rows = np.array([[0.55, -0.3], [0.90, -0.3], [0.55, 0.3], [0.90, 0.3]])
+    speed, steer = course.step(0.0, rows, steer_cmd=-0.224, course_known=True,
+                                lidar_only=np.array([[0.61, 0.09]]))
+    assert (speed, steer) == (0.10, -0.224) and course.reason == 'cone_crawl'
+    speed, _ = course.step(0.0, rows, steer_cmd=steer, course_known=True,
+                           lidar_only=np.array([[0.43, 0.06]]))
+    assert speed == 0.0 and course.reason == 'cone_stop'
+
+
+def test_cone_tries_clear_opposite_steering_before_creeping_toward_cone(monkeypatch):
+    import autorace_cone.core as core
+
+    monkeypatch.setattr(core, 'pursue', lambda *args: (-0.4, np.array([0.46, -0.30])))
+    course = core.ConeCourse(body=(-0.10, 0.34, 0.12), collision_horizon=0.30,
+                             collision_stop_horizon=0.15, steer_filter=1.0,
+                             max_steer=0.447, max_steer_left=0.349)
+    rows = np.array([[0.55, -0.4], [0.90, -0.4], [0.55, 0.4], [0.90, 0.4]])
+    speed, steer = course.step(0.0, rows, steer_cmd=-0.40, course_known=True,
+                                lidar_only=np.array([[0.58, -0.12]]))
+    assert speed == course.collision_crawl_speed and 0.0 < steer <= 0.349
+    assert course.reason == 'cone_clearance'

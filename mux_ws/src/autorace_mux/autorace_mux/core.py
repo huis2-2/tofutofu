@@ -18,12 +18,23 @@ class Arbiter:
         self.max_speed = max_speed
         self.max_steer = max_steer
         self.latest = {}
+        self.cap = None          # (속도 상한, 받은 시각). /mux/speed_cap: 어느 소스가 운전하든 최종 속도를 자름
+        self.cap_timeout = timeout
 
     def receive(self, source, speed, steer, t):
         if not (speed == speed and steer == steer):  # NaN
             self.latest.pop(source, None)
             return
         self.latest[source] = (speed, steer, t)
+
+    def set_cap(self, cap, t):
+        """cap < 0 또는 NaN 이면 해제."""
+        self.cap = None if not (cap == cap) or cap < 0 else (float(cap), t)
+
+    def cap_value(self, t):
+        if self.cap is None or t - self.cap[1] > self.cap_timeout:
+            return None
+        return self.cap[0]
 
     def select(self, t, disabled=()):
         """반환: (source, speed, steer). 유효 입력이 없으면 ('none', 0, 0)."""
@@ -37,6 +48,9 @@ class Arbiter:
                 del self.latest[source]
                 continue
             speed = max(0.0, min(self.max_speed, c[0]))   # 후진 없음
+            cap = self.cap_value(t)
+            if cap is not None:
+                speed = min(speed, cap)
             steer = max(-self.max_steer, min(self.max_steer, c[1]))
             return source, speed, steer
         return 'none', 0.0, 0.0

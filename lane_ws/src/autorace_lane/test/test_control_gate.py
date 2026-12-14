@@ -280,6 +280,38 @@ def test_lost_in_curve_searches_toward_curve_then_stops():
     assert v > 0.0                                          # 다시 잡으면 출발
 
 
+def test_lost_search_direction_from_curvature_sum_not_last_blip():
+    """12-09 bag 235735: 우커브 0.6 초 뒤 2차식 오차로 왼쪽 곡률 0.17 초 → 놓치면 오른쪽으로 찾아야 함 (free_lr 구간)."""
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    p = ControlParams(curv_ff=0.8, curv_ff_x=0.3, lost_search_dist=0.8, steer_filter=1.0, accel=100.0,
+                      curve_right_only=0.0)
+    c = LaneController(p)
+    left = _arc_right()
+    left[:, 1] *= -1
+    t, dt, odo = 0.0, 0.033, 10.0
+    for _ in range(18):                                    # 우커브 0.6 초
+        c.step(t, dt, True, _arc_right(), -0.3, 0.5, lat=0.0, odo=odo)
+        t += dt
+        odo += 0.02
+    for _ in range(5):                                     # 왼쪽 곡률 잠깐
+        c.step(t, dt, True, left, 0.0, 0.5, lat=0.0, odo=odo)
+        t += dt
+        odo += 0.02
+    _, steer, info = c.step(t, dt, False, None, 0.0, 0.5, odo=odo)
+    assert info.get('lost_search') == -1 and steer < 0
+    p.lost_search_dir_sec = 0.1                            # 창을 줄이면 예전처럼 마지막 방향(왼쪽)
+    c2 = LaneController(p)
+    for _ in range(18):
+        c2.step(t, dt, True, _arc_right(), -0.3, 0.5, lat=0.0, odo=odo)
+        t += dt
+    for _ in range(5):
+        c2.step(t, dt, True, left, 0.0, 0.5, lat=0.0, odo=odo)
+        t += dt
+    _, _, info = c2.step(t, dt, False, None, 0.0, 0.5, odo=odo)
+    assert info.get('lost_search') == 1
+
+
 def test_lost_on_straight_stops_as_before():
     from autorace_lane.control_core import ControlParams, LaneController
     p = ControlParams(lost_search_dist=0.8, accel=100.0)
@@ -415,6 +447,37 @@ def test_outer_far_right_floor_needs_persistence_and_no_bias():
     c2 = LaneController(p)
     s_bias = [c2.step(i * 0.033, 0.033, True, far, 0.0, 0.6, lat=0.1, only_line=1, bias=1)[1] for i in range(5)]
     assert s_bias[-1] > 0                                 # 갈림길(bias) 에선 안 씀
+
+
+def test_map_corner_floor_only_with_outer_line():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    xs = np.linspace(0.6, 1.5, 10)
+    left = np.column_stack([xs, 0.3 * (xs - xs[0])])       # 바깥(왼쪽) 선만 보이고 경로가 왼쪽을 향함 (bag 193115)
+    p = ControlParams(map_corner_gain=1.0, map_corner_min=0.2, steer_filter=1.0, curv_block_counter=1.0)
+    hint = {'speed_cap': 99.0, 'lost_steer': -0.39, 'lost_speed': 0.0, 'lost_dist': 0.8}
+    _, s, info = LaneController(p).step(0.0, 0.033, True, left, 0.3, 0.8, lat=0.0, only_line=1, hint=hint)
+    assert s <= -0.39 + 1e-6 and info['map_corner']
+    _, s_both, _ = LaneController(p).step(0.0, 0.033, True, left, 0.3, 0.8, lat=0.0, only_line=0, hint=hint)
+    assert s_both > -0.2                                    # 두 선 다 보이면 카메라 그대로
+    _, s_off, _ = LaneController(p).step(0.0, 0.033, True, left, 0.3, 0.8, lat=0.0, only_line=1,
+                                         hint=dict(hint, lost_steer=0.0))
+    assert s_off > -0.2                                     # 지도상 코너 밖
+
+
+def test_head_floor_only_near_map_corner():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    xs = np.linspace(1.0, 1.5, 8)
+    far = np.column_stack([xs, -0.16 - 0.3 * (xs - 1.0)])  # 오른쪽 선만 멀리, heading −0.47 (bag 193115 36.0 초)
+    p = ControlParams(head_floor_gain=1.0, head_floor_dead=0.1, head_floor_map_gate=1.0, curve_right_only=1.0,
+                      steer_filter=1.0, curv_block_counter=0.0)
+    far_hint = {'speed_cap': 99.0, 'lost_steer': 0.0, 'lost_speed': 0.0, 'lost_dist': 0.8}
+    _, s_far, _ = LaneController(p).step(0.0, 0.033, True, far, -0.47, 0.8, lat=0.0, only_line=-1, hint=far_hint)
+    _, s_near, _ = LaneController(p).step(0.0, 0.033, True, far, -0.47, 0.8, lat=0.0, only_line=-1,
+                                          hint=dict(far_hint, speed_cap=1.1))
+    _, s_nomap, _ = LaneController(p).step(0.0, 0.033, True, far, -0.47, 0.8, lat=0.0, only_line=-1)
+    assert s_far > -0.2 and s_near <= -0.37 + 1e-6 and s_nomap <= -0.37 + 1e-6
 
 
 def test_ff_hold_decays_instead_of_dropping():
@@ -556,3 +619,121 @@ def test_large_steering_caps_speed_even_when_estimated_curvature_is_zero():
     for i in range(7, 13):
         speed, steer, _ = controller.step(i * 0.033, 0.033, True, straight, 0.0, 1.0, boost=True)
     assert speed == 1.4
+
+
+def test_straight_lookahead_softens_offset_correction():
+    """12-10 bag 001327 19.5 초: 직선에서 오른쪽으로 15 cm 밀림, 0.85 m/s. Ld 0.46 → +0.39 (왼쪽 끝) 이던 것을 줄인다."""
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController, path_is_straight
+    xs = np.linspace(0.35, 1.3, 16)
+    off = np.column_stack([xs, np.full_like(xs, 0.15)])
+    curve = _arc_right()
+    p = ControlParams(lookahead_base=0.20, lookahead_gain=0.30, steer_filter=1.0, steer_rate_max=0.0, accel=100.0)
+    assert path_is_straight(off, p) and not path_is_straight(curve, p)
+
+    def run(v):
+        c = LaneController(p)
+        out = 0.0
+        for k in range(15):
+            _, out, _ = c.step(0.033 * k, 0.033, True, off, 0.0, v, lat=0.15)
+        return out
+    s_old = run(0.85)
+    p.straight_lookahead = 0.70
+    s_new = run(0.85)
+    assert s_old > 0.3 and 0.1 < s_new < 0.2
+    s_slow = run(0.3)
+    p.straight_lookahead = 0.0
+    assert s_slow == run(0.3)                              # 느리면 예전 그대로
+
+
+def test_fork_b_turn_starts_earlier_only_with_right_turn_evidence():
+    import numpy as np
+
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    hint = {'speed_cap': 99.0, 'lost_steer': -0.39}
+    params = ControlParams(fork_b_turn_gain=1.1, curv_ff=0.0, curv_ff_outer=0.0)
+    ctrl = LaneController(params)
+    opts = dict(hint=hint, only_line=1, fork_b=True, free_lr=True, fork_exit=True)
+    _, _, straight = ctrl.step(0.0, 0.03, True, _straight(0.05), -0.43, 0.25, **opts)
+    assert straight['want'] > 0.0
+    x = np.linspace(0.25, 1.20, 24)
+    path = np.column_stack((x, 0.05 - 0.5 * (x - 0.25)**2))
+    for frame in range(1, 4):
+        _, _, info = ctrl.step(frame * 0.03, 0.03, True, path, -0.43, 0.25, **opts)
+        assert (info['want'] <= -0.30) == (frame == 3)
+
+
+def test_fork_a_exit_ignores_a_turn_only_in_the_far_path():
+    import numpy as np
+
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    x = np.linspace(0.25, 1.20, 24)
+    path = np.column_stack((x, 3.0 * np.maximum(x - 0.65, 0.0)**2))
+    ctrl = LaneController(ControlParams(lookahead_base=0.9))
+    _, _, info = ctrl.step(0.0, 0.03, True, path, 0.0, 0.25,
+                          fork_a=True, fork_exit=True, free_lr=True)
+    assert abs(info['want']) < 1e-6
+
+
+def test_fork_b_confirms_right_facing_near_path_without_fitted_curvature():
+    import numpy as np
+
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    x = np.linspace(0.52, 1.0, 20)
+    path = np.column_stack((x, 0.19 - 0.7 * (x - 0.52)))
+    ctrl = LaneController(ControlParams(fork_b_turn_gain=1.0, fork_b_turn_dead=0.15))
+    for frame in range(3):
+        _, _, info = ctrl.step(frame * 0.03, 0.03, True, path, -0.52, 0.25,
+                               fork_b=True, fork_exit=True, free_lr=True)
+        assert (info['want'] <= -0.30) == (frame == 2)
+
+
+def test_fork_a_single_left_line_needs_confirmation_for_sharp_right_turn():
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+
+    xs = np.linspace(0.25, 1.0, 12)
+    path = np.column_stack((xs, -0.8 * xs**2))
+    params = ControlParams(fork_a_right_limit=0.08, steer_filter=1.0, curv_ff=1.0,
+                           lost_search_dist=0.8, lost_hold_sec=0.4)
+    opts = dict(fork_a=True, free_lr=True)
+    controller = LaneController(params)
+    _, steer, info = controller.step(0.0, 0.03, True, path, -0.5, 0.25,
+                                     single=True, only_line=1, **opts)
+    assert steer == -0.08 and info['ff'] == 0.0
+    speed, steer, info = controller.step(0.5, 0.03, False, None, 0.0, 0.25, odo=0.0, **opts)
+    assert speed == 0.0 and steer >= -0.08 and 'lost_search' not in info
+
+    for lines, hint in ((False, None), (True, {'speed_cap': 99.0, 'lost_steer': -0.39})):
+        _, steer, _ = LaneController(params).step(0.0, 0.03, True, path, -0.5, 0.25,
+                                                  single=lines, only_line=int(lines), hint=hint, **opts)
+        assert steer < -0.08
+
+
+def test_cone_curve_overrides_turn_earlier_from_inside():
+    """12-14 bag 182422 79~81 초: 콘 입구 직전 급우커브(곡률 -1), 차가 커브 안쪽(경로 시작 +0.12)이라
+    ff 가 거의 꺼져 PP 왼쪽 → 직진. 7 구간 콘 커브 설정(overrides)이면 오른쪽으로 더 꺾는다."""
+    import numpy as np
+    from autorace_lane.control_core import ControlParams, LaneController
+    a = np.linspace(0.0, 1.0, 15)
+    path = np.column_stack([0.32 + np.sin(a), 0.12 - (1.0 - np.cos(a))])    # R1 우커브, 시작 왼쪽 12 cm
+
+    def steer(**kw):
+        p = ControlParams(curv_ff=0.3, curv_ff_outer=0.8, curv_ff_x=0.2, curv_ff_min=0.25, curv_ff_inside=0.06,
+                          curv_ff_inside_single=0.20, curv_ff_inside_fade=1.0, curv_ff_span=0.30,
+                          curv_ff_kmax=2.0, curv_ff_sharp_k=1.2, trust_frames=1)
+        c = LaneController(p)
+        out = None
+        for i in range(5):
+            _, out, _ = c.step(0.033 * i, 0.033, True, path, -0.05, 0.25, False, 0.12, None, 0.0, True,
+                               only_line=-1, free_lr=True, head_floor=False, **kw)
+        return out
+
+    base = steer()
+    cone = steer(curve_preview=0.42, curve_ff_scale=2.0,
+                 overrides={'curv_ff_sharp_k': 0.8, 'curv_ff_inside_single': 0.45})
+    assert cone < base - 0.05
+    assert cone < 0.0
