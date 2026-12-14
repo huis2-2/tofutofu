@@ -41,6 +41,7 @@ class ControlParams:
     head_floor_dead: float = 0.10  # rad. 이보다 작은 heading 은 무시 (직선 흔들림)
     fork_a_right_limit: float = 0.0  # A 구간 단일 왼쪽 선에서 허용하는 우조향 (0 = 보호 끔)
     fork_b_turn_gain: float = 0.0  # B 출구에서 우커브가 확인될 때 경로 방향에 비례하는 최소 우조향
+    fork_b_turn_dead: float = 0.10  # B 출구 우조향 보조를 시작할 경로 방향 오차
     outer_far_x: float = 0.0       # m. 왼쪽(우커브 바깥) 선만 보이고 경로가 이보다 멀리서 시작하면 = 우커브 한가운데서
                                    #   바깥을 향함 → 오른쪽으로 최소 outer_far_steer. 0 = 끔 (curve_right_only 일 때만)
     outer_far_steer: float = 0.25  # rad. 그때 오른쪽 최소 조향
@@ -352,14 +353,21 @@ class LaneController:
         self.prev_valid, self.prev_lat, self.prev_heading = True, lat, heading
         return self.stable >= p.trust_frames
 
-    def step(self, *args, free_lr=False, head_floor=True, creep=True, **kw):
+    def step(self, *args, free_lr=False, head_floor=True, creep=True, curve_preview=None,
+             first_curve=False, curve_ff_scale=1.0, **kw):
         """free_lr: 왼쪽 조향이 정상인 미션 구간(갈림길 등)이면 True → 우커브 전용 처리
         (curve_right_only, curv_block_counter) 를 끈다. 12-07 bag 134403: 갈림길 B 경로 왼쪽 굽이에서
         PP 가 왼쪽 +0.2~+0.87 을 원했는데 0 으로 묶여 직진 → 경로 밖으로 0.55 m."""
-        if not free_lr and head_floor and creep:
+        if not free_lr and head_floor and creep and curve_preview is None and not first_curve and curve_ff_scale == 1.0:
             return self._step(*args, **kw)
         base = self.p
         ch = {} if head_floor else {'head_floor_gain': 0.0}   # head_floor_stages 밖이면 heading 바닥 조향 끔
+        if curve_preview is not None:
+            ch['curv_ff_x'] = curve_preview
+        if curve_ff_scale != 1.0:
+            ch.update(curv_ff=base.curv_ff * curve_ff_scale, curv_ff_outer=base.curv_ff_outer * curve_ff_scale)
+        if first_curve:
+            ch['curv_ff_sharp_k'] = 0.8
         if not creep:
             ch['lost_creep_dist'] = 0.0                      # lost_creep_stages 밖이면 직진 재탐색 끔
         if free_lr:
@@ -481,9 +489,9 @@ class LaneController:
                 if want * kc < 0 and (p.curv_block_max <= 0 or abs(want) < p.curv_block_max):
                     want = 0.0
             # B 출구는 왼쪽 굽이 뒤에 우커브가 온다. 경로 방향과 곡률 또는 지도 코너가 맞을 때만 먼저 꺾는다.
-            if (fork_b and p.fork_b_turn_gain > 0 and heading < -p.head_floor_dead
+            if (fork_b and p.fork_b_turn_gain > 0 and heading < -p.fork_b_turn_dead
                     and (kc_now < 0.0 or (mapped_right and only_line > 0))):
-                turn = min(0.30, p.fork_b_turn_gain * (-heading - p.head_floor_dead))
+                turn = min(0.30, p.fork_b_turn_gain * (-heading - p.fork_b_turn_dead))
                 want = min(want, -turn)
             if self.fork_a_guard:
                 want = max(want, -p.fork_a_right_limit)

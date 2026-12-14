@@ -19,8 +19,8 @@ parking_node:
     turn_offset: 0.0       # 회전 시작 위치 미세 조정 (+ 늦게)
     turn_scale: 1.0        # 90도가 안 맞으면 조정 (원호 길이 배율)
     enter_distance: -1.0   # 회전 후 직진 거리. 음수 = 위 치수로 자동 계산 (로그에 앞/뒤 여유 출력)
-    approach_speed: 0.40   # 주차 접근 속도 (m/s)
-    maneuver_speed: 0.35   # 주차 조작 속도 (m/s)
+    approach_speed: 0.50   # 주차 접근 속도 (m/s)
+    maneuver_speed: 0.45   # 주차 조작 속도 (m/s)
     max_steer: 0.447       # (0.401 → 0.447 = drive max_right_rad 풀조향. 위 반경은 풀조향에서 잰 값) 오른쪽으로 꺾으므로 우회전 최대 23도
     side: -1               # -1 오른쪽 칸
     arm_stages: [11]       # 코스가 11번(신호등 통과)이 되면 자동 시작

@@ -150,7 +150,37 @@ def seen_cap(v, now, seen_t, hold, cap):
     return min(v, cap)
 
 
-def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.15, max_yaw=0.6):
+def fork_sign_turn(side, sign_x):
+    # Image x increases rightward. The sign stays on the other side of the car.
+    sign_offset = side * (sign_x - 0.5)
+    return side * float(np.clip(1.2 * (0.30 - sign_offset), 0.0, 0.32))
+
+
+def fork_sign_steer(side, sign_x, scan, wheelbase, front, rear, half_width):
+    """Slow approach on the selected side of a visible sign, with a clear swept path."""
+    if side not in (-1, 1) or sign_x is None:
+        return None
+    steer = fork_sign_turn(side, sign_x)
+    return steer if sweep_clear(steer, scan, wheelbase, front, rear, half_width) else None
+
+
+def sweep_clear(steer, scan, wheelbase, front, rear, half_width):
+    if scan is None or not len(scan):
+        return False
+    curvature = math.tan(steer) / wheelbase
+    distance = np.linspace(0.0, 0.30, 8)
+    yaw = curvature * distance
+    dx = distance * np.sinc(yaw / np.pi)
+    dy = 0.5 * curvature * distance**2 * np.sinc(yaw / (2.0 * np.pi))**2
+    x = scan[:, 0, None] - dx
+    y = scan[:, 1, None] - dy
+    local_x = np.cos(yaw) * x + np.sin(yaw) * y
+    local_y = -np.sin(yaw) * x + np.cos(yaw) * y
+    return not np.any((local_x >= -rear) & (local_x <= front) & (np.abs(local_y) <= half_width))
+
+
+def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.15, max_yaw=0.6,
+                 align=False, entry_clear=True):
     """차선 변경 중 조향: 목표 차로가 아직 min_lat 넘게 남았고 차가 그쪽으로 max_yaw 보다 덜 틀어졌으면
     그 방향 최대 조향, 아니면 차선 추종 조향(lane_steer) 그대로. 회피는 빨리 옆으로 빠질수록 유리
     (12-10 bag 141146 40.9~41.6 초: Pure Pursuit 가 최대의 50~70 % 만 써서 0.66 m 앞 박스를 못 비킴).
@@ -158,6 +188,12 @@ def change_steer(side, lat, heading, lane_steer, max_left, max_right, min_lat=0.
     lat/heading 을 모르면 lane_steer. 반환: (조향, 최대 조향을 썼는지)."""
     if not side or lat is None or heading is None or max_yaw <= 0:
         return lane_steer, False
+    if align:
+        # Maintain the merge angle until the rear clears the entry boundary.
+        desired_yaw = (float(np.clip(math.atan2(lat, 0.60), -max_yaw, max_yaw))
+                       if entry_clear else math.copysign(max_yaw, side))
+        steer = float(np.clip(1.55 * (desired_yaw + heading), -max_right, max_left))
+        return steer, steer == (max_left if side > 0 else -max_right)
     sgn = 1.0 if side > 0 else -1.0
     remaining = lat * sgn          # 목표가 변경 방향으로 남은 거리
     yaw = -heading * sgn           # 차가 변경 방향으로 틀어진 각
@@ -498,6 +534,7 @@ class ObjAvoid:
         self.last_seen_s = -1e9
         self.change_side = 0
         self.change_target_idx = None
+        self.change_entry_clear = False
         self.change_replanned = False
         self.settled = 0
         self.merged = 0
@@ -602,7 +639,9 @@ class ObjAvoid:
             return True
         return near == DASHED or (near == UNKNOWN and not self.require_dashed)
 
-    def _reject(self, side, s, obs, clearance=None, use_known_edge=False, relax=False):
+    def _reject(self, side, s, obs, clearance=None, use_known_edge=False, relax=False, respect_solid=False):
+        if respect_solid and (self.left if side > 0 else self.right).get(s) == SOLID:
+            return SOLID
         if not self.can_cross(side, s, use_known_edge=use_known_edge, relax=relax):
             return self._edge(side, s)
         if self.lane_idx is not None and not 1 <= self.lane_idx - side <= 3:
@@ -727,10 +766,17 @@ class ObjAvoid:
             if fork_direction and side != fork_direction:
                 rejected[side] = 'fork_direction'
                 continue
-            reason = self._reject(side, s, obs, clearance, use_known_edge=True, relax=relax)
+            reason = self._reject(side, s, obs, clearance, use_known_edge=True, relax=relax, respect_solid=center)
             required_gap = max(clearance, blocked_gap + margin) if self.side_box_margin > 0 else clearance
-            # 가운데에서 오른쪽 끝으로 들어가면 다음 회피는 다시 가운데를 건너야 한다.
+            # Only relax the right-edge restriction with a measured next box
+            # beyond the merge distance and the existing stopping margin.
             right_edge_occupied = review_middle and side == -1 and lanes[side] is not None
+            if right_edge_occupied and not reason and len(self.lidar_obs):
+                lidar_gap = self.cam_gap(self.lidar_obs, side, x0=-self.car_rear, x1=self.front + 3.0)
+                next_box_gap = max(required_gap, blocked_gap + self.stop_gap)
+                if lidar_gap is not None and min(lidar_gap, lanes[side]) >= next_box_gap:
+                    right_edge_occupied = False
+                    self.info['lidar_merge_gap'] = round(lidar_gap, 2)
             if not reason and lanes[side] is not None and (right_edge_occupied or lanes[side] < required_gap):
                 reason = f'lane_blocked {lanes[side]:.2f}'
             # 박스 벽: 옆 차로 박스가 내 박스와 나란히(앞뒤 wall_tol 안) → 그 차로로 한 칸 가봐야 또 막힘 (두 칸은 _wall_side)
@@ -851,7 +897,7 @@ class ObjAvoid:
         if s - self.last_change_s <= self.change_cooldown:
             return 0
         side = self.lane_idx - 2
-        if self._reject(side, s, obs, self.check_dist + self.center_clear):
+        if self._reject(side, s, obs, self.check_dist + self.center_clear, respect_solid=True):
             return 0
         return self._request(s, side, 'center')
 
@@ -878,6 +924,7 @@ class ObjAvoid:
         origin = self._observed_lane_idx(s) or self.lane_idx
         target = origin - side if origin is not None else None
         self.change_target_idx = target if target in (1, 2, 3) else None
+        self.change_entry_clear = False
         self.state = self.CHANGING
         self.reason = reason
         self.change_side = side
@@ -909,6 +956,17 @@ class ObjAvoid:
         rear_offset = lat - self.lat_x_ref * math.tan(heading)
         # 뒤 차축과 전방 기준점이 모두 차체 폭을 남겨 두고 차로 안에 있어야 한다.
         return max(abs(lat), abs(rear_offset)) < self.w / 2 - self.corridor_half
+
+    def _advance_merge_phase(self, lat, heading):
+        if not self.change_side or abs(heading) >= math.pi / 4:
+            return
+        side = math.copysign(1.0, self.change_side)
+        slope = math.tan(heading)
+        rear_offset = lat - (self.lat_x_ref + self.car_rear) * slope
+        front_offset = lat + (self.front - self.lat_x_ref) * slope
+        inside = self.w / 2 - self.corridor_half
+        if rear_offset * side <= inside or front_offset * side <= -inside:
+            self.change_entry_clear = True
 
     def _track_heading(self, s, lat, heading, steer):
         """차선 방향 기억: 보이면 갱신, 안 보이면 그 뒤 돈 양을 조향·거리로 적분."""
@@ -1259,6 +1317,8 @@ class ObjAvoid:
             self._track_heading(s, lat if lane_ok else None, heading if lane_ok else None, steer)
             if lane_ok and target_new and self.lane_ref is not None and lat is not None and heading is not None:
                 self.last_change_path_t = now
+                if center and not change:
+                    self._advance_merge_phase(lat, heading)
         if self.state == self.CHANGING and not change:
             if now is None:
                 now = time.monotonic()
@@ -1375,6 +1435,9 @@ class ObjAvoid:
             return None, change
 
         # 속도: 경로 유효성 확인
+        if fork_zone and self.fork_side:
+            allow_lane_recovery = (allow_lane_recovery and self._lidar_front_clear()
+                                   and now - self.last_change_path_t <= 0.35)
         if not lane_ok:
             if (self.state == self.CHANGING and allow_lane_recovery and not change
                     and now - self.last_change_path_t <= 0.35 and self._lidar_front_clear()):

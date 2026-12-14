@@ -293,7 +293,7 @@ class LaneEstimator:
         return Side() if opposite.dashed_ratio > 0.5 else side
 
     # ----- 메인 -----
-    def update(self, xy, cls, bias=0, offset=0.0):
+    def update(self, xy, cls, bias=0, offset=0.0, fork_zone=False):
         """xy: (N, 2) 지면 좌표, cls: (N,) 마스크 클래스 값. bias: +1 A(왼쪽) / -1 B(오른쪽) / 0.
         offset: 경로를 차선 중앙에서 옆으로 옮김 (m, + 왼쪽). 주차 전 왼쪽으로 붙기 등."""
         p = self.p
@@ -338,8 +338,27 @@ class LaneEstimator:
         if not changing_lane:
             left, right, res.side_swapped = self._fix_side(left, right)
 
-        # 갈림길: 지시 방향 경계만 사용
-        if bias > 0 and left.poly is not None:
+        if fork_zone and bias:
+            # The divider can be yellow too. Check one lane width farther out
+            # for the outer boundary of the selected branch.
+            chosen = left if bias > 0 else right
+            yellow = cls == YELLOW
+            seed = (None if chosen.poly is None else _shift_poly(chosen.poly, bias * self.width))
+            outer = self._track(xy[yellow], cls[yellow], seed, bias * self.width)
+            if outer.poly is not None and chosen.poly is not None:
+                xs = np.linspace(outer.x_near, outer.x_far, 5)
+                separation = bias * (_polyval(outer.poly, xs) - _polyval(chosen.poly, xs))
+                if np.min(separation) < 0.5 * self.width:
+                    outer = Side()
+            if outer.poly is not None:
+                chosen = outer
+            elif chosen.dashed_ratio >= 0.5:
+                chosen = Side()
+            inside = right if bias > 0 else left
+            if chosen.poly is not None or inside.dashed_ratio < 0.5:
+                inside = Side()
+            left, right = (chosen, inside) if bias > 0 else (inside, chosen)
+        elif bias > 0 and left.poly is not None:
             right = Side()
         elif bias < 0 and right.poly is not None:
             left = Side()

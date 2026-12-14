@@ -1,8 +1,20 @@
 import numpy as np
 
 from autorace_objavoid.core import (DASHED, SOLID, UNKNOWN, Boundary, ForkVote, ObjAvoid, ObstacleMap, change_steer,
-                                    filter_far, lidar_refine,
+                                    filter_far, fork_sign_steer, lidar_refine,
                                     boxes_to_footprints)
+
+
+def test_fork_sign_steering_passes_on_selected_side_only_with_clear_sweep():
+    clear = np.array([[0.60, 0.65]])
+    blocked = np.array([[0.45, 0.0]])
+    geometry = (0.26, 0.26, 0.08, 0.17)
+    assert fork_sign_steer(-1, 0.50, clear, *geometry) < 0.0
+    assert fork_sign_steer(1, 0.50, clear, *geometry) > 0.0
+    assert fork_sign_steer(-1, 0.28, clear, *geometry) < 0.0
+    assert fork_sign_steer(-1, 0.16, clear, *geometry) == 0.0
+    assert fork_sign_steer(-1, 0.50, blocked, *geometry) is None
+    assert fork_sign_steer(-1, 0.50, None, *geometry) is None
 
 
 def obs(x, y, half=0.12):
@@ -994,6 +1006,34 @@ def test_change_steer_full_lock_until_yaw_or_lat():
     assert change_steer(1, 0.6, 0.0, 0.1, 0.349, 0.447, max_yaw=0.0) == (0.1, False)
 
 
+def test_single_lane_alignment_unwinds_before_reaching_lane_center():
+    for side in (-1, 1):
+        def steer(remaining, yaw):
+            return side * change_steer(side, side * remaining, -side * yaw, 0.0, 0.349, 0.447,
+                                       max_yaw=0.38, align=True)[0]
+
+        assert steer(0.45, 0.0) > 0.30
+        assert 0.0 < steer(0.20, 0.20) < steer(0.45, 0.0)
+        assert steer(0.10, 0.25) < 0.0
+        assert steer(0.0, 0.0) == 0.0
+
+
+def test_single_lane_merge_keeps_entry_angle_until_rear_crosses():
+    for side in (-1, 1):
+        oa = _known_lane(2)
+        oa._request(0.0, side, 'test')
+        oa._advance_merge_phase(side * 0.10, -side * 0.26)
+        assert not oa.change_entry_clear
+        steer, _ = change_steer(side, side * 0.10, -side * 0.26, 0.0, 0.349, 0.447,
+                                max_yaw=0.38, align=True, entry_clear=oa.change_entry_clear)
+        assert steer * side > 0.0
+        oa._advance_merge_phase(side * 0.025, -side * 0.12)
+        assert oa.change_entry_clear
+        steer, _ = change_steer(side, side * 0.025, -side * 0.12, 0.0, 0.349, 0.447,
+                                max_yaw=0.38, align=True, entry_clear=oa.change_entry_clear)
+        assert steer * side < 0.0
+
+
 def test_fork_vote_ignores_far_flicker_and_needs_7_of_8():
     """bag 141146 55~59 초 순서 (실제 A): 멀리서 B 가 많아도 B 로 잠그지 않고 A 로 확정."""
     seq = [(-1, 21), (1, 20), (1, 20), (1, 21), (-1, 19), (-1, 20), (-1, 21), (-1, 22), (-1, 21), (1, 22), (-1, 23),
@@ -1168,6 +1208,19 @@ def test_occupied_right_edge_is_not_selected_from_middle_on_close_approach():
                         course_known=True, lane_path=STRAIGHT, lat=0.0)
     assert (v, change) == (oa.blocked_approach_speed, 0)
     assert oa.info['rejected'][-1] == 'lane_blocked 1.08'
+
+
+def test_middle_can_merge_right_when_lidar_confirms_room_before_next_box():
+    for lidar_distance, expected in ((None, 0), (0.85, 0), (1.40, -1)):
+        oa = _known_lane(2)
+        oa.change_review_sec = 0.65
+        oa.map.min_hits = 1
+        boxes = cam((oa.front + 0.76, 0.0), (oa.front + 0.76, oa.w),
+                    (oa.front + 1.40, -oa.w))
+        lidar = None if lidar_distance is None else cam((oa.front + lidar_distance, -oa.w))
+        _, change = oa.step(0.0, True, True, 0.5, cam_obs=boxes, lidar_obs=lidar, center=True,
+                            course_known=True, lane_path=STRAIGHT, lat=0.0)
+        assert change == expected
 
 
 def _face(x, y0, y1, n=15):

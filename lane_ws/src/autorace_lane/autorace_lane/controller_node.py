@@ -43,6 +43,12 @@ class ControllerNode(Node):
         self.input_timeout = float(self.declare_parameter('input_timeout', 0.3).value)
         self.boost_stages = [int(x) for x in self.declare_parameter('boost_stages', [3]).value]
         self.free_lr_stages = [int(x) for x in self.declare_parameter('free_lr_stages', [0]).value]
+        self.curve_previews = {
+            3: float(self.declare_parameter('first_curve_preview', 0.0).value),
+            6: float(self.declare_parameter('second_curve_preview', 0.0).value),
+        }
+        self.early_curve_ff_scale = float(self.declare_parameter('early_curve_ff_scale', 1.0).value)
+        self.pre_parking_cruise_offset = float(self.declare_parameter('pre_parking_cruise_offset', 0.0).value)
         # head_floor_gain 을 쓰는 코스 구간 (12-08: 3번 자유 속도 끝 우커브). 빈 목록이 안 되게 [-9] = 어디서도 안 씀
         self.head_floor_stages = [int(x) for x in self.declare_parameter('head_floor_stages', [-9]).value]
         # 구간별 속도 상한 (12-08): stage_cap_stages 구간에서는 stage_cap_speed 이하로. 0 = 끔
@@ -55,6 +61,7 @@ class ControllerNode(Node):
         # lost_creep_dist(직진 재탐색)를 쓰는 구간 (12-08: 7번 갈림길 코너 뒤 정지). [-9] = 어디서도 안 씀
         self.lost_creep_stages = [int(x) for x in self.declare_parameter('lost_creep_stages', [-9]).value]
         self.stage = -1
+        self.stage_start_distance = 0.0
         self.fork_side = 0
         self.trusted = None
         self.map_hint_timeout = float(self.declare_parameter('map_hint_timeout', 0.5).value)
@@ -82,7 +89,7 @@ class ControllerNode(Node):
         self.create_subscription(Float32, '/encoder/speed', self.on_speed, 10)
         self.create_subscription(Float64, '/encoder/distance', self.on_distance, 10)
         self.create_subscription(Bool, '/yolo/no_speed_limit', self.on_boost, 10)
-        self.create_subscription(Int8, '/course/stage', lambda m: setattr(self, 'stage', m.data), 10)
+        self.create_subscription(Int8, '/course/stage', self.on_stage, 10)
         self.create_subscription(Int8, '/fork/side', self.on_fork_side, 10)
         self.create_subscription(Float32MultiArray, '/map/hint', self.on_map_hint, 10)
         self.create_timer(0.05, self.watchdog)
@@ -92,6 +99,11 @@ class ControllerNode(Node):
 
     def on_fork_side(self, msg):
         self.fork_side = msg.data
+
+    def on_stage(self, msg):
+        if msg.data != self.stage:
+            self.stage = msg.data
+            self.stage_start_distance = self.distance
 
     def on_distance(self, msg):
         self.distance = msg.data
@@ -145,17 +157,31 @@ class ControllerNode(Node):
         self.last_t = now
         boost = self.distance < self.boost_until or self.stage in self.boost_stages
         hint = self.current_hint(now)
+        preview = self.curve_previews.get(self.stage, 0.0)
+        if self.stage == 6 and self.distance - self.stage_start_distance > 2.5:
+            preview = 0.0
+        curve_preview = preview if preview > 0 else None
         v, steer, info = self.ctrl.step(now, dt, valid, self.path if valid else None,
                                         heading, self.speed, boost, lat, hint, self.distance, single,
                                         only_line=only_line, bias=bias, inner=inner,
                                         free_lr=self.stage in self.free_lr_stages,
+                                        curve_preview=curve_preview,
+                                        first_curve=self.stage == 3 and curve_preview is not None,
+                                        curve_ff_scale=self.early_curve_ff_scale if curve_preview is not None else 1.0,
                                         head_floor=self.stage in self.head_floor_stages,
                                         creep=self.stage in self.lost_creep_stages,
                                         fork_a=self.stage == 7 and self.fork_side == 1,
                                         fork_b=self.stage == 7 and self.fork_side == -1)
+        if (6 <= self.stage < 11 and valid and v > 0.0 and abs(steer) < 0.10
+                and info.get('trusted', True) and self.pre_parking_cruise_offset > 0):
+            v += self.pre_parking_cruise_offset
+            if hint is not None:
+                v = min(v, hint['speed_cap'])
         cap = self.stage_caps.get(self.stage, 0.0)
         if cap > 0 and v > cap:
             v = cap
+        if self.stage == 7 and self.fork_side and not valid:
+            v, steer = 0.0, 0.0
         search = info.get('lost_search', 0)
         if search != self.search_mode:
             if search:

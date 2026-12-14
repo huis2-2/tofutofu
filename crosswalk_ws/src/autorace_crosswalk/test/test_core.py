@@ -91,3 +91,19 @@ def test_approach_reduces_speed_immediately_from_slow_zone_speed():
     second = mission.step(0.2, 0.08, first, 0.91, 0.45)
     assert mission.state == mission.APPROACH
     assert 0.0 < second < first < 0.45
+
+
+def test_close_target_does_not_move_forward_with_stuck_camera_distance():
+    stop = StopAtLine(stop_before=0.01, tolerance=0.005)
+    mission = CrosswalkMission(stop, hold_sec=3.3, target_lock_distance=0.15)
+    mission.step(0.0, 0.0, 0.4, 0.50, 0.4)
+    mission.step(1.0, 0.34, 0.15, 0.16, 0.4)
+    assert mission.target_locked
+    target = stop.target_s
+    mission.step(1.2, 0.40, 0.1, 0.16, 0.4)
+    assert stop.target_s == target
+    assert mission.step(2.0, target + 0.006, 0.0, 0.16, 0.4) == 0.0
+    assert mission.state == mission.HOLD
+    assert mission.step(2.1, target + 0.012, 0.0, 0.16, 0.4) == 0.0
+    assert mission.state == mission.HOLD
+    assert mission.step(5.31, target + 0.012, 0.0, 0.16, 0.4) is None

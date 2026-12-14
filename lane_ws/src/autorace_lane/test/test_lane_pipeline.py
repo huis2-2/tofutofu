@@ -48,6 +48,28 @@ def test_round_trip():
     assert m.ground_to_image(np.array([[0.5, 0.0]]))[0, 1] > m.ground_to_image(np.array([[1.5, 0.0]]))[0, 1]
 
 
+def test_fork_tracks_outside_of_yellow_divider_in_both_directions():
+    x = np.repeat(np.linspace(0.32, 1.8, 160), 3)
+    for side in (1, -1):
+        divider = np.column_stack((x, np.full(len(x), side * 0.25)))
+        outer = np.column_stack((x, np.full(len(x), side * 0.75)))
+        points = np.vstack((divider, outer))
+        est = LaneEstimator(LaneParams())
+        result = est.update(points, np.full(len(points), YELLOW), bias=side, fork_zone=True)
+        assert result.valid
+        assert side * result.lateral_error > 0.40
+
+
+def test_fork_can_follow_inside_dashed_line_when_outer_line_is_missing():
+    x = np.repeat(np.linspace(0.32, 1.8, 160), 3)
+    for side in (1, -1):
+        inside = np.column_stack((x, np.full(len(x), -side * 0.10)))
+        result = LaneEstimator(LaneParams()).update(
+            inside, np.full(len(inside), DASHED), bias=side, fork_zone=True)
+        assert result.valid
+        assert side * result.lateral_error > 0.10
+
+
 def test_straight_offset():
     m = model()
     est = LaneEstimator(LaneParams())

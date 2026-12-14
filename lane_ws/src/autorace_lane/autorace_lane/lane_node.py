@@ -234,7 +234,7 @@ class LaneNode(Node):
 
         offset = self.offset if time.monotonic() - self.offset_t < self.offset_timeout else 0.0
         self.est.side_swap_enabled = self.stage not in self.side_swap_skip_stages
-        res = self.est.update(xy, cls, self.bias, offset)
+        res = self.est.update(xy, cls, self.bias, offset, fork_zone=self.stage == 7)
         if res.side_swapped:
             self.get_logger().warn('한쪽 선이 차 반대편에 있음 → 좌우를 바꿔 붙임 (커브에서 선 놓친 뒤 오인식)',
                                    throttle_duration_sec=1.0)

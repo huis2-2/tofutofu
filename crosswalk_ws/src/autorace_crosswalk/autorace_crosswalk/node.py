@@ -31,6 +31,7 @@ class CrosswalkNode(Node):
                           creep_speed=float(d('creep_speed', 0.12).value),
                           creep_dist=float(d('creep_dist', 0.10).value),
                           tolerance=float(d('tolerance', 0.01).value),
+                          min_measure=float(d('min_measure', 0.03).value),
                           max_measure=float(d('max_measure', 1.2).value),
                           max_rise=float(d('max_rise', 0.03).value))
         self.stopline_gap = float(d('stopline_gap', 0.07).value)
@@ -44,7 +45,9 @@ class CrosswalkNode(Node):
             min_trigger=float(d('min_trigger', 0.15).value),
             arrival_distance=float(d('arrival_distance', 0.05).value),
             arrival_frames=int(d('arrival_frames', 3).value),
-            approach_entry_ratio=float(d('approach_entry_ratio', 0.9).value))
+            approach_entry_ratio=float(d('approach_entry_ratio', 0.9).value),
+            target_lock_distance=float(d('target_lock_distance', 0.0).value),
+            approach_exponent=float(d('approach_exponent', 0.5).value))
         self.stages = [int(x) for x in d('stages', [1, 2, 3, 4, 5]).value]
         self.stage = -1
         self.slow = None

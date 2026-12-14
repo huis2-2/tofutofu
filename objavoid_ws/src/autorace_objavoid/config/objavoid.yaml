@@ -29,10 +29,10 @@ objavoid_node:
     change_front_stop_gap: 0.05  # 차선 변경 중 차량 정면의 카메라 박스 즉시 정지 거리 (m)
     blocked_approach_speed: 0.20  # 옆 박스를 지나갈 공간이 남았을 때 현재 차로에서만 낮은 속도로 접근 (m/s)
     blocked_approach_gap: 0.50    # 접근 중 유지할 전방 장애물 여유 (m)
-    creep_decide_gap: 0.80        # m. (12-10 bag 132325 43.6 초: 0.50 m 에서 정해 오른쪽 변경이 못 비키고 박스 앞 0.18 m 정지)
+    creep_decide_gap: 0.90        # m. 이 거리부터 차로 번호나 정렬을 기다리는 서행보다 회피 판단을 우선
                                   #   align_creep / idx_creep 로 기어가다 이 거리에서 방향 결정. blocked_approach_gap 보다 커야 의미 있음
     change_clearance: 1.0        # 인접 차로 기본 진입 여유 (m). 장애물 구간은 앞 박스 거리와 옆 차로 여유로 조정
-    change_confirm_sec: 0.35     # 같은 장애물 회피 방향이 이 시간 동안 계속 가능해야 변경
+    change_confirm_sec: 0.25     # 같은 장애물 회피 방향이 이 시간 동안 계속 가능해야 변경
     change_review_sec: 0.65      # 장애물 구간은 한 칸 합류 후 저속으로 현재 차로를 다시 확인
     side_occupancy_hold_sec: 1.0 # 옆 차로 박스가 잠깐 사라져도 최근 점유를 유지
     side_box_margin: 0.5         # m. (12-09) 옆 차로 박스가 내 차로 박스보다 이만큼 이상 멀어야 그 차로로 변경 (0 = 끔)
@@ -104,7 +104,7 @@ objavoid_node:
     fork_vote_need: 7      #   오늘 bag 4 개(모두 A) 재계산: 132325 83.4 / 134340 70.4 / 135651 64.7 / 141146 58.9 초 모두 A
     fork_vote_unanimous: 4 # (12-14 bag 135218) 최근 fork_vote_window 안에 반대 표 없이 같은 방향 4 표면 확정 (표지가 몇 프레임만 잡힐 때). 0 = 끔
     fork_undecided_speed: 0.25  # 표지는 보이는데 아직 확정 전이면 /mux/speed_cap 속도 상한 (가까이서 확정할 시간). 0 = 끔
-    change_max_yaw: 0.6    # rad. 차선 변경 중 목표 쪽으로 최대 조향, 차로 대비 이 각도까지 틀어지면 Pure Pursuit 로 복귀. 0 = 끔
+    change_max_yaw: 0.48   # rad. 한 칸 변경에서 점선을 넘기 전 목표 진입각
     change_min_lat: 0.15   # m. 목표 차로까지 횡오차가 이보다 작으면 최대 조향 그만 (Pure Pursuit 로 정렬)
     change_block_sec: 0.35  # 변경 중 목표 차로가 막히면 이 시간 뒤 다른 경로를 다시 판단. 0 = 끔
     fork_block_sec: 1.5     # (3.0 → 1.5, 12-14) 변경 중에는 이 시간 뒤 하던 회피를 마저 함 (bag 133919 62.6 초~ 26 초 정지 버그). (bag 142834 74.27 초) 갈림길 방향 확정 뒤 회피가 반대쪽을 고르면 이만큼 서서 표지 쪽이 비길 기다림. 0 = 끔
